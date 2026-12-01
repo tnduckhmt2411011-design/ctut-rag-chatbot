@@ -85,13 +85,13 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
   - `load_manifest(path: Path) -> list[Document]` (raise `ManifestError` nếu thiếu cột bắt buộc hoặc `doc_id` trùng; cột `cohort_from`, `cohort_to` tuỳ chọn)
   - `Settings` (pydantic-settings): `gemini_api_key`, `gemini_model`, `qdrant_url` (`":memory:"`, đường dẫn local `"data/index/qdrant"`, hoặc HTTP URL), `index_dir: Path = Path("data/index")`, `embed_model`, `llm_backend: Literal["gemini","ollama"]`, `ollama_url: str = "http://localhost:11434"`, `ollama_model: str = "qwen2.5:7b-instruct"`, `rerank_candidates: int = 30`, `min_score: float = 0.35`, `log_consent: bool = False`, `admin_token: str | None = None`
 
-- [ ] **Step 1:** `python -m pip install uv` (vì `uv` chưa có sẵn trên máy), `git init`, `uv init`, tạo `pyproject.toml` (khai báo `requires-python = ">=3.12,<3.13"`, ruff + pytest), `.gitignore` (có `.env`, `data/raw`, `data/processed`, `data/index`), cấu trúc thư mục ở trên, `uv lock`.
-- [ ] **Step 2: Viết test lỗi** trong `tests/ingest/test_manifest.py`: `test_load_manifest_ok` (CSV 2 dòng → 2 `Document`, `effective` là bool), `test_missing_column_raises` (thiếu `source_url` → `ManifestError`), `test_duplicate_doc_id_raises`, `test_cohort_columns_optional_and_parsed_as_int`.
-- [ ] **Step 3:** `pytest tests/ingest/test_manifest.py -v` → FAIL.
-- [ ] **Step 4:** Implement `models.py`, `manifest.py` (cột bắt buộc: `doc_id,title,doc_type,source_url,issued_date,effective,path`), `config.py`.
-- [ ] **Step 5:** `pytest -q` → PASS; `ruff check .` sạch.
-- [ ] **Step 6:** Viết `docs/prd.md` (1–2 trang: persona SV, 10 use case, KPI tạm theo spec mục 7) và README khung; `data/README.md` giải thích vì sao `data/raw` không commit và cách tải lại từ `manifest.csv`.
-- [ ] **Step 7: Commit** `chore: scaffold project, manifest schema, PRD`.
+- [x] **Step 1:** `python -m pip install uv` (vì `uv` chưa có sẵn trên máy), `git init`, `uv init`, tạo `pyproject.toml` (khai báo `requires-python = ">=3.12,<3.13"`, ruff + pytest), `.gitignore` (có `.env`, `data/raw`, `data/processed`, `data/index`), cấu trúc thư mục ở trên, `uv lock`.
+- [x] **Step 2: Viết test lỗi** trong `tests/ingest/test_manifest.py`: `test_load_manifest_ok` (CSV 2 dòng → 2 `Document`, `effective` là bool), `test_missing_column_raises` (thiếu `source_url` → `ManifestError`), `test_duplicate_doc_id_raises`, `test_cohort_columns_optional_and_parsed_as_int`.
+- [x] **Step 3:** `pytest tests/ingest/test_manifest.py -v` → FAIL.
+- [x] **Step 4:** Implement `models.py`, `manifest.py` (cột bắt buộc: `doc_id,title,doc_type,source_url,issued_date,effective,path`), `config.py`.
+- [x] **Step 5:** `pytest -q` → PASS; `ruff check .` sạch.
+- [x] **Step 6:** Viết `docs/prd.md` (1–2 trang: persona SV, 10 use case, KPI tạm theo spec mục 7) và README khung; `data/README.md` giải thích vì sao `data/raw` không commit và cách tải lại từ `manifest.csv`.
+- [x] **Step 7: Commit** `chore: scaffold project, manifest schema, PRD`.
 
 ### Task 2: Thu thập dữ liệu + kiểm tra manifest (Tuần 2)
 
