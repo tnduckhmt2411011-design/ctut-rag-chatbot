@@ -64,3 +64,46 @@ def test_settings_rejects_invalid_llm_backend(monkeypatch: pytest.MonkeyPatch) -
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_env_example_loads_blank_secrets_as_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_settings_env(monkeypatch)
+
+    settings = Settings(_env_file=Path(".env.example"))
+
+    assert settings.gemini_api_key is None
+    assert settings.admin_token is None
+
+
+def test_whitespace_only_secrets_normalized_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_settings_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    monkeypatch.setenv("ADMIN_TOKEN", " \t ")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.gemini_api_key is None
+    assert settings.admin_token is None
+
+
+@pytest.mark.parametrize(
+    ("env_var", "value"),
+    [
+        ("RERANK_CANDIDATES", "0"),
+        ("RERANK_CANDIDATES", "-2"),
+        ("MIN_SCORE", "-0.1"),
+        ("MIN_SCORE", "1.5"),
+        ("MIN_SCORE", "35"),
+        ("MIN_SCORE", "nan"),
+    ],
+)
+def test_invalid_rerank_candidates_and_min_score_bounds_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    env_var: str,
+    value: str,
+) -> None:
+    _clear_settings_env(monkeypatch)
+    monkeypatch.setenv(env_var, value)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

@@ -1,6 +1,7 @@
 from pathlib import Path
 from typing import Literal
 
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -10,10 +11,12 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        env_ignore_empty=True,
         extra="ignore",
     )
 
     gemini_api_key: str | None = None
+    # Tên model và tham số dưới đây là gợi ý cần kiểm chứng trên tập dev ở Task 5, 6, 9
     gemini_model: str = "gemini-2.0-flash"
     qdrant_url: str = "data/index/qdrant"
     index_dir: Path = Path("data/index")
@@ -21,7 +24,14 @@ class Settings(BaseSettings):
     llm_backend: Literal["gemini", "ollama"] = "gemini"
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:7b-instruct"
-    rerank_candidates: int = 30
-    min_score: float = 0.35
+    rerank_candidates: int = Field(default=30, ge=1)
+    min_score: float = Field(default=0.35, ge=0.0, le=1.0, allow_inf_nan=False)
     log_consent: bool = False
     admin_token: str | None = None
+
+    @field_validator("gemini_api_key", "admin_token", mode="before")
+    @classmethod
+    def _blank_str_to_none(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
+        return value
