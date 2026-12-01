@@ -24,5 +24,9 @@ File CSV mã hóa `UTF-8` (hỗ trợ `UTF-8 BOM`), gồm 7 cột bắt buộc v
 
 ## 3. Tái tạo kho tài liệu & chỉ mục
 1. Đọc `source_url` từ `data/manifest.csv`, tải tài liệu công khai của CTUT đặt đúng vào `path` trong `data/raw/`.
-2. Chạy `scripts/validate_manifest.py` (sẽ xây ở Task 2) để kiểm tra đủ file, đủ nhóm bắt buộc (`quy_che_dao_tao`, `hoc_phi`, `thu_tuc_hoc_vu`, `ctdt`) và tính hợp lệ của ngày/khóa. Ghi nhận rõ nếu nhóm `hoc_bong` chưa có văn bản công khai để đánh dấu `"chưa có trong tài liệu"`.
+2. Chạy `python -m uv run python scripts/validate_manifest.py` để kiểm tra đủ file, đủ nhóm bắt buộc (`quy_che_dao_tao`, `hoc_phi`, `thu_tuc_hoc_vu`, `ctdt`) và tính hợp lệ của ngày/khóa. Ghi nhận rõ nếu nhóm `hoc_bong` chưa có văn bản công khai để đánh dấu `"chưa có trong tài liệu"`.
 3. Chạy pipeline parse/chunk/build index (Sprint 2) để tạo lại `data/processed/` và `data/index/`.
+
+## 4. Thu thập câu hỏi mồi (`eval/questions_seed.txt`)
+- Ghi 50 câu hỏi thật của sinh viên CTUT (mỗi dòng một câu; có thể ghi kèm khóa/ngành ở cuối dòng dạng `[K2023]` nếu phụ thuộc khóa/ngành).
+- **Chống rò rỉ dữ liệu đánh giá:** Toàn bộ các câu hỏi trong `eval/questions_seed.txt` được dùng ở Sprint 2–3 bắt buộc gán `split: "dev"` khi đưa vào `eval/goldset.jsonl` ở Task 8; tập `split: "test"` chỉ dùng câu hỏi mới hoàn toàn và niêm phong tới Sprint 6.
