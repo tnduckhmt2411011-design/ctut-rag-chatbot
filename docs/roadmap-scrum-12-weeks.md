@@ -72,7 +72,7 @@ Vì bạn làm 1 mình (~10–15 giờ/tuần, tức **20–30 giờ/Sprint**), 
   2. `ruff check .` không có lỗi lint/format.
   3. Mọi thay đổi pipeline retrieval/generation có báo cáo eval trên tập `dev` ghi kèm **git SHA** và tham số cấu hình (`docs/report.md` hoặc `eval/reports/`).
   4. **Bảo mật, Riêng tư & Trung thực:** 0% dữ liệu điểm/tín chỉ sinh viên lọt vào log, file, DB hay payload `input` của lỗi 422; mọi quy tắc trong `rules/*.yaml` truy xuất được về `data/raw/` hoặc đánh dấu `"chưa có trong tài liệu"`; tập `test` tuyệt đối không bị chạy trước Sprint 6.
-  5. Code đã commit sạch theo từng Task (không commit `.env`, `data/raw`, `data/processed`, `data/index`).
+  5. Mỗi PBI/Task làm trên một nhánh riêng (`feat/pbi-XX-...`), commit sạch theo từng Task (không commit `.env`, `data/raw`, `data/processed`, `data/index`) và mở Pull Request vào `main` theo mẫu `.github/pull_request_template.md`.
 
 ---
 
