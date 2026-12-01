@@ -14,6 +14,9 @@ dependencies = [
 ]
 
 [dependency-groups]
+crawl = [
+    "crawl4ai>=0.9.6",
+]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
@@ -24,6 +27,7 @@ packages = ["src/ctut_rag"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 
 [tool.ruff]
 target-version = "py312"
