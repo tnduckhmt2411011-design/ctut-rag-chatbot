@@ -1,0 +1,34 @@
+# Python / Environment
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# Data & Indexes (only manifest.csv & README.md are tracked)
+data/raw/
+data/processed/
+data/index/
+data/feedback.jsonl
+
+# Eval intermediate caches & outputs
+eval/cache*.jsonl
+eval/contexts.jsonl
+eval/answers_*.jsonl
+
+# Frontend
+web/node_modules/
+web/.next/
+web/playwright-report/
+web/test-results/
+
+# Tooling scratch / worktrees
+.worktrees/
+.superpowers/
