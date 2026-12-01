@@ -9,6 +9,7 @@ import unicodedata
 import urllib.request
 from collections import defaultdict
 from datetime import date
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -65,6 +66,222 @@ SEED_HUBS: tuple[tuple[str, str], ...] = (
 _SITEMAP_SEEDS: tuple[tuple[str, str], ...] = (
     ("https://khoacntt.ctuet.edu.vn/wp-sitemap-posts-post-1.xml", "ctdt"),
     ("https://khoacntp.ctuet.edu.vn/wp-sitemap-posts-post-1.xml", "ctdt"),
+)
+
+PRIORITY_CANDIDATES: tuple[tuple[str, str, str], ...] = (
+    # Core regulations & student handbooks
+    (
+        "https://phongctct.ctuet.edu.vn/wp-content/uploads/2023/04/So-tay-sinh-vien.pdf",
+        "Sổ tay sinh viên CTUT 2023",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trinh-do-dai-hoc-03-04-2025/",
+        "Quyết định ban hành Quy chế đào tạo trình độ đại học CTUT (từ 03/04/2025)",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trinh-do-dai-hoc-1-9-2021/",
+        "Quyết định 400/QĐ-ĐHKTCN ban hành Quy chế đào tạo trình độ đại học CTUT (2021–2025)",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "quy-che-cong-tac-sinh-vien-doi-voi-chuong-trinh-dao-tao-dai-hoc-chinh-quy-"
+        "truong-dai-hoc-ky-thuat-cong-nghe-can-tho-2/",
+        "Quy chế công tác sinh viên đối với chương trình đào tạo đại học chính quy CTUT "
+        "(mới nhất)",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "bo-sung-quy-che-cong-tac-sinh-vien-doi-voi-chuong-trinh-dao-tao-dai-hoc-chinh-quy-"
+        "truong-dai-hoc-ky-thuat-cong-nghe-can-tho/",
+        "Bổ sung Quy chế công tác sinh viên đối với chương trình đào tạo đại học chính quy CTUT",
+        "quy_che_dao_tao",
+    ),
+    # Scholarships, conduct evaluation & exam regulations
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "quy-dinh-cap-hoc-bong-khuyen-khich-hoc-tap-khen-thuong-doi-voi-sinh-vien-chinh-quy-"
+        "truong-dai-hoc-ky-thuat-cong-nghe-can-tho-2/",
+        "Quy định cấp học bổng khuyến khích học tập, khen thưởng sinh viên chính quy CTUT (2025)",
+        "hoc_bong",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "quy-dinh-cap-hoc-bong-khuyen-khich-hoc-tap-khen-thuong-doi-voi-sinh-vien-chinh-quy-"
+        "truong-dai-hoc-ky-thuat-cong-nghe-can-tho/",
+        "Quy định cấp học bổng khuyến khích học tập, khen thưởng sinh viên chính quy CTUT (2024)",
+        "hoc_bong",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "qd-ban-hanh-quy-dinh-cap-hoc-bong-kkht-va-khen-thuong-doi-voi-sinh-vien-chinh-quy/",
+        "Quyết định ban hành Quy định cấp học bổng KKHT và khen thưởng đối với sinh viên "
+        "chính quy CTUT",
+        "hoc_bong",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "huong-dan-thuc-hien-quy-trinh-danh-gia-ket-qua-ren-luyen-cua-sinh-vien-chinh-quy-"
+        "tai-truong-dai-hoc-ky-thuat-cong-nghe-can-tho-2/",
+        "Hướng dẫn thực hiện Quy trình đánh giá kết quả rèn luyện sinh viên chính quy CTUT (2025)",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://phongctct.ctuet.edu.vn/"
+        "huong-dan-thuc-hien-quy-trinh-danh-gia-ket-qua-ren-luyen-cua-sinh-vien-chinh-quy-"
+        "tai-truong-dai-hoc-ky-thuat-cong-nghe-can-tho/",
+        "Hướng dẫn thực hiện Quy trình đánh giá kết quả rèn luyện sinh viên chính quy CTUT (2024)",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "422-qd-dhktcn-quyetdinh-banhanhquydinh-tochucthi-kiemtra-danhgiahocphan-"
+        "20250731032059-e.pdf",
+        "Quyết định 422/QĐ-ĐHKTCN ban hành Quy định tổ chức thi, kiểm tra, "
+        "đánh giá học phần CTUT",
+        "quy_che_dao_tao",
+    ),
+    # Quality assurance & program self-evaluation reports (phongdbcl)
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/05/"
+        "BAO-CAO-THUONG-NIEN-2024-FN-1.pdf",
+        "Báo cáo thường niên năm 2024 Trường Đại học Kỹ thuật – Công nghệ Cần Thơ",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctCNTT_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Công nghệ thông tin (2025)",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctKT_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Kế toán (2025)",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctKHMT_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Khoa học máy tính",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctKTPM_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Kỹ thuật phần mềm",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctKHDL_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Khoa học dữ liệu (2025)",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctLogistics_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Logistics và "
+        "quản lý chuỗi cung ứng (2025)",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctNNA_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Ngôn ngữ Anh (2025)",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctQTKD_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Quản trị kinh doanh (2025)",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctTCNH_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Tài chính – Ngân hàng (2025)",
+        "ctdt",
+    ),
+    (
+        "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/"
+        "dhKTCNCANTHO_bctdgctLUAT_2025_1.pdf",
+        "Báo cáo tự đánh giá chương trình đào tạo ngành Luật (2025)",
+        "ctdt",
+    ),
+    # Student academic forms from phongctct.ctuet.edu.vn/sinh-vien/
+    (
+        "https://drive.google.com/file/d/1Tif0G9JJp4jj1QbuxX3DqlnCAMEu73JP/view?usp=drive_link",
+        "Mẫu đơn xin bảo lưu kết quả học tập CTUT",
+        "thu_tuc_hoc_vu",
+    ),
+    (
+        "https://drive.google.com/file/d/17y9IGuhpwFfDXLkQfsNNWaSLldPSqdMP/view?usp=drive_link",
+        "Mẫu đơn xin tiếp tục học (học lại sau tạm nghỉ) CTUT",
+        "thu_tuc_hoc_vu",
+    ),
+    (
+        "https://drive.google.com/file/d/19f4rOxnT0l93l-_G8SF6n2rNryV1MG8w/view?usp=drive_link",
+        "Mẫu đơn xin thôi học CTUT (Mẫu 2025)",
+        "thu_tuc_hoc_vu",
+    ),
+    (
+        "https://drive.google.com/file/d/19CH1UAMjAA4icUnWzZO8BgTkTSiUnJf6/view?usp=drive_link",
+        "Mẫu đơn làm lại thẻ sinh viên CTUT",
+        "thu_tuc_hoc_vu",
+    ),
+    (
+        "https://drive.google.com/file/d/1vBzeULCmwnBWqgDc7xQTqBVmHkStTYdX/view?usp=drive_link",
+        "Mẫu giấy xác nhận hoàn cảnh khó khăn CTUT",
+        "thu_tuc_hoc_vu",
+    ),
+    # pdaotao.ctuet.edu.vn academic regulations & curriculum descriptions
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1472",
+        "Quy định thực hiện Đồ án/Khóa luận tốt nghiệp, Thực tập tốt nghiệp CTUT",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1266",
+        "Quy định Chuẩn đầu ra Ngoại ngữ và Chuẩn kỹ năng sử dụng Công nghệ thông tin CTUT",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1366",
+        "Quyết định kiểm tra trình độ tiếng Anh đầu vào; chuyển điểm, cải thiện điểm "
+        "Anh văn căn bản",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1442",
+        "Quy định xét và công nhận giá trị chuyển đổi kết quả học tập trình độ đại học CTUT",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1402",
+        "Quy chế Quản lý văn bằng, chứng chỉ Trường Đại học Kỹ thuật – Công nghệ Cần Thơ",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1677",
+        "Quy định triển khai Khung năng lực số cho người học tại CTUT",
+        "quy_che_dao_tao",
+    ),
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1414",
+        "Bản mô tả chương trình đào tạo các ngành CTUT",
+        "ctdt",
+    ),
+    (
+        "https://pdaotao.ctuet.edu.vn/NewsDetail.aspx?NewsID=1411",
+        "Chuẩn đầu ra các ngành đào tạo trình độ đại học CTUT",
+        "ctdt",
+    ),
 )
 
 _SUBSTANTIVE_HUB_URLS = frozenset(
@@ -234,10 +451,12 @@ def infer_doc_type(url: str, title: str, default_type: str) -> str:
     folded = f"{_fold_ascii(url)} {_fold_ascii(title)}"
     if "so tay sinh vien" in folded or "so-tay-sinh-vien" in folded:
         return "quy_che_dao_tao"
-    if any(k in folded for k in ("quy che", "quy-che", "quy dinh", "quy-dinh", "ren luyen")):
-        return "quy_che_dao_tao"
     if "hoc bong" in folded or "hoc-bong" in folded:
         return "hoc_bong"
+    if any(k in folded for k in ("bctdgct", "bao cao tu danh gia", "bao cao tdg")):
+        return "ctdt"
+    if any(k in folded for k in ("quy che", "quy-che", "quy dinh", "quy-dinh", "ren luyen")):
+        return "quy_che_dao_tao"
     if any(k in folded for k in ("hoc phi", "hoc-phi", "mien giam", "tro cap", "bao hiem y te")):
         return "hoc_phi"
     if any(
@@ -256,6 +475,17 @@ def infer_doc_type(url: str, title: str, default_type: str) -> str:
     if any(k in folded for k in ("bieu mau", "bieu-mau", "thu tuc", "quy trinh", "xac nhan")):
         return "thu_tuc_hoc_vu"
     return default_type
+
+
+def parse_http_last_modified(header_value: str | None) -> date | None:
+    """Parse an HTTP Last-Modified RFC 2822 timestamp into a validated local date."""
+    if not header_value or not header_value.strip():
+        return None
+    try:
+        dt = parsedate_to_datetime(header_value.strip())
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return _safe_date(dt.year, dt.month, dt.day)
 
 
 def _safe_date(year: int, month: int, day: int) -> date | None:
@@ -663,7 +893,7 @@ def _fetch_sitemap_candidates(
     return parse_sitemap_xml(xml, default_type, limit=limit)
 
 
-def _download_binary(url: str) -> tuple[bytes, str] | None:
+def _download_binary(url: str) -> tuple[bytes, str, date | None] | None:
     target = drive_download_url(url) or url
     req = urllib.request.Request(target, headers={"User-Agent": USER_AGENT})
     try:
@@ -674,7 +904,8 @@ def _download_binary(url: str) -> tuple[bytes, str] | None:
             ext = detect_attachment_ext(data, resp.geturl() or url)
             if ext is None:
                 return None
-            return data, ext
+            lm_date = parse_http_last_modified(resp.headers.get("Last-Modified"))
+            return data, ext, lm_date
     except Exception:
         return None
 
@@ -718,7 +949,7 @@ def _wrap_clean_html(title: str, source_url: str, body_html: str) -> bytes:
 async def crawl_corpus(
     output_dir: Path,
     manifest_path: Path,
-    max_docs: int = 65,
+    max_docs: int = 95,
     per_hub_limit: int = 12,
 ) -> list[Document]:
     """Crawl public CTUT portals using Crawl4AI, save files to output_dir, write manifest.csv."""
@@ -753,7 +984,12 @@ async def crawl_corpus(
                     grouped_candidates[item[2]].append(item)
             await asyncio.sleep(POLITE_DELAY_S)
 
-        queue = _round_robin_candidates(grouped_candidates, max_docs=max_docs)
+        priority_items: list[tuple[str, str, str, date | None]] = [
+            (u, t, dt, None) for u, t, dt in PRIORITY_CANDIDATES
+        ]
+        priority_url_set = {item[0] for item in priority_items}
+        rr_queue = _round_robin_candidates(grouped_candidates, max_docs=max_docs)
+        queue = priority_items + [item for item in rr_queue if item[0] not in priority_url_set]
         docs: list[Document] = []
         used_ids: set[str] = set()
         seen_hashes: set[str] = set()
@@ -799,13 +1035,16 @@ async def crawl_corpus(
                 dl = _download_binary(url)
                 if dl is None:
                     continue
-                payload, ext = dl
+                payload, ext, lm_date = dl
+                doc_date = hint_date or lm_date
+                doc_type = infer_doc_type(url, link_title, base_doc_type)
+                effective = doc_date is not None and not _looks_expired(link_title, "")
                 _save_doc(
                     title=link_title,
-                    doc_type=base_doc_type,
+                    doc_type=doc_type,
                     source_url=url,
-                    issued_date=hint_date,
-                    effective=hint_date is not None,
+                    issued_date=doc_date,
+                    effective=effective,
                     payload=payload,
                     ext=ext,
                 )
@@ -840,7 +1079,7 @@ async def crawl_corpus(
             effective = issued_date is not None and not _looks_expired(title, visible_text)
 
             # Collect PDF/DOCX links inside the clean article body (CTUT or public Google Drive).
-            attachments: list[tuple[str, str, bytes, str]] = []
+            attachments: list[tuple[str, str, bytes, str, date | None]] = []
             for href, anchor in re.findall(
                 r'<a[^>]+href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', body_html, flags=re.I | re.S
             ):
@@ -856,24 +1095,28 @@ async def crawl_corpus(
                     continue
                 dl = _download_binary(att_url)
                 if dl is not None:
-                    attachments.append((att_url, anchor_text, dl[0], dl[1]))
+                    attachments.append((att_url, anchor_text, dl[0], dl[1], dl[2]))
                     if len(attachments) >= 4:
                         break
 
             if attachments:
                 total_atts = len(attachments)
-                for att_url, anchor_text, payload, ext in attachments:
+                for att_url, anchor_text, payload, ext, lm_date in attachments:
                     if len(docs) >= max_docs:
                         break
                     att_title = format_attachment_title(
                         title, anchor_text, total_attachments=total_atts
                     )
+                    att_date = issued_date or lm_date
+                    att_effective = att_date is not None and not _looks_expired(
+                        att_title, visible_text
+                    )
                     _save_doc(
                         title=att_title,
                         doc_type=infer_doc_type(att_url, att_title, doc_type),
                         source_url=att_url,
-                        issued_date=issued_date,
-                        effective=effective,
+                        issued_date=att_date,
+                        effective=att_effective,
                         payload=payload,
                         ext=ext,
                     )
@@ -897,7 +1140,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Crawl public CTUT portals using Crawl4AI.")
     parser.add_argument("--output-dir", type=Path, default=Path("data/raw"))
     parser.add_argument("--manifest", type=Path, default=Path("data/manifest.csv"))
-    parser.add_argument("--max-docs", type=int, default=65)
+    parser.add_argument("--max-docs", type=int, default=95)
     parser.add_argument("--per-hub-limit", type=int, default=12)
     return parser
 

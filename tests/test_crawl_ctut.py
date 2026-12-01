@@ -13,6 +13,7 @@ from scripts.crawl_ctut import (
     is_allowed_ctut_url,
     is_student_list_noise,
     make_doc_id,
+    parse_http_last_modified,
     parse_sitemap_xml,
     write_manifest_csv,
 )
@@ -240,3 +241,28 @@ def test_format_attachment_title_replaces_filename_slugs_with_page_title() -> No
     )
     readable = "Quyết định ban hành Quy chế học vụ sinh viên"
     assert format_attachment_title(page_title, readable, 2) == readable
+
+
+def test_parse_http_last_modified_parses_rfc2822_and_rejects_invalid() -> None:
+    assert parse_http_last_modified("Wed, 26 Apr 2023 01:56:37 GMT") == date(2023, 4, 26)
+    assert parse_http_last_modified(None) is None
+    assert parse_http_last_modified("not-a-date") is None
+
+
+def test_infer_doc_type_maps_scholarship_regulations_and_self_eval_reports() -> None:
+    assert (
+        infer_doc_type(
+            "https://phongctct.ctuet.edu.vn/quy-dinh-cap-hoc-bong-kkht/",
+            "Quy định cấp học bổng khuyến khích học tập, khen thưởng sinh viên chính quy",
+            "quy_che_dao_tao",
+        )
+        == "hoc_bong"
+    )
+    assert (
+        infer_doc_type(
+            "https://phongdbcl.ctuet.edu.vn/wp-content/uploads/2025/07/dhKTCNCANTHO_bctdgctCNTT_2025_1.pdf",
+            "Báo cáo tự đánh giá chương trình đào tạo ngành Công nghệ thông tin (2025)",
+            "quy_che_dao_tao",
+        )
+        == "ctdt"
+    )
