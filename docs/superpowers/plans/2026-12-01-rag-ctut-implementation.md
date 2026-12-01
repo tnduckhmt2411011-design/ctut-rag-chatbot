@@ -107,9 +107,9 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
 - [x] **Step 2:** Chạy → FAIL.
 - [x] **Step 3:** Implement `validate_manifest` + CLI `python scripts/validate_manifest.py` in lỗi và exit code 1 nếu có lỗi.
 - [x] **Step 4:** Thu thập tay ≥40 tài liệu công khai đủ các nhóm bắt buộc (`quy_che_dao_tao`, `hoc_phi`, `thu_tuc_hoc_vu`, `ctdt`) và `hoc_bong` (nếu công khai) vào `data/raw/`, điền `data/manifest.csv`. Đánh dấu văn bản hết hiệu lực là `effective=false`; văn bản chỉ áp dụng cho một số khóa thì điền `cohort_from/cohort_to`. Kiểm tra quyền sử dụng và `robots.txt` của từng nguồn. Nếu chưa có tài liệu công khai cho `hoc_bong`, ghi rõ ngay vào `docs/report.md` để đánh dấu `"chưa có trong tài liệu"` ở Task 11–12.
-- [ ] **Step 5:** Viết 50 câu hỏi thật (từ sinh viên, nhóm/fanpage) vào `eval/questions_seed.txt`, mỗi dòng một câu; đánh dấu câu nào phụ thuộc khóa/ngành.
+- [x] **Step 5:** Viết 50 câu hỏi thật (từ sinh viên, nhóm/fanpage) vào `eval/questions_seed.txt`, mỗi dòng một câu; đánh dấu câu nào phụ thuộc khóa/ngành.
 - [x] **Step 6:** Chạy `python scripts/validate_manifest.py` → exit 0.
-- [ ] **Step 7: Commit** `feat: data manifest validation and initial corpus` (chỉ commit `manifest.csv`, không commit `data/raw`).
+- [x] **Step 7: Commit** `feat: data manifest validation and initial corpus` (chỉ commit `manifest.csv`, không commit `data/raw`).
 
 ---
 
