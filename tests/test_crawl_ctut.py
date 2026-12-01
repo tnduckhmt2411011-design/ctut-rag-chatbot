@@ -1,9 +1,14 @@
+import urllib.error
+import urllib.request
 from datetime import date
 from pathlib import Path
+
+import pytest
 
 from ctut_rag.ingest.manifest import load_manifest
 from ctut_rag.ingest.models import Document
 from scripts.crawl_ctut import (
+    _SafeRedirectHandler,
     detect_attachment_ext,
     drive_download_url,
     extract_issued_date,
@@ -11,6 +16,7 @@ from scripts.crawl_ctut import (
     format_attachment_title,
     infer_doc_type,
     is_allowed_ctut_url,
+    is_safe_download_url,
     is_student_list_noise,
     make_doc_id,
     parse_http_last_modified,
@@ -266,3 +272,52 @@ def test_infer_doc_type_maps_scholarship_regulations_and_self_eval_reports() -> 
         )
         == "ctdt"
     )
+
+
+def test_is_safe_download_url_blocks_ssrf_schemes_and_untrusted_hosts() -> None:
+    assert is_safe_download_url("https://phongctct.ctuet.edu.vn/uploads/a.pdf")
+    assert is_safe_download_url("https://drive.google.com/uc?export=download&id=123")
+    assert is_safe_download_url("https://drive.usercontent.google.com/download?id=123")
+
+    assert not is_safe_download_url("file:///etc/passwd")
+    assert not is_safe_download_url("ftp://ctuet.edu.vn/a.pdf")
+    assert not is_safe_download_url("http://127.0.0.1/secret")
+    assert not is_safe_download_url("http://169.254.169.254/latest/meta-data/")
+    assert not is_safe_download_url("https://evil.example/a.pdf")
+    assert not is_safe_download_url("https://sinhvien.ctuet.edu.vn/a.pdf")
+
+
+def test_safe_redirect_handler_blocks_untrusted_redirect_target() -> None:
+    handler = _SafeRedirectHandler()
+    req = urllib.request.Request("https://drive.google.com/uc?export=download&id=123")
+    with pytest.raises(urllib.error.URLError, match="Blocked unsafe redirect"):
+        handler.redirect_request(
+            req,
+            None,  # type: ignore[arg-type]
+            302,
+            "Found",
+            {},  # type: ignore[arg-type]
+            "http://127.0.0.1/secret",
+        )
+
+
+def test_infer_doc_type_maps_tuition_regulation_to_hoc_phi() -> None:
+    assert (
+        infer_doc_type(
+            "https://phongtckt.ctuet.edu.vn/qd-425",
+            "Quy định mức thu học phí năm học 2026-2027",
+            "quy_che_dao_tao",
+        )
+        == "hoc_phi"
+    )
+
+
+def test_format_attachment_title_preserves_page_context_and_word_boundaries() -> None:
+    assert (
+        format_attachment_title("Bản mô tả CTĐT", "Hệ thống thông tin", total_attachments=4)
+        == "Bản mô tả CTĐT — Hệ thống thông tin"
+    )
+    long_title = "Quyết định ban hành Quy chế công tác sinh viên " + ("abcde " * 35)
+    truncated = format_attachment_title(long_title, "", total_attachments=1)
+    assert len(truncated) <= 200
+    assert truncated.endswith("abcde")

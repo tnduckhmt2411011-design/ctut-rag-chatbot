@@ -3,10 +3,13 @@ import asyncio
 import csv
 import hashlib
 import html as html_lib
+import ipaddress
 import re
 import time
 import unicodedata
+import urllib.error
 import urllib.request
+import urllib.robotparser
 from collections import defaultdict
 from datetime import date
 from email.utils import parsedate_to_datetime
@@ -19,6 +22,8 @@ from ctut_rag.ingest.models import Document
 USER_AGENT = "CTUT-RAG-Academic-Bot/0.1"
 POLITE_DELAY_S = 0.4
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
+MAX_SITEMAP_BYTES = 5 * 1024 * 1024
+MAX_ROBOTS_BYTES = 256 * 1024
 
 SEED_HUBS: tuple[tuple[str, str], ...] = (
     # Phòng CTCT - QLSV - Khởi nghiệp (WordPress)
@@ -43,7 +48,7 @@ SEED_HUBS: tuple[tuple[str, str], ...] = (
     ),
     (
         "https://phongctct.ctuet.edu.vn/category/quy-trinh-bieu-mau/y-te/bao-hiem-y-te/",
-        "thu_tuc_hoc_vu",
+        "hoc_phi",
     ),
     # Phòng Quản lý Đào tạo
     ("https://pdaotao.ctuet.edu.vn/News.aspx?MenuID=432", "quy_che_dao_tao"),
@@ -282,6 +287,45 @@ PRIORITY_CANDIDATES: tuple[tuple[str, str, str], ...] = (
         "Chuẩn đầu ra các ngành đào tạo trình độ đại học CTUT",
         "ctdt",
     ),
+    # Tuition fee rates & student payment notices (phongtckt.ctuet.edu.vn)
+    (
+        "https://drive.google.com/file/d/1azi86Cj97HFcFHrTSk_6TNygUuJfOym3/view?usp=sharing",
+        "Quyết định 425/QĐ-ĐHKTCN về mức thu học phí năm học 2026–2027 CTUT",
+        "hoc_phi",
+    ),
+    (
+        "https://drive.google.com/file/d/1d75PbR_4ATf681IjnaiC6GI17W_HVvB2/view?usp=sharing",
+        "Thông báo 358/TB-ĐHKTCN về mức học phí làm cơ sở tính miễn, giảm học phí "
+        "năm học 2026–2027",
+        "hoc_phi",
+    ),
+    (
+        "https://drive.google.com/file/d/1GwLyy18V6wrw9e6LhCUBKbd43IiSqvI9/view?usp=sharing",
+        "Thông báo 614/TB-ĐHKTCN về việc nộp học phí năm học 2026–2027 CTUT",
+        "hoc_phi",
+    ),
+    (
+        "https://drive.google.com/file/d/11VWdQuqIYWwLQ7UjYvVhAwa7mspJNFH8/view?usp=sharing",
+        "Thông báo 776/TB-ĐHKTCN về việc nộp học phí đối với sinh viên được miễn, "
+        "giảm học phí từ năm học 2026–2027",
+        "hoc_phi",
+    ),
+    (
+        "https://drive.google.com/file/d/13awVtVwpgIrrlcEkZUGol84jgfhcTI57/view?usp=sharing",
+        "Quyết định 731/QĐ-ĐHKTCN về mức thu học phí năm học 2025–2026 CTUT",
+        "hoc_phi",
+    ),
+    (
+        "https://drive.google.com/file/d/1_1IgFF_qcWslxP1PQczWPX0ytpps1tE3/view?usp=sharing",
+        "Quyết định 46/QĐ-ĐHKTCN về mức thu học phí năm học 2025–2026 "
+        "ngành Khoa học dữ liệu Khóa 2025",
+        "hoc_phi",
+    ),
+    (
+        "https://drive.google.com/file/d/1ZvTwj1n6r7TEemZVtaWjaj5O5ELFD5-x/view?usp=sharing",
+        "Thông báo 633/TB-ĐHKTCN về việc nộp học phí năm học 2025–2026 CTUT",
+        "hoc_phi",
+    ),
 )
 
 _SUBSTANTIVE_HUB_URLS = frozenset(
@@ -428,6 +472,66 @@ def is_allowed_ctut_url(url: str) -> bool:
     return True
 
 
+def is_safe_download_url(url: str) -> bool:
+    """Allow only HTTPS/HTTP URLs targeting trusted CTUT or public Google Drive domains."""
+    if not url or any(ch.isspace() for ch in url):
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    if parsed.username is not None or parsed.password is not None or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower().rstrip(".")
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    if host == "ctuet.edu.vn" or host.endswith(".ctuet.edu.vn"):
+        return is_allowed_ctut_url(url)
+    return host in {"drive.google.com", "drive.usercontent.google.com"} or host.endswith(
+        ".googleusercontent.com"
+    )
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject HTTP redirects pointing to untrusted hosts, IPs, or non-HTTP schemes."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        target = urljoin(req.full_url, newurl)
+        if not is_safe_download_url(target):
+            raise urllib.error.URLError(f"Blocked unsafe redirect: {target}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_SAFE_OPENER = urllib.request.build_opener(_SafeRedirectHandler)
+_ROBOTS_CACHE: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+
+
+def _can_fetch_robots(url: str) -> bool:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not (host == "ctuet.edu.vn" or host.endswith(".ctuet.edu.vn")):
+        return True
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc}"
+    if origin not in _ROBOTS_CACHE:
+        robots_url = f"{origin}/robots.txt"
+        rp = urllib.robotparser.RobotFileParser()
+        rp.set_url(robots_url)
+        try:
+            req = urllib.request.Request(robots_url, headers={"User-Agent": USER_AGENT})
+            with _SAFE_OPENER.open(req, timeout=5) as resp:
+                raw = resp.read(MAX_ROBOTS_BYTES)
+            rp.parse(raw.decode("utf-8", errors="replace").splitlines())
+            _ROBOTS_CACHE[origin] = rp
+        except Exception:
+            _ROBOTS_CACHE[origin] = None
+    cached = _ROBOTS_CACHE[origin]
+    if cached is None:
+        return True
+    return cached.can_fetch(USER_AGENT, url)
+
+
 def is_student_list_noise(url: str, title: str) -> bool:
     """Return True for personal student-list decisions or non-academic navigation pages."""
     combined = f"{_fold_ascii(url)} {_fold_ascii(title)}"
@@ -455,10 +559,21 @@ def infer_doc_type(url: str, title: str, default_type: str) -> str:
         return "hoc_bong"
     if any(k in folded for k in ("bctdgct", "bao cao tu danh gia", "bao cao tdg")):
         return "ctdt"
+    if any(
+        k in folded
+        for k in (
+            "hoc phi",
+            "hoc-phi",
+            "mien giam",
+            "mien-giam",
+            "tro cap",
+            "bao hiem y te",
+            "bhyt",
+        )
+    ):
+        return "hoc_phi"
     if any(k in folded for k in ("quy che", "quy-che", "quy dinh", "quy-dinh", "ren luyen")):
         return "quy_che_dao_tao"
-    if any(k in folded for k in ("hoc phi", "hoc-phi", "mien giam", "tro cap", "bao hiem y te")):
-        return "hoc_phi"
     if any(
         k in folded
         for k in (
@@ -632,6 +747,18 @@ def _clean_container_html(fragment: str) -> str:
     return cleaned.strip()
 
 
+def _truncate_title(text: str, max_len: int = 200) -> str:
+    cleaned = " ".join(text.split())
+    if len(cleaned) <= max_len:
+        return cleaned
+    cut = cleaned[:max_len]
+    if " " in cut:
+        word_safe = cut.rsplit(" ", 1)[0].rstrip(" ,;:-–—")
+        if len(word_safe) >= max_len // 2:
+            return word_safe
+    return cut
+
+
 def _extract_title(html: str, fallback: str) -> str:
     for pattern in (
         r'<div[^>]+class=["\'][^"\']*head[^"\']*["\'][^>]*>\s*<h\d[^>]*>(.*?)</h\d>',
@@ -642,8 +769,8 @@ def _extract_title(html: str, fallback: str) -> str:
         if match:
             cleaned = _strip_scripts_and_tags(match.group(1))
             if cleaned and "phòng đào tạo" not in cleaned.lower():
-                return cleaned[:200]
-    return fallback[:200]
+                return _truncate_title(cleaned)
+    return _truncate_title(fallback)
 
 
 def extract_main_body(url: str, raw_html: str, fallback_title: str = "") -> tuple[str, str]:
@@ -872,10 +999,16 @@ def format_attachment_title(
         and not re.match(r"^[A-Za-z0-9._-]+$", cleaned_anchor)
     )
     if is_readable_prose:
-        return cleaned_anchor[:200]
+        if (
+            total_attachments > 1
+            and len(cleaned_anchor) < 40
+            and cleaned_anchor.lower() not in cleaned_page.lower()
+        ):
+            return _truncate_title(f"{cleaned_page} — {cleaned_anchor}")
+        return _truncate_title(cleaned_anchor)
     if total_attachments > 1 and cleaned_anchor and not has_generic_cta:
-        return f"{cleaned_page} ({cleaned_anchor})"[:200]
-    return cleaned_page[:200]
+        return _truncate_title(f"{cleaned_page} ({cleaned_anchor})")
+    return _truncate_title(cleaned_page)
 
 
 def _fetch_sitemap_candidates(
@@ -883,10 +1016,15 @@ def _fetch_sitemap_candidates(
     default_type: str,
     limit: int = 15,
 ) -> list[tuple[str, str, str, date | None]]:
+    if not is_safe_download_url(sitemap_url) or not _can_fetch_robots(sitemap_url):
+        return []
     req = urllib.request.Request(sitemap_url, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            xml = resp.read().decode("utf-8", errors="replace")
+        with _SAFE_OPENER.open(req, timeout=10) as resp:
+            raw = resp.read(MAX_SITEMAP_BYTES + 1)
+            if len(raw) > MAX_SITEMAP_BYTES:
+                return []
+            xml = raw.decode("utf-8", errors="replace")
     except Exception:
         return []
 
@@ -895,9 +1033,11 @@ def _fetch_sitemap_candidates(
 
 def _download_binary(url: str) -> tuple[bytes, str, date | None] | None:
     target = drive_download_url(url) or url
+    if not is_safe_download_url(target) or not _can_fetch_robots(target):
+        return None
     req = urllib.request.Request(target, headers={"User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with _SAFE_OPENER.open(req, timeout=20) as resp:
             data = resp.read(MAX_ATTACHMENT_BYTES + 1)
             if len(data) > MAX_ATTACHMENT_BYTES:
                 return None
@@ -966,8 +1106,10 @@ async def crawl_corpus(
     grouped_candidates: dict[str, list[tuple[str, str, str, date | None]]] = defaultdict(list)
 
     for sitemap_url, default_type in _SITEMAP_SEEDS:
-        for item in _fetch_sitemap_candidates(sitemap_url, default_type):
+        items = await asyncio.to_thread(_fetch_sitemap_candidates, sitemap_url, default_type)
+        for item in items:
             grouped_candidates[item[2]].append(item)
+        await asyncio.sleep(POLITE_DELAY_S)
 
     async with AsyncWebCrawler(config=browser_cfg) as crawler:
         for hub_url, default_type in SEED_HUBS:
@@ -1009,9 +1151,18 @@ async def crawl_corpus(
                 return
             seen_hashes.add(digest)
             doc_id = make_doc_id(doc_type, title, used_ids)
-            target_file = output_dir / doc_type / f"{doc_id}{ext}"
+            output_root = output_dir.resolve()
+            target_file = (output_root / doc_type / f"{doc_id}{ext}").resolve()
+            if not target_file.is_relative_to(output_root):
+                raise ValueError(f"Output path escapes output_dir: {target_file}")
             target_file.parent.mkdir(parents=True, exist_ok=True)
             target_file.write_bytes(payload)
+            cwd_root = Path.cwd().resolve()
+            rel_path = (
+                target_file.relative_to(cwd_root).as_posix()
+                if target_file.is_relative_to(cwd_root)
+                else (Path(output_dir.name) / doc_type / f"{doc_id}{ext}").as_posix()
+            )
             docs.append(
                 Document(
                     doc_id=doc_id,
@@ -1020,7 +1171,7 @@ async def crawl_corpus(
                     source_url=source_url,
                     issued_date=issued_date,
                     effective=effective,
-                    path=target_file.as_posix(),
+                    path=rel_path,
                 )
             )
 
@@ -1032,7 +1183,8 @@ async def crawl_corpus(
                 url
             ).path.lower().endswith((".pdf", ".docx"))
             if is_direct_bin:
-                dl = _download_binary(url)
+                dl = await asyncio.to_thread(_download_binary, url)
+                await asyncio.sleep(POLITE_DELAY_S)
                 if dl is None:
                     continue
                 payload, ext, lm_date = dl
@@ -1081,9 +1233,12 @@ async def crawl_corpus(
             # Collect PDF/DOCX links inside the clean article body (CTUT or public Google Drive).
             attachments: list[tuple[str, str, bytes, str, date | None]] = []
             for href, anchor in re.findall(
-                r'<a[^>]+href=["\']([^"\'#]+)["\'][^>]*>(.*?)</a>', body_html, flags=re.I | re.S
+                r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', body_html, flags=re.I | re.S
             ):
-                att_url = urljoin(url, href.strip())
+                clean_href = href.strip().split("#")[0]
+                if not clean_href:
+                    continue
+                att_url = urljoin(url, clean_href)
                 is_ctut_doc = is_allowed_ctut_url(att_url) and urlparse(
                     att_url
                 ).path.lower().endswith((".pdf", ".docx"))
@@ -1093,7 +1248,8 @@ async def crawl_corpus(
                 anchor_text = _strip_scripts_and_tags(anchor)
                 if is_student_list_noise(att_url, anchor_text):
                     continue
-                dl = _download_binary(att_url)
+                dl = await asyncio.to_thread(_download_binary, att_url)
+                await asyncio.sleep(POLITE_DELAY_S)
                 if dl is not None:
                     attachments.append((att_url, anchor_text, dl[0], dl[1], dl[2]))
                     if len(attachments) >= 4:

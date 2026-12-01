@@ -198,3 +198,63 @@ def test_cli_exits_0_on_valid_manifest_and_warns_if_no_hoc_bong(
     assert rc_hb == 0
     assert "Manifest OK" in captured_hb.out
     assert "hoc_bong" not in captured_hb.err
+
+
+def test_flags_absolute_and_traversal_paths(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "secret.pdf"
+    outside.write_bytes(b"%PDF-1.4\noutside\n")
+
+    docs = _make_valid_docs(workspace, count=4)
+    docs[0].path = str(outside.resolve())
+    docs[1].path = "../secret.pdf"
+
+    errors = validate_manifest(docs, min_docs=4, base_dir=workspace)
+
+    assert len(errors) == 2
+    assert any("doc-00" in err and "relative" in err.lower() for err in errors)
+    assert any("doc-01" in err and "escapes" in err.lower() for err in errors)
+
+
+def test_flags_empty_zero_byte_file(tmp_path: Path) -> None:
+    docs = _make_valid_docs(tmp_path, count=4)
+    (tmp_path / docs[0].path).write_bytes(b"")
+
+    errors = validate_manifest(docs, min_docs=4, base_dir=tmp_path)
+
+    assert len(errors) == 1
+    assert "doc-00" in errors[0]
+    assert "empty" in errors[0].lower()
+
+
+def test_flags_malformed_urls_with_whitespace_or_missing_host(tmp_path: Path) -> None:
+    docs = _make_valid_docs(tmp_path, count=4)
+    docs[0].source_url = "https://   "
+    docs[1].source_url = "http://:80"
+    docs[2].source_url = "https://ctuet.edu.vn/a b"
+
+    errors = validate_manifest(docs, min_docs=4, base_dir=tmp_path)
+
+    assert len(errors) == 3
+    assert any("doc-00" in err for err in errors)
+    assert any("doc-01" in err for err in errors)
+    assert any("doc-02" in err for err in errors)
+
+
+def test_flags_duplicate_document_path(tmp_path: Path) -> None:
+    docs = _make_valid_docs(tmp_path, count=4)
+    docs[1].path = docs[0].path
+
+    errors = validate_manifest(docs, min_docs=4, base_dir=tmp_path)
+
+    assert len(errors) == 1
+    assert "doc-01" in errors[0]
+    assert "duplicate document path" in errors[0].lower()
+
+
+def test_cli_rejects_non_positive_min_docs() -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--min-docs", "0"])
+
+    assert exc_info.value.code != 0

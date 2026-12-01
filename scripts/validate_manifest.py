@@ -15,21 +15,27 @@ REQUIRED_DOC_TYPES: tuple[str, ...] = (
 _VALID_URL_SCHEMES = frozenset({"http", "https"})
 
 
-def _resolve_doc_path(doc_path: str, base_dir: Path | None) -> Path:
-    path = Path(doc_path)
-    if base_dir is not None and not path.is_absolute():
-        return base_dir / path
-    return path
-
-
 def _is_valid_http_url(url: str) -> bool:
+    if not url or any(ch.isspace() for ch in url):
+        return False
     parsed = urlparse(url)
-    return parsed.scheme.lower() in _VALID_URL_SCHEMES and bool(parsed.netloc)
+    return parsed.scheme.lower() in _VALID_URL_SCHEMES and bool(parsed.hostname)
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"Expected integer >= 1, got {value!r}.") from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError(f"Expected integer >= 1, got {parsed}.")
+    return parsed
 
 
 def _validate_document(
     doc: Document,
     seen_ids: set[str],
+    seen_paths: set[str],
     base_dir: Path | None,
 ) -> list[str]:
     errors: list[str] = []
@@ -37,9 +43,23 @@ def _validate_document(
         errors.append(f"[{doc.doc_id}] Duplicate doc_id '{doc.doc_id}'.")
     seen_ids.add(doc.doc_id)
 
-    resolved_path = _resolve_doc_path(doc.path, base_dir)
-    if not resolved_path.is_file():
-        errors.append(f"[{doc.doc_id}] Missing file on disk: '{doc.path}'.")
+    raw_path = Path(doc.path)
+    if raw_path.is_absolute() or bool(raw_path.drive):
+        errors.append(f"[{doc.doc_id}] Path must be relative: '{doc.path}'.")
+    else:
+        root = (base_dir or Path.cwd()).resolve()
+        resolved_path = (root / raw_path).resolve()
+        if not resolved_path.is_relative_to(root):
+            errors.append(f"[{doc.doc_id}] Path escapes workspace root: '{doc.path}'.")
+        elif not resolved_path.is_file():
+            errors.append(f"[{doc.doc_id}] Missing file on disk: '{doc.path}'.")
+        elif resolved_path.stat().st_size == 0:
+            errors.append(f"[{doc.doc_id}] File on disk is empty (0 bytes): '{doc.path}'.")
+        else:
+            rel_key = resolved_path.relative_to(root).as_posix()
+            if rel_key in seen_paths:
+                errors.append(f"[{doc.doc_id}] Duplicate document path '{doc.path}'.")
+            seen_paths.add(rel_key)
 
     if doc.effective and doc.issued_date is None:
         errors.append(f"[{doc.doc_id}] Effective document must have issued_date.")
@@ -80,8 +100,9 @@ def validate_manifest(
             errors.append(f"Missing effective document for required doc_type '{req_type}'.")
 
     seen_ids: set[str] = set()
+    seen_paths: set[str] = set()
     for doc in docs:
-        errors.extend(_validate_document(doc, seen_ids, base_dir))
+        errors.extend(_validate_document(doc, seen_ids, seen_paths, base_dir))
 
     return errors
 
@@ -98,9 +119,9 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--min-docs",
-        type=int,
+        type=_positive_int,
         default=40,
-        help="Minimum required number of documents (default: 40).",
+        help="Minimum required number of documents >= 1 (default: 40).",
     )
     parser.add_argument(
         "--root",
