@@ -147,11 +147,11 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
 - Consumes: `ParsedPage`, `Document`, `Chunk`
 - Produces: `chunk_document(doc: Document, pages: list[ParsedPage], max_tokens: int = 500, overlap_tokens: int = 40, count_tokens: Callable[[str], int] = whitespace_tokens) -> list[Chunk]`. Mỗi `Chunk.text` bắt đầu bằng dòng ngữ cảnh `"{title} > {Chương} > {Điều}"`; `Chunk.article` = "Điều N" nếu có; id `f"{doc_id}:{index}"` (chỉ ổn định với một cấu hình chunk, **không** dùng làm nhãn gold). `count_tokens` thật dùng tokenizer của `embed_model`, test dùng bộ đếm theo từ.
 
-- [ ] **Step 1: Viết test lỗi:** `test_splits_on_dieu_boundaries` (3 Điều → ≥3 chunk, không chunk nào chứa nội dung Điều khác), `test_long_dieu_split_by_khoan_within_limit`, `test_context_prefix_present`, `test_same_config_gives_same_ids`, `test_metadata_copied_from_document` (gồm `cohort_from/to`), `test_table_chunks_repeat_header_row` (bảng dài bị cắt vẫn lặp dòng tiêu đề ở mỗi chunk), `test_unstructured_text_split_by_paragraph`.
-- [ ] **Step 2:** Chạy → FAIL.
-- [ ] **Step 3:** Implement nhận diện `Chương`, `Điều`, `Khoản` bằng regex tiếng Việt; văn bản không cấu trúc cắt theo đoạn.
-- [ ] **Step 4:** `pytest tests/ingest/test_chunker.py -v` → PASS.
-- [ ] **Step 5: Commit** `feat: structure-aware chunker`.
+- [x] **Step 1: Viết test lỗi:** `test_splits_on_dieu_boundaries` (3 Điều → ≥3 chunk, không chunk nào chứa nội dung Điều khác), `test_long_dieu_split_by_khoan_within_limit`, `test_context_prefix_present`, `test_same_config_gives_same_ids`, `test_metadata_copied_from_document` (gồm `cohort_from/to`), `test_table_chunks_repeat_header_row` (bảng dài bị cắt vẫn lặp dòng tiêu đề ở mỗi chunk), `test_unstructured_text_split_by_paragraph`.
+- [x] **Step 2:** Chạy → FAIL.
+- [x] **Step 3:** Implement nhận diện `Chương`, `Điều`, `Khoản` bằng regex tiếng Việt; văn bản không cấu trúc cắt theo đoạn.
+- [x] **Step 4:** `pytest tests/ingest/test_chunker.py -v` → PASS.
+- [x] **Step 5: Commit** `feat: structure-aware chunker`.
 
 ### Task 5: Embedding, vector store, chỉ mục lưu được (Tuần 4)
 
