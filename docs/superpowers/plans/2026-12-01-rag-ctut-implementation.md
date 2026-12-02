@@ -168,13 +168,13 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
   - `write_chunks(chunks: list[Chunk], index_dir: Path) -> None`, `load_chunks(index_dir: Path) -> list[Chunk]` (`index_dir/chunks.jsonl`)
   - `restore_index(store: VectorStore, index_dir: Path, embedder: Embedder) -> int` (nếu `store.count()==0` thì nạp từ `chunks.jsonl` + cache embedding, trả số chunk; không cần embed lại tài liệu)
 
-- [ ] **Step 1: Viết test lỗi:** `test_embed_uses_cache_for_repeated_text` (embedder giả đếm số lần gọi), `test_upsert_then_search_returns_nearest`, `test_only_effective_filters_out_expired_docs`, `test_cohort_filter_excludes_non_applicable_docs` (chunk không giới hạn khóa luôn được giữ), `test_upsert_is_idempotent`, `test_reset_removes_stale_chunks` (build lại với cấu hình chunk khác không để sót chunk cũ), `test_write_then_load_chunks_roundtrip`, `test_restore_index_populates_empty_store_without_embedding_documents`.
-- [ ] **Step 2:** Chạy → FAIL.
-- [ ] **Step 3:** Implement bằng `qdrant-client` (nhánh `":memory:"`, `path=...`, hoặc `url=...`) và `sentence-transformers`; payload lưu đủ field `Chunk`. Giữ service `qdrant` trong `docker-compose.yml` để dùng ở Sprint 6.
-- [ ] **Step 4:** `pytest tests/retrieval -v` → PASS.
-- [ ] **Step 5:** `scripts/build_index.py`: đọc `data/processed` → chunk → `store.reset()` → embed (có cache) → upsert → `write_chunks`. Trên máy dev build trực tiếp vào `data/index/qdrant` + `chunks.jsonl` (**tắt `uvicorn` và `ollama` trước khi chạy** vì Qdrant local khóa file 1 tiến trình trên Windows và cần trống RAM; chưa bắt buộc cài Docker). Ghi số chunk và thời gian trên CPU vào `docs/report.md`.
-- [ ] **Step 6:** So sánh **2 embedding** (`bge-m3`, `multilingual-e5-large` — *gợi ý cần kiểm chứng*) trên 30 câu từ `questions_seed.txt` gắn nhãn `gold_refs` bằng tay (toàn bộ các câu này sẽ thuộc `split: "dev"` ở Task 8 để không rò rỉ sang `test`); model thứ 3 chỉ thử nếu còn thời gian. Ghi bảng vào `docs/report.md`, giữ model thắng trong `Settings.embed_model`.
-- [ ] **Step 7: Commit** `feat: embeddings with disk cache, vector store, persistent index`.
+- [x] **Step 1: Viết test lỗi:** `test_embed_uses_cache_for_repeated_text` (embedder giả đếm số lần gọi), `test_upsert_then_search_returns_nearest`, `test_only_effective_filters_out_expired_docs`, `test_cohort_filter_excludes_non_applicable_docs` (chunk không giới hạn khóa luôn được giữ), `test_upsert_is_idempotent`, `test_reset_removes_stale_chunks` (build lại với cấu hình chunk khác không để sót chunk cũ), `test_write_then_load_chunks_roundtrip`, `test_restore_index_populates_empty_store_without_embedding_documents`.
+- [x] **Step 2:** Chạy → FAIL.
+- [x] **Step 3:** Implement bằng `qdrant-client` (nhánh `":memory:"`, `path=...`, hoặc `url=...`) và `sentence-transformers`; payload lưu đủ field `Chunk`. Giữ service `qdrant` trong `docker-compose.yml` để dùng ở Sprint 6.
+- [x] **Step 4:** `pytest tests/retrieval -v` → PASS.
+- [x] **Step 5:** `scripts/build_index.py`: đọc `data/processed` → chunk → `store.reset()` → embed (có cache) → upsert → `write_chunks`. Trên máy dev build trực tiếp vào `data/index/qdrant` + `chunks.jsonl` (**tắt `uvicorn` và `ollama` trước khi chạy** vì Qdrant local khóa file 1 tiến trình trên Windows và cần trống RAM; chưa bắt buộc cài Docker). Ghi số chunk và thời gian trên CPU vào `docs/report.md`.
+- [x] **Step 6:** So sánh **2 embedding** (`bge-m3`, `multilingual-e5-large` — *gợi ý cần kiểm chứng*) trên 30 câu từ `questions_seed.txt` gắn nhãn `gold_refs` bằng tay (toàn bộ các câu này sẽ thuộc `split: "dev"` ở Task 8 để không rò rỉ sang `test`); model thứ 3 chỉ thử nếu còn thời gian. Ghi bảng vào `docs/report.md`, giữ model thắng trong `Settings.embed_model`.
+- [x] **Step 7: Commit** `feat: embeddings with disk cache, vector store, persistent index`.
 
 ---
 

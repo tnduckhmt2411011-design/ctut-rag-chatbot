@@ -79,3 +79,56 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 2. **Nhầm dấu thanh/nguyên âm nhẹ trên bản scan mờ hoặc đóng dấu:** ví dụ `mẫu` → `mẩu`/`máu`, `đến` → `đền`, `hồ sơ` → `hỗ sơ`, `Cần Thơ` → `Cân Thơ`/`Càn Thơ`. BM25/Dense hybrid retrieval + reranker ở các Sprint sau cần kết hợp đồng thời cả hai kênh để giảm nhạy cảm lỗi chính tả OCR nhỏ.
 3. **Bảng trong PDF scan thiếu kẻ khung đầy đủ:** `PSM.AUTO` của Tesseract đọc theo khối cột thay vì dựng bảng Markdown chuẩn (ví dụ bảng 2 cột ở `1375/TB`, bảng xếp loại học bổng `hb-quy-dinh...` tr.3), trong khi bảng PDF số hóa (như `bctdgct`) ra Markdown table chính xác. Khi nhập liệu `rules/*.yaml` (`PBI-04`), mọi ngưỡng GPA/RL/tín chỉ phải đối chiếu trực tiếp với văn bản gốc trong `data/raw/`.
 4. **9 trang rỗng (`0` ký tự) & cảnh báo Leptonica lề scan:** gồm 8 trang scan mật độ mực rất thấp (`0.47%–2.96%` pixel tối — mặt sau trắng/ít chi tiết) và 1 trang (`ctdt-cong-nghe-ky-thuat-dien-dien-tu` tr.1, `7.37%` pixel tối) không trích được chữ; `Leptonica Error in pixScanForForeground` xuất hiện lác đác ở lề ảnh nhưng không làm mất nội dung các trang văn bản đã kiểm tra.
+
+---
+
+# Báo cáo Embedding, Vector Store & Chỉ mục Cố định (`PBI-05` / Task 5)
+
+## 5. Kiến trúc chỉ mục & kết quả build trên CPU
+
+- **Thành phần đã triển khai:**
+  - `Embedder` (`src/ctut_rag/retrieval/embedder.py`): nạp lười `SentenceTransformer`, tự động gắn tiền tố `"query: "` / `"passage: "` cho họ model `E5`, chuẩn hóa L2 (từ chối vector rỗng, không hữu hạn hoặc norm bằng `0`), và cache vector passage trên đĩa SQLite (`data/index/embed_cache/embeddings.sqlite3`, `PRAGMA journal_mode=WAL`) bằng nhị phân `<f` little-endian theo khóa `sha256(model_name + ["\0seq=" + max_seq_length] + "\0" + formatted_text)`. Hỗ trợ đồng bộ đa luồng (`threading.Lock` + `_model_lock`), tắt hoàn toàn nhân bản vector vào RAM khi dùng cache đĩa, và `embed_query()` chạy với `use_cache=False` để truy vấn trực tiếp không làm phình cache đĩa.
+  - `VectorStore` (`src/ctut_rag/retrieval/store.py`): hỗ trợ `":memory:"` cho unit test offline, Qdrant lưu đĩa cục bộ (`data/index/qdrant`) trên máy dev Windows để tránh tiêu tốn RAM Docker/WSL2, và URL `http://`/`https://` (không phân biệt hoa thường) cho môi trường container (`docker-compose.yml` ghim `qdrant/qdrant:v1.20.2` tương thích `qdrant-client==1.20.0`, bind `127.0.0.1:6333:6333`, có healthcheck `/readyz`); kiểm tra trước `dim` và tính hữu hạn của vector khi `upsert`/`search`, đồng thời lọc `only_effective` và `cohort_from <= cohort <= cohort_to`.
+  - `index_io.py`, `_serde.py` & `scripts/build_index.py`: chuẩn hóa serialization dùng chung (`_serde.py`), ghi nguyên tử `data/index/chunks.jsonl` và `data/index/index_meta.json`, chặn ghi đè index khi corpus rỗng (`0` chunk), tự suy ra `--qdrant-url` thành `<index-dir>/qdrant` khi truyền `--index-dir` tùy biến, và `restore_index` kiểm tra lệch `embed_model` trong `index_meta.json` cũng như tự hàn gắn store dựng dở (`reset()` + nạp lại từ cache).
+
+- **Số liệu build chỉ mục toàn bộ corpus (CPU Windows 11, `Intel Core i5-13420H`, 15.7 GB RAM, `--threads 4 --batch-size 16`):**
+
+| Chỉ số | Giá trị đo thực tế |
+|---|---:|
+| Số tài liệu đầu vào | **102** (`76` còn hiệu lực, `26` hết hiệu lực) |
+| Tổng số chunk (`max_tokens=500`, `overlap_tokens=40`) | **4,283** (`4,089` hiệu lực + `194` hết hiệu lực) |
+| Phân bố chunk hiệu lực | Báo cáo tự đánh giá `bctdgct` (10 file): **3,233 (`79.1%`)**; 66 tài liệu còn lại: **856 (`20.9%`)** |
+| Số văn bản passage duy nhất trong cache (`sha256`, 0 query) | **4,282** |
+| Thời gian embed lạnh lần đầu (`intfloat/multilingual-e5-small`) | **`533.47s`** (~8.9 phút, `8.03 chunks/s`) |
+| Thời gian build lại Qdrant đĩa khi đã có cache (`build_index.py`) | **`10.30s`** (`cache_hits=4,282`, `cache_misses=0`, `embed_s=0.19s`, `upsert_s=7.45s`, `store_count=4,283`) |
+| Khôi phục vào `:memory:` store rỗng (`restore_index`) | **`4,283` chunk** (`cache_hits=4,282`, `cache_misses=0`; `0.59s` khi warmup trên đĩa) |
+| Tỷ lệ chunk vượt cửa sổ `512` subword (`e5-small` tokenizer) | **`2,654 / 4,283` (`62.0%`)**, `median = 585`, `max = 1,246` |
+
+---
+
+## 6. Sàng lọc CPU & So sánh 2 model Embedding trên tập `dev`
+
+### 6.1. Sàng lọc `BAAI/bge-m3` trên CPU máy dev
+- Khảo sát trên mẫu phân tầng 64 chunk thực tế (`mean = 375.8` từ, `mean = 483.5` XLM-R subword, `36/64 = 56.25%` vượt quá `512` subword): `BAAI/bge-m3` (`568M`, FP32, `max_seq_length=512`, `threads=4`, `batch_size=8`) đạt **`0.78 chunks/s`**, chiếu toàn bộ `4,283` chunk mất **`~92.1 phút`** (`2,023 MB` RSS đo trên 16 chunk).
+- Thử nghiệm lượng tử hóa INT8 động PyTorch (`torch.ao.quantization.quantize_dynamic`) trên 16 chunk (`threads=8`) chỉ tăng lên **`1.35 chunks/s`** (`~52.8 phút`), nhưng làm **tụt tương đồng cosine so với FP32 xuống trung bình `0.9270` (`min = 0.9011`)** và **RSS tăng vọt lên `6,143 MB`** → loại bỏ.
+- Do `intfloat/multilingual-e5-large` (`560M`, 24 lớp XLM-R Large) có chi phí CPU tương đương (`~90 phút`/lượt) trong khi Task 9 cần ablation nhiều kích cỡ chunk trên CPU, nhóm thực hiện so sánh chính thức cặp **`intfloat/multilingual-e5-small`** vs **`intfloat/multilingual-e5-base`** (tách 2 tiến trình con độc lập để giải phóng hoàn toàn RAM).
+
+### 6.2. Bảng so sánh thực nghiệm v2 (`eval/dev_embed_30.jsonl`, `split="dev"`)
+- **Điều kiện đo v2 (hậu kiểm toán):** `30` câu hỏi trích từ `eval/questions_seed.txt` (khóa cứng `split="dev"`, đã tách hậu tố biên tập `(phụ thuộc khóa/ngành)` sang trường `scope_note` và xác minh đủ `gold_refs` trên `dev-seed-09/14/15/36` với `broken_refs = 0` tại `max_tokens ∈ {300, 500, 800}`), chạy qua `scripts/compare_embeddings.py --cache-dir data/index/embed_cache_eval --threads 4 --batch-size 16`, `torch==2.15.0+cpu`. Tốc độ encode lạnh (`Speed (c/s)`) giữ lại từ lượt đo uncached trước đó (`533.5s` vs `1709.1s`); latency truy vấn v2 đo lạnh (`use_cache=False`, sau 1 warmup query) trên `4,283` chunk (`only_effective=True`).
+
+| Model | Dim | Recall@5 | Recall@10 | MRR | Cold encode speed | Cold avg query (ms) | p95 query (ms) | Peak RSS v2 (MB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`intfloat/multilingual-e5-small`** *(chọn)* | 384 | **76.7% (23/30)** | **83.3% (25/30)** | **0.5906** | **8.03 c/s** (`533.5s`) | **48.4** | **63.0** | **1,371** |
+| `intfloat/multilingual-e5-base` | 768 | 73.3% (22/30) | 80.0% (24/30) | 0.5801 | 2.51 c/s (`1,709.1s`) | 71.3 | 93.0 | 2,079 |
+
+### 6.3. Kết luận chọn model, phân tích lỗi & hiệu chuẩn cho Task 7 / Task 9
+- **Lý do chọn `intfloat/multilingual-e5-small` làm `Settings.embed_model`:** vượt `e5-base` trên toàn bộ các chỉ số ở lần đo v2 (`Recall@5` `76.7%` vs `73.3%`, `Recall@10` `83.3%` vs `80.0%`, `MRR` `0.5906` vs `0.5801`), nhanh hơn **`3.2×`** khi index lạnh, truy vấn lạnh nhanh hơn **`1.47×`** (`p95 63.0 ms` vs `93.0 ms`) và tiết kiệm **`708 MB` RAM** (`1,371 MB` vs `2,079 MB`).
+- **Phân tích 7 câu miss top-5 của `e5-small` (v2)** (`dev-seed-20`, `dev-seed-27`, `dev-seed-32`, `dev-seed-33`, `dev-seed-36`, `dev-seed-44`, `dev-seed-48`; trong đó `32` và `36` đạt trong top-10):
+  1. **Lệch từ vựng nội bộ & thuật ngữ hành chính:** câu hỏi dùng `"cảnh báo học vụ"`, `"khiếu nại điểm"` trong khi văn bản CTUT dùng `"cảnh báo học tập"` (`dev-seed-27`), `"phúc khảo điểm thi"` (`dev-seed-48`), hoặc hỏi học bổng ngoài trường nhưng chưa nêu tên quỹ `"Tiếp sức tài năng An Giang"` (`dev-seed-44`).
+  2. **Nhiễu từ báo cáo dài & điều khoản lân cận:** `10` báo cáo `bctdgct` chiếm `79.1%` chunk hiệu lực nên kéo các đoạn trùng từ khóa học vụ/CTĐT lên top-5 (`dev-seed-20`, `dev-seed-27`, `dev-seed-36`, `dev-seed-48`); tương tự các điều khoản lân cận trong Nghị định `81` hoặc Sổ tay 2023 đứng trên đoạn đích ở `dev-seed-32` và `dev-seed-33`.
+  3. **Tràn ngưỡng `512` subword & phân bố điểm cosine (lưu ý cho Task 7/9):** `62.0%` (`2,654/4,283`) chunk hiện vượt `512` subword nên phần cuối bị cắt lúc embed (`max_tokens=500` theo từ khoảng trắng), là cơ sở cho ablation `max_tokens ∈ {300, 500, 800}` + ghép **BM25 + RRF + Reranker** ở Task 9. Trên `dev-30`, điểm cosine của `e5-small` tập trung cao ở dải **`0.8666 – 0.9192`** (top-1, `median = 0.8919`) và **`0.8562 – 0.9192`** (top-5, `median = 0.8823`), cần hiệu chuẩn lại `MIN_SCORE` (hoặc ngưỡng theo điểm reranker) ở Task 7/9.
+
+### 6.4. Tóm tắt khắc phục kiểm toán toàn diện Task 5 (`C1–C4`, `I1–I6`, `M1–M4`)
+- **Cài đặt phụ thuộc & container (`C2`, `C4`):** cấu hình index explicit `pytorch-cpu` trong `pyproject.toml` và tái tạo `uv.lock` CPU-only (`torch==2.15.0+cpu`, loại bỏ toàn bộ `nvidia-*` / `triton`); ghim `docker-compose.yml` về `qdrant/qdrant:v1.20.2`, bind `127.0.0.1:6333:6333` và thêm healthcheck `/readyz`.
+- **An toàn Embedder, VectorStore & Index I/O (`C1`, `C3`, `I1`, `I2`, `M1`, `M2`):** khóa luồng SQLite/model, chặn query ghi vào cache, xóa bỏ bản sao vector corpus trong RAM, kiểm tra vector rỗng/`±Inf`/norm `0`/lệch chiều trước khi tạo collection, và bổ sung `index_meta.json` + kiểm tra model mismatch khi `restore_index`.
+- **Đánh giá & kiểm thử (`I3–I6`, `M3`, `M4`):** tách cache `embed_cache_eval`, warmup model + warmup query khi đo latency lạnh, ghi nhận `p95_query_ms`, chuẩn hóa `eval/dev_embed_30.jsonl` và mở rộng kiểm thử offline lên **`137` unit tests** toàn bộ pass không cần mạng (`ruff check .` sạch).

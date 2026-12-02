@@ -1,0 +1,120 @@
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from ctut_rag.ingest.models import Chunk
+from ctut_rag.retrieval._serde import chunk_to_record, record_to_chunk
+from ctut_rag.retrieval.embedder import Embedder
+from ctut_rag.retrieval.store import VectorStore
+
+
+def _atomic_write_text(out_path: Path, text: str) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.parent / f"{out_path.name}.{os.getpid()}.tmp"
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+        tmp_path.replace(out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def write_chunks(chunks: list[Chunk], index_dir: Path) -> None:
+    """Persist chunks atomically to `index_dir/chunks.jsonl`."""
+    index_dir.mkdir(parents=True, exist_ok=True)
+    out_path = index_dir / "chunks.jsonl"
+    tmp_path = index_dir / f"chunks.jsonl.{os.getpid()}.tmp"
+    try:
+        with tmp_path.open("w", encoding="utf-8", newline="\n") as handle:
+            for chunk in chunks:
+                handle.write(json.dumps(chunk_to_record(chunk), ensure_ascii=False) + "\n")
+        tmp_path.replace(out_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_chunks(index_dir: Path) -> list[Chunk]:
+    """Load persisted Chunk objects from `index_dir/chunks.jsonl` with strict validation."""
+    chunks_path = index_dir / "chunks.jsonl"
+    if not chunks_path.is_file():
+        raise FileNotFoundError(f"Chunks file not found: {chunks_path}")
+
+    chunks: list[Chunk] = []
+    with chunks_path.open("r", encoding="utf-8") as handle:
+        for line_num, raw_line in enumerate(handle, start=1):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+            try:
+                record = json.loads(stripped)
+                if not isinstance(record, dict):
+                    raise ValueError("Expected JSON object")
+                chunks.append(record_to_chunk(record))
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+                msg = f"Invalid chunk record in {chunks_path}:{line_num}: {exc}"
+                raise ValueError(msg) from exc
+    return chunks
+
+
+def write_index_meta(meta: dict[str, Any], index_dir: Path) -> None:
+    """Persist index build metadata atomically to `index_dir/index_meta.json`."""
+    _atomic_write_text(
+        index_dir / "index_meta.json",
+        json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
+    )
+
+
+def load_index_meta(index_dir: Path) -> dict[str, Any] | None:
+    """Load `index_dir/index_meta.json` if present, returning None when absent."""
+    meta_path = index_dir / "index_meta.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid index metadata JSON in {meta_path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {meta_path}")
+    return data
+
+
+def restore_index(store: VectorStore, index_dir: Path, embedder: Embedder) -> int:
+    """Restore VectorStore from `chunks.jsonl` + disk cache, healing partial or stale state."""
+    chunks = load_chunks(index_dir)
+    meta = load_index_meta(index_dir)
+
+    if meta is not None:
+        meta_model = meta.get("embed_model")
+        if isinstance(meta_model, str) and meta_model and meta_model != embedder.model_name:
+            raise ValueError(
+                f"Index model mismatch: built with {meta_model!r}, embedder uses "
+                f"{embedder.model_name!r}"
+            )
+        meta_dim = meta.get("dim")
+        expected_dim = (
+            meta_dim if isinstance(meta_dim, int) and not isinstance(meta_dim, bool) else None
+        )
+    else:
+        expected_dim = None
+
+    existing = store.count()
+    existing_dim = store.vector_dim()
+
+    if not chunks:
+        if existing > 0:
+            store.reset()
+        return 0
+
+    dim_matches = expected_dim is None or existing_dim == expected_dim
+    if existing == len(chunks) and dim_matches:
+        return existing
+
+    if existing > 0:
+        store.reset()
+
+    vectors = embedder.embed([c.text for c in chunks])
+    store.upsert(chunks, vectors)
+    return store.count()
