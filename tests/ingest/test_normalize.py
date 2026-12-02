@@ -60,3 +60,28 @@ def test_strips_unpaired_utf16_surrogates() -> None:
 
     assert cleaned == "Báo cáo thường niên năm 2024"
     cleaned.encode("utf-8")
+
+
+def test_acronym_hyphen_linebreak_preserves_hyphen_and_strips_soft_hyphen() -> None:
+    raw = (
+        "Quyết định 29/QĐ-\nĐHKTCN của Phòng CTCT-\nQLSV và CB-\nGV, "
+        "Kỹ thuật-\nCông nghệ, học\u00adphí, chương\u00ad\ntrình"
+    )
+    cleaned = normalize_text(raw)
+
+    assert "29/QĐ-ĐHKTCN" in cleaned
+    assert "CTCT-QLSV" in cleaned
+    assert "CB-GV" in cleaned
+    assert "Kỹ thuật-Công nghệ" in cleaned
+    assert "họcphí" in cleaned
+    assert "chươngtrình" in cleaned
+
+
+def test_midpage_standalone_number_is_preserved() -> None:
+    pages = [
+        ParsedPage(page=1, text="1\nChương trình đào tạo gồm\n120\ntín chỉ\nTrang 1 / 2"),
+    ]
+
+    cleaned = strip_headers_footers(pages)
+
+    assert cleaned[0].text == "Chương trình đào tạo gồm\n120\ntín chỉ"

@@ -1,8 +1,14 @@
 from datetime import date
 from pathlib import Path
 
+import docx
+import pymupdf
+import pytest
+from docx.oxml import parse_xml
+
 from ctut_rag.ingest.models import Document, ParsedPage
 from ctut_rag.ingest.parsers import (
+    _clean_ms_doc_raw_text,
     _decode_ms_doc_streams,
     parse_doc,
     parse_document,
@@ -101,9 +107,128 @@ def test_parse_doc_extracts_vietnamese_ole2_text(tmp_path: Path) -> None:
     # Corrupt non-OLE2 .doc fails explicitly
     bad_doc = tmp_path / "invalid.doc"
     bad_doc.write_bytes(b"not an ole2 file")
-    try:
+    with pytest.raises(ValueError):
         parse_doc(bad_doc)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("Expected ValueError for non-OLE2 .doc file")
+
+
+def test_parse_pdf_preserves_heading_and_footnote_around_table(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "straddle_table.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    # Draw a bordered 2x2 table grid so PyMuPDF find_tables() detects it.
+    for rect in [
+        pymupdf.Rect(50, 100, 220, 122),
+        pymupdf.Rect(220, 100, 420, 122),
+        pymupdf.Rect(50, 122, 220, 144),
+        pymupdf.Rect(220, 122, 420, 144),
+    ]:
+        page.draw_rect(rect, width=1)
+
+    page.insert_text((50, 96), "VIII. KET QUA THUC HIEN")
+    page.insert_text((58, 115), "Muc")
+    page.insert_text((228, 115), "Gia tri")
+    page.insert_text((58, 137), "Tin chi")
+    page.insert_text((228, 137), "120")
+    page.insert_text((50, 156), "Ghi chu: Ap dung tu Khoa 2025")
+    doc.save(pdf_path)
+    doc.close()
+
+    pages = parse_pdf(pdf_path)
+    assert len(pages) == 1
+    text = pages[0].text
+    assert "VIII. KET QUA THUC HIEN" in text
+    assert "| Muc | Gia tri |" in text
+    assert "| Tin chi | 120 |" in text
+    assert "Ghi chu: Ap dung tu Khoa 2025" in text
+
+
+def test_parse_docx_extracts_textbox_deduplicates_fallback_and_merged_cells(
+    tmp_path: Path,
+) -> None:
+    document = docx.Document()
+    tbl = document.add_table(rows=2, cols=2)
+    tbl.cell(0, 0).merge(tbl.cell(0, 1))
+    tbl.cell(0, 0).text = "Tiêu đề gộp"
+    tbl.cell(1, 0).text = "Khoa"
+    tbl.cell(1, 1).text = "CNTT"
+
+    p = document.add_paragraph()
+    alt_xml = (
+        '<w:r xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+        "  <mc:AlternateContent>"
+        '    <mc:Choice Requires="wps">'
+        "      <w:txbxContent><w:p><w:r>"
+        "        <w:t>Quyết định 09/QĐ.QTSTN</w:t>"
+        "      </w:r></w:p></w:txbxContent>"
+        "    </mc:Choice>"
+        "    <mc:Fallback>"
+        "      <w:txbxContent><w:p><w:r>"
+        "        <w:t>Quyết định 09/QĐ.QTSTN</w:t>"
+        "      </w:r></w:p></w:txbxContent>"
+        "    </mc:Fallback>"
+        "  </mc:AlternateContent>"
+        "</w:r>"
+    )
+    p._p.append(parse_xml(alt_xml))
+
+    docx_path = tmp_path / "textbox_merged.docx"
+    document.save(docx_path)
+
+    text = parse_docx(docx_path)[0].text
+    assert "| Tiêu đề gộp |" in text
+    assert text.count("Tiêu đề gộp") == 1
+    assert text.count("Quyết định 09/QĐ.QTSTN") == 1
+
+
+def test_parse_html_strips_header_deduplicates_nested_blocks_and_keeps_div_text(
+    tmp_path: Path,
+) -> None:
+    html_path = tmp_path / "nested.html"
+    html_path.write_text(
+        """
+        <html><body>
+          <header>Banner header bị loại</header>
+          <main>
+            <div>Thông báo độc lập trong thẻ div</div>
+            <ul><li>Mục cha<ul><li>Mục con duy nhất</li></ul></li></ul>
+            <table>
+              <tr>
+                <td>Ô ngoài</td>
+                <td><table><tr><td>Ô lồng</td></tr></table></td>
+              </tr>
+            </table>
+            <blockquote><p>Trích dẫn quy chế</p></blockquote>
+          </main>
+        </body></html>
+        """,
+        encoding="utf-8",
+    )
+
+    text = parse_html(html_path)[0].text
+    assert "Banner header bị loại" not in text
+    assert "Thông báo độc lập trong thẻ div" in text
+    assert text.count("Mục con duy nhất") == 1
+    assert text.count("Ô lồng") == 1
+    assert text.count("Trích dẫn quy chế") == 1
+
+
+def test_parse_doc_validates_bounds_and_nested_fields() -> None:
+    nested = _clean_ms_doc_raw_text(
+        "Học phí \x13 outer \x13 inner \x14VAL\x15 \x14238/2025\x15 áp dụng"
+    )
+    assert nested == "Học phí 238/2025 áp dụng"
+
+    # Out-of-bounds UTF-16LE piece slice should raise explicit ValueError.
+    word_doc = bytes(32)
+    plc_pcd = bytearray()
+    plc_pcd.extend((0).to_bytes(4, "little"))
+    plc_pcd.extend((50).to_bytes(4, "little"))
+    plc_pcd.extend((0).to_bytes(2, "little"))
+    plc_pcd.extend((16).to_bytes(4, "little"))
+    plc_pcd.extend((0).to_bytes(2, "little"))
+    clx = bytes([0x02]) + len(plc_pcd).to_bytes(4, "little") + bytes(plc_pcd)
+    with pytest.raises(ValueError, match="Out-of-bounds"):
+        _decode_ms_doc_streams(word_doc, clx)

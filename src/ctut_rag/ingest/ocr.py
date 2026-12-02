@@ -14,6 +14,10 @@ from ctut_rag.ingest.normalize import normalize_text, strip_headers_footers
 class NeedsOcrError(Exception):
     """Raised when a scanned PDF has insufficient text layer and no OCR engine was supplied."""
 
+    def __init__(self, message: str, scanned_pages: int | None = None) -> None:
+        super().__init__(message)
+        self.scanned_pages = scanned_pages
+
 
 class OcrEngine(Protocol):
     """Minimal OCR adapter interface converting raw PNG bytes into extracted text."""
@@ -35,9 +39,11 @@ def resolve_tessdata_dir(tessdata_dir: Path | str | None = None, lang: str = "vi
             if os.environ.get("LOCALAPPDATA")
             else Path.home() / ".local" / "share"
         )
+        tess_prefix = os.environ.get("TESSDATA_PREFIX")
         raw_candidates = [
             os.environ.get("CTUT_TESSDATA_DIR"),
-            os.environ.get("TESSDATA_PREFIX"),
+            tess_prefix,
+            str(Path(tess_prefix) / "tessdata") if tess_prefix else None,
             str(local_data / "ctut-rag" / "tessdata"),
             r"C:\Program Files\Tesseract-OCR\tessdata",
             "/usr/share/tesseract-ocr/5/tessdata",
@@ -68,14 +74,14 @@ def resolve_tessdata_dir(tessdata_dir: Path | str | None = None, lang: str = "vi
 
 
 class TesseractOcrEngine:
-    """Lazy-loaded, thread-safe CPU OCR adapter backed by tesserocr (libtesseract + Leptonica)."""
+    """Lazy-loaded, thread-safe CPU OCR adapter with a pooled PyTessBaseAPI."""
 
     def __init__(self, lang: str = "vie", tessdata_dir: Path | str | None = None) -> None:
         self.lang = lang
         self.tessdata_dir = resolve_tessdata_dir(tessdata_dir=tessdata_dir, lang=lang)
-        self._local = threading.local()
-        self._lock = threading.Lock()
-        self._apis: list[Any] = []
+        self._cond = threading.Condition()
+        self._idle_apis: list[Any] = []
+        self._in_use = 0
         self._closed = False
         os.environ.setdefault("OMP_THREAD_LIMIT", "1")
 
@@ -114,46 +120,77 @@ class TesseractOcrEngine:
         with Image.open(io.BytesIO(image_bytes)) as img:
             return img.convert("RGB")
 
-    def _get_api(self) -> Any:
-        if self._closed:
-            raise RuntimeError("TesseractOcrEngine is closed")
-        api = getattr(self._local, "api", None)
-        if api is not None:
-            return api
-        with self._lock:
+    @staticmethod
+    def _end_api(api: Any) -> None:
+        end_fn = getattr(api, "End", None) or getattr(api, "close", None)
+        if end_fn is not None:
+            end_fn()
+
+    def _acquire_api(self) -> Any:
+        with self._cond:
             if self._closed:
                 raise RuntimeError("TesseractOcrEngine is closed")
-            api = getattr(self._local, "api", None)
-            if api is None:
-                api = self._create_api()
-                self._local.api = api
-                self._apis.append(api)
-            return api
+            if self._idle_apis:
+                api = self._idle_apis.pop()
+                self._in_use += 1
+                return api
+            self._in_use += 1
+
+        try:
+            return self._create_api()
+        except BaseException:
+            with self._cond:
+                self._in_use -= 1
+                self._cond.notify_all()
+            raise
+
+    def _release_api(self, api: Any) -> None:
+        should_end = False
+        with self._cond:
+            self._in_use -= 1
+            if self._closed:
+                should_end = True
+            else:
+                self._idle_apis.append(api)
+            self._cond.notify_all()
+        if should_end:
+            self._end_api(api)
 
     def recognize(self, image_bytes: bytes) -> str:
-        """Run CPU OCR on encoded image bytes using a per-thread PyTessBaseAPI instance."""
-        api = self._get_api()
+        """Run CPU OCR on encoded image bytes using a pooled PyTessBaseAPI instance."""
         image = self._decode_image(image_bytes)
         try:
-            api.SetImage(image)
-            return api.GetUTF8Text() or ""
+            api = self._acquire_api()
+            try:
+                api.SetImage(image)
+                return api.GetUTF8Text() or ""
+            finally:
+                self._release_api(api)
         finally:
             close_img = getattr(image, "close", None)
             if close_img is not None:
                 close_img()
 
     def close(self) -> None:
-        """Release all per-thread PyTessBaseAPI native instances."""
-        with self._lock:
+        """Wait for active OCR calls to finish and release all pooled PyTessBaseAPI handles."""
+        with self._cond:
             if self._closed:
                 return
             self._closed = True
-            apis = list(self._apis)
-            self._apis.clear()
+            apis = list(self._idle_apis)
+            self._idle_apis.clear()
+            while self._in_use > 0:
+                self._cond.wait()
+
+        first_err: Exception | None = None
         for api in apis:
-            end_fn = getattr(api, "End", None) or getattr(api, "close", None)
-            if end_fn is not None:
-                end_fn()
+            try:
+                self._end_api(api)
+            except Exception as exc:
+                if first_err is None:
+                    first_err = exc
+        if first_err is not None:
+            raise first_err
 
 
 def render_pdf_page_png(page: pymupdf.Page, dpi: int = 200) -> bytes:
@@ -174,6 +211,13 @@ def recognize_pdf_pages(
     if not page_numbers:
         return {}
 
+    page_count = len(pdf)
+    for page_num in page_numbers:
+        if page_num < 1 or page_num > page_count:
+            raise ValueError(
+                f"Page number {page_num} out of bounds for PDF with {page_count} page(s)"
+            )
+
     worker_count = min(max_workers, len(page_numbers))
     if worker_count == 1:
         return {
@@ -189,7 +233,9 @@ def recognize_pdf_pages(
     page_iter = iter(page_numbers)
 
     # Render with PyMuPDF sequentially on the caller thread, then bound in-flight OCR futures.
-    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+    executor = ThreadPoolExecutor(max_workers=worker_count)
+    completed = False
+    try:
         for _ in range(max_in_flight):
             page_num = next(page_iter, None)
             if page_num is None:
@@ -206,6 +252,14 @@ def recognize_pdf_pages(
                 if next_page is not None:
                     png_bytes = render_pdf_page_png(pdf[next_page - 1], dpi=dpi)
                     in_flight[executor.submit(engine.recognize, png_bytes)] = next_page
+        completed = True
+    finally:
+        if not completed:
+            for future in in_flight:
+                future.cancel()
+            executor.shutdown(wait=True, cancel_futures=True)
+        else:
+            executor.shutdown(wait=True)
     return results
 
 
@@ -221,5 +275,8 @@ def ocr_pdf(
         texts = recognize_pdf_pages(
             pdf, page_numbers, engine=engine, dpi=dpi, max_workers=max_workers
         )
-    pages = [ParsedPage(page=page_num, text=texts[page_num]) for page_num in page_numbers]
+    pages = [
+        ParsedPage(page=page_num, text=texts[page_num], ocr_used=True)
+        for page_num in page_numbers
+    ]
     return strip_headers_footers(pages)

@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from typing import Any
 
 import docx
 import olefile
@@ -26,6 +27,17 @@ __all__ = [
     "parse_pdf",
 ]
 
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_W_P_TAG = f"{{{_W_NS}}}p"
+_W_TBL_TAG = f"{{{_W_NS}}}tbl"
+_W_SDT_TAG = f"{{{_W_NS}}}sdt"
+_W_SDT_CONTENT_TAG = f"{{{_W_NS}}}sdtContent"
+_W_TXBX_CONTENT_TAG = f"{{{_W_NS}}}txbxContent"
+_MC_ALTERNATE_TAG = f"{{{_MC_NS}}}AlternateContent"
+_MC_CHOICE_TAG = f"{{{_MC_NS}}}Choice"
+_MC_FALLBACK_TAG = f"{{{_MC_NS}}}Fallback"
+
 _VIETNAMESE_DIACRITIC_RE = re.compile(
     r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩ"
     r"òóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ"
@@ -33,7 +45,7 @@ _VIETNAMESE_DIACRITIC_RE = re.compile(
     r"ÒÓỌỎÕÔỒỐỘỔỖƠỜỚỢỞỠÙÚỤỦŨƯỪỨỰỬỮỲÝỴỶỸĐ]"
 )
 _MIDWORD_GARBLE_RE = re.compile(
-    r"[A-Za-z][~\\¢£¥§©®°±µ¶·¸¹º»¼½¾¿\^][A-Za-z]|[A-Za-z0-9][~¢][A-Za-z0-9]"
+    r"[A-Za-z][~¢£¥§©®¶·¸¹º»¼½¾¿][A-Za-z]|[A-Za-z0-9][~¢][A-Za-z0-9]"
 )
 
 
@@ -44,7 +56,7 @@ def _looks_like_garbled_ocr_layer(text: str) -> bool:
         return False
     if len(_VIETNAMESE_DIACRITIC_RE.findall(text)) / letters >= 0.03:
         return False
-    return len(_MIDWORD_GARBLE_RE.findall(text)) >= 3
+    return len(_MIDWORD_GARBLE_RE.findall(text)) >= 4
 
 
 def _rows_to_markdown_table(rows: list[list[str]]) -> str:
@@ -90,21 +102,40 @@ def _extract_pdf_page_content(page: pymupdf.Page) -> str:
     if not table_regions:
         return normalize_text(raw_text)
 
-    blocks = page.get_text("blocks")
+    page_dict = page.get_text("dict")
     ordered_parts: list[tuple[float, float, str]] = []
-    for x0, y0, x1, y1, text, _, block_type in blocks:
-        if block_type != 0:
+    for block in page_dict.get("blocks", []):
+        if block.get("type") != 0:
             continue
-        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
-        inside_table = any(
-            tx0 - 2 <= cx <= tx1 + 2 and ty0 - 2 <= cy <= ty1 + 2
-            for (tx0, ty0, tx1, ty1), _ in table_regions
-        )
-        if inside_table:
-            continue
-        cleaned_block = normalize_text(text)
-        if cleaned_block:
-            ordered_parts.append((y0, x0, cleaned_block))
+
+        seg_lines: list[str] = []
+        seg_x0 = 0.0
+        seg_y0 = 0.0
+
+        for line in block.get("lines", []):
+            lx0, ly0, lx1, ly1 = line.get("bbox", (0.0, 0.0, 0.0, 0.0))
+            lcx, lcy = (lx0 + lx1) / 2.0, (ly0 + ly1) / 2.0
+            inside_table = any(
+                tx0 - 2 <= lcx <= tx1 + 2 and ty0 - 2 <= lcy <= ty1 + 2
+                for (tx0, ty0, tx1, ty1), _ in table_regions
+            )
+            if inside_table:
+                if seg_lines:
+                    cleaned = normalize_text("\n".join(seg_lines))
+                    if cleaned:
+                        ordered_parts.append((seg_y0, seg_x0, cleaned))
+                    seg_lines = []
+                continue
+            line_text = "".join(span.get("text", "") for span in line.get("spans", []))
+            if not line_text.strip():
+                continue
+            if not seg_lines:
+                seg_x0, seg_y0 = lx0, ly0
+            seg_lines.append(line_text)
+        if seg_lines:
+            cleaned = normalize_text("\n".join(seg_lines))
+            if cleaned:
+                ordered_parts.append((seg_y0, seg_x0, cleaned))
 
     for (tx0, ty0, _, _), md in table_regions:
         ordered_parts.append((ty0, tx0, md))
@@ -130,25 +161,23 @@ def parse_pdf(
             has_images = len(page.get_images()) > 0
             raw_pages.append((idx, text, has_images))
 
-    scanned_indices = {
-        idx
-        for idx, text, has_images in raw_pages
-        if (
-            len(text) < min_text_chars_per_page
-            and (has_images or total_chars < min_text_chars_per_page)
-        )
-        or (has_images and _looks_like_garbled_ocr_layer(text))
-    }
-
-    if scanned_indices:
-        if ocr_engine is None:
-            raise NeedsOcrError(
-                f"PDF requires OCR ({len(scanned_indices)}/{len(raw_pages)} scanned pages): {path}"
+        scanned_indices = {
+            idx
+            for idx, text, has_images in raw_pages
+            if (
+                len(text) < min_text_chars_per_page
+                and (has_images or total_chars < min_text_chars_per_page)
             )
-        if len(scanned_indices) == len(raw_pages):
-            return ocr_pdf(path, engine=ocr_engine, dpi=ocr_dpi, max_workers=ocr_workers)
+            or (has_images and _looks_like_garbled_ocr_layer(text))
+        }
 
-        with pymupdf.open(path) as pdf:
+        if scanned_indices:
+            if ocr_engine is None:
+                raise NeedsOcrError(
+                    f"PDF requires OCR ({len(scanned_indices)}/{len(raw_pages)} scanned pages): "
+                    f"{path}",
+                    scanned_pages=len(scanned_indices),
+                )
             ocr_texts = recognize_pdf_pages(
                 pdf,
                 sorted(scanned_indices),
@@ -156,39 +185,87 @@ def parse_pdf(
                 dpi=ocr_dpi,
                 max_workers=ocr_workers,
             )
-        parsed = [
-            ParsedPage(page=idx, text=ocr_texts[idx] if idx in ocr_texts else text)
-            for idx, text, _ in raw_pages
-        ]
-        return strip_headers_footers(parsed)
+            parsed = [
+                ParsedPage(
+                    page=idx,
+                    text=ocr_texts[idx] if idx in ocr_texts else text,
+                    ocr_used=idx in ocr_texts,
+                )
+                for idx, text, _ in raw_pages
+            ]
+            return strip_headers_footers(parsed)
 
-    parsed = [ParsedPage(page=idx, text=text) for idx, text, _ in raw_pages]
+    parsed = [ParsedPage(page=idx, text=text, ocr_used=False) for idx, text, _ in raw_pages]
     return strip_headers_footers(parsed)
 
 
-def parse_docx(path: Path) -> list[ParsedPage]:
-    """Parse a DOCX file preserving exact paragraph and table order as Markdown tables."""
-    document = docx.Document(path)
-    parts: list[str] = []
-    for child in document.element.body.iterchildren():
-        if isinstance(child, CT_P):
+def _collect_txbx_contents(root: Any) -> list[Any]:
+    found: list[Any] = []
+    for child in root:
+        if child.tag == _W_TXBX_CONTENT_TAG:
+            found.append(child)
+        elif child.tag == _MC_ALTERNATE_TAG:
+            has_choice = child.find(_MC_CHOICE_TAG) is not None
+            for branch in child:
+                if has_choice and branch.tag == _MC_FALLBACK_TAG:
+                    continue
+                found.extend(_collect_txbx_contents(branch))
+        else:
+            found.extend(_collect_txbx_contents(child))
+    return found
+
+
+def _extract_docx_table_markdown(tbl_elem: CT_Tbl, document: Any) -> str:
+    tbl = Table(tbl_elem, document)
+    rows: list[list[str]] = []
+    for row in tbl.rows:
+        row_cells: list[str] = []
+        seen_tcs: set[Any] = set()
+        for cell in row.cells:
+            if cell._tc in seen_tcs:
+                continue
+            seen_tcs.add(cell._tc)
+            cell_parts: list[str] = []
+            _extract_docx_container(cell._tc, document, cell_parts)
+            row_cells.append(" ".join(p.replace("\n", " ") for p in cell_parts if p))
+        rows.append(row_cells)
+    return _rows_to_markdown_table(rows)
+
+
+def _extract_docx_container(container: Any, document: Any, parts: list[str]) -> None:
+    for child in container:
+        if isinstance(child, CT_P) or child.tag == _W_P_TAG:
             text = Paragraph(child, document).text.strip()
             if text:
                 parts.append(text)
-        elif isinstance(child, CT_Tbl):
-            tbl = Table(child, document)
-            rows = [[cell.text for cell in row.cells] for row in tbl.rows]
-            md = _rows_to_markdown_table(rows)
+            for txbx in _collect_txbx_contents(child):
+                _extract_docx_container(txbx, document, parts)
+        elif isinstance(child, CT_Tbl) or child.tag == _W_TBL_TAG:
+            md = _extract_docx_table_markdown(child, document)
             if md:
                 parts.append(md)
+        elif child.tag == _W_SDT_TAG:
+            sdt_content = child.find(_W_SDT_CONTENT_TAG)
+            if sdt_content is not None:
+                _extract_docx_container(sdt_content, document, parts)
 
+
+def parse_docx(path: Path) -> list[ParsedPage]:
+    """Parse a DOCX file preserving paragraph, table, SDT, and textbox order as Markdown."""
+    document = docx.Document(path)
+    parts: list[str] = []
+    _extract_docx_container(document.element.body, document, parts)
     return [ParsedPage(page=None, text=normalize_text("\n\n".join(parts)))]
 
 
 def _clean_ms_doc_raw_text(raw: str) -> str:
-    # Remove hidden Word field codes (\x13 ... \x14 visible \x15) while keeping display text.
-    raw = re.sub(r"\x13[^\x14\x15]*\x14([^\x15]*)\x15", r"\1", raw)
-    raw = re.sub(r"\x13[^\x15]*\x15", "", raw)
+    # Unwrap Word field codes (\x13 ... \x14 visible \x15), resolving nested fields inside-out.
+    while True:
+        updated = re.sub(r"\x13[^\x13\x14\x15]*\x14([^\x13\x15]*)\x15", r"\1", raw)
+        updated = re.sub(r"\x13[^\x13\x14\x15]*\x15", "", updated)
+        if updated == raw:
+            break
+        raw = updated
     raw = raw.replace("\r\n", "\n").replace("\r", "\n")
     raw = raw.replace("\x07\x07", "\n").replace("\x07", " | ")
     raw = raw.replace("\x0b", "\n").replace("\x0c", "\n")
@@ -212,6 +289,8 @@ def _decode_ms_doc_streams(word_doc: bytes, clx: bytes) -> str:
             if pos + 5 > len(clx):
                 raise ValueError("Truncated Pcdt header in MS-DOC Clx")
             lcb = int.from_bytes(clx[pos + 1 : pos + 5], "little")
+            if pos + 5 + lcb > len(clx):
+                raise ValueError("Truncated Pcdt piece table in MS-DOC Clx")
             plc_pcd = clx[pos + 5 : pos + 5 + lcb]
             break
         else:
@@ -239,12 +318,16 @@ def _decode_ms_doc_streams(word_doc: bytes, clx: bytes) -> str:
         )
         if fc & 0x40000000:
             byte_off = (fc & 0x3FFFFFFF) // 2
-            segment = word_doc[byte_off : byte_off + char_count]
-            chunks.append(segment.decode("cp1252", errors="replace"))
+            seg_end = byte_off + char_count
+            if seg_end > len(word_doc):
+                raise ValueError("Out-of-bounds CP1252 piece in MS-DOC WordDocument")
+            chunks.append(word_doc[byte_off:seg_end].decode("cp1252", errors="replace"))
         else:
-            byte_off = fc
-            segment = word_doc[byte_off : byte_off + 2 * char_count]
-            chunks.append(segment.decode("utf-16-le", errors="replace"))
+            byte_off = fc & 0x3FFFFFFF
+            seg_end = byte_off + 2 * char_count
+            if seg_end > len(word_doc):
+                raise ValueError("Out-of-bounds UTF-16LE piece in MS-DOC WordDocument")
+            chunks.append(word_doc[byte_off:seg_end].decode("utf-16-le", errors="replace"))
 
     return _clean_ms_doc_raw_text("".join(chunks))
 
@@ -261,7 +344,14 @@ def parse_doc(path: Path) -> list[ParsedPage]:
         if len(word_doc) < 0x01AA:
             raise ValueError(f"WordDocument FIB header too short: {path}")
 
+        w_ident = int.from_bytes(word_doc[0x0000:0x0002], "little")
+        if w_ident != 0xA5EC:
+            raise ValueError(f"Invalid MS-DOC wIdent 0x{w_ident:04x}: {path}")
+
         flags = int.from_bytes(word_doc[0x000A:0x000C], "little")
+        if flags & 0x0100:
+            raise ValueError(f"Encrypted MS-DOC file is not supported: {path}")
+
         table_name = "1Table" if (flags & 0x0200) else "0Table"
         if not ole.exists(table_name):
             raise ValueError(f"Missing {table_name} stream in .doc file: {path}")
@@ -269,6 +359,8 @@ def parse_doc(path: Path) -> list[ParsedPage]:
 
         fc_clx = int.from_bytes(word_doc[0x01A2:0x01A6], "little")
         lcb_clx = int.from_bytes(word_doc[0x01A6:0x01AA], "little")
+        if fc_clx + lcb_clx > len(table_stream):
+            raise ValueError(f"Out-of-bounds Clx range in .doc file: {path}")
         clx = table_stream[fc_clx : fc_clx + lcb_clx]
 
     text = _decode_ms_doc_streams(word_doc, clx)
@@ -278,26 +370,45 @@ def parse_doc(path: Path) -> list[ParsedPage]:
 def _extract_html_table(table_tag: Tag) -> str:
     rows: list[list[str]] = []
     for tr in table_tag.find_all("tr"):
-        cells = [cell.get_text(" ", strip=True) for cell in tr.find_all(["th", "td"])]
+        if tr.find_parent("table") is not table_tag:
+            continue
+        cells = [
+            cell.get_text(" ", strip=True)
+            for cell in tr.find_all(["th", "td"])
+            if cell.find_parent("table") is table_tag
+        ]
         if cells:
             rows.append(cells)
     return _rows_to_markdown_table(rows)
 
 
 def parse_html(path: Path) -> list[ParsedPage]:
-    """Parse saved CTUT HTML, stripping nav/script noise and converting tables to Markdown."""
+    """Parse saved CTUT HTML, stripping nav/header noise and converting tables to Markdown."""
     raw = path.read_text(encoding="utf-8", errors="replace")
     soup = BeautifulSoup(raw, "html.parser")
-    for tag in soup(["script", "style", "nav", "aside", "footer", "noscript"]):
+    for tag in soup(["script", "style", "nav", "header", "aside", "footer", "noscript"]):
         tag.decompose()
 
     container = soup.find("main") or soup.find("body") or soup
     parts: list[str] = []
-    block_names = ("h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "table", "pre", "blockquote")
+    block_names = (
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "li",
+        "table",
+        "pre",
+        "blockquote",
+        "div",
+    )
     for elem in container.find_all(block_names):
-        if elem.name != "table" and elem.find_parent("table") is not None:
+        if elem.find_parent(("table", "li", "blockquote", "pre")) is not None:
             continue
-        if elem.name == "p" and elem.find_parent("li") is not None:
+        if elem.name == "div" and elem.find(block_names) is not None:
             continue
         if elem.name == "table":
             md = _extract_html_table(elem)

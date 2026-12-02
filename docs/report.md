@@ -4,13 +4,13 @@
 
 Pipeline thu nhận và chuẩn hóa văn bản (`src/ctut_rag/ingest/`) chuyển đổi toàn bộ tài liệu gốc trong `data/manifest.csv` sang JSONL theo từng trang tại `data/processed/<doc_id>.jsonl` (`{doc_id, page, text, ocr_used}`).
 
-- **PDF kỹ thuật số & bảng biểu:** `pymupdf` trích xuất text và bảng có khung vector (`len(page.get_drawings()) >= 4` và có text lớp nền) thành Markdown table; bảo toàn số trang (`page: 1..N`).
-- **Word `.docx` & `.doc` cũ:** `python-docx` duyệt tuần tự các node `<w:p>` và `<w:tbl>` trong `body` để giữ nguyên thứ tự đoạn văn bản và bảng Markdown; `olefile` kết hợp bộ giải mã bảng mảnh `FIB + Clx + PlcPcd` thuần Python cho định dạng OLE2 `.doc` (UTF-16LE / CP1252).
-- **HTML:** `beautifulsoup4` loại bỏ `nav`, `header`, `footer`, `aside`, `script`, `style`, hộp đăng nhập và chuyển `<table>` sang Markdown table (`page: null`).
-- **Chuẩn hóa văn bản (`normalize.py`):** lọc surrogate UTF-16 đơn lẻ từ font PDF trước khi chuẩn hóa Unicode `NFC`, thay `\u00a0` / `\u200b` / `\ufeff`, ghép từ bị ngắt gạch nối cuối dòng (bảo toàn gạch đầu dòng), loại bỏ số trang đứng riêng lẻ và dòng header/footer lặp lại ở lề trên/dưới `>= 60%` số trang (`>= 3` trang).
+- **PDF kỹ thuật số & bảng biểu:** `pymupdf` trích xuất text và bảng có khung vector (`len(page.get_drawings()) >= 4` và có text lớp nền) thành Markdown table; loại trừ bảng ở **mức từng dòng** (`page.get_text("dict")`) để không làm mất tiêu đề hoặc chú thích nằm sát viền bảng; bảo toàn số trang (`page: 1..N`) và gắn `ocr_used` theo từng trang.
+- **Word `.docx` & `.doc` cũ:** `python-docx` duyệt tuần tự `<w:p>`, `<w:tbl>`, `<w:sdt>` và `<w:txbxContent>` (bỏ qua nhánh `mc:Fallback` khi có `mc:Choice` để tránh lặp chữ), chống trùng lặp ô gộp ngang (`gridSpan`) trong bảng; `olefile` kết hợp bộ giải mã `FIB + Clx + PlcPcd` thuần Python cho OLE2 `.doc` (UTF-16LE / CP1252, kiểm tra chữ ký `wIdent`, từ chối file mã hóa và xử lý field code lồng nhau).
+- **HTML:** `beautifulsoup4` loại bỏ `script`, `style`, `nav`, `header`, `aside`, `footer`, `noscript` (khối hộp đăng nhập sidebar đã được lọc từ bước crawl trong `scripts/crawl_ctut.py`), chống lặp khối/bảng lồng nhau, giữ văn bản ở `<div>` độc lập và chuyển `<table>` sang Markdown table (`page: null`).
+- **Chuẩn hóa văn bản (`normalize.py`):** lọc surrogate UTF-16 đơn lẻ từ font PDF trước khi chuẩn hóa Unicode `NFC`, thay `\u00a0` / `\u200b` / `\ufeff`, ghép từ bị ngắt dòng (bảo toàn gạch đầu dòng và giữ lại `-` giữa mã văn bản/tên đơn vị viết hoa như `QĐ-\nĐHKTCN`, `CTCT-\nQLSV`), xóa `\u00ad` dư thừa, loại bỏ số trang đứng riêng lẻ **chỉ ở lề trên/dưới** và dòng header/footer lặp lại ở lề `>= 60%` số trang (`>= 3` trang).
 - **OCR CPU cho PDF scan & PDF hỗn hợp (`ocr.py`):**
-  - Sử dụng **`tesserocr==2.13.0` (`libtesseract 5.5.4`, `leptonica-1.87.0`) + `pillow==13.0.0` + `tessdata_best/vie.traineddata` (`12,435,550` bytes)**, chạy thuần CPU với `OMP_THREAD_LIMIT=1`, `OEM.LSTM_ONLY`, `PSM.AUTO`, mỗi worker thread giữ một `PyTessBaseAPI` riêng và giải phóng qua `.End()`.
-  - Render PDF tuần tự trên caller thread bằng PyMuPDF (`dpi=200`), xử lý OCR song song có giới hạn hàng đợi (`ThreadPoolExecutor`, `--workers 6`).
+  - Sử dụng **`tesserocr==2.13.0` (`libtesseract 5.5.4`, `leptonica-1.87.0`) + `pillow==13.0.0` + `tessdata_best/vie.traineddata` (`12,435,550` bytes)**, chạy thuần CPU với `OMP_THREAD_LIMIT=1`, `OEM.LSTM_ONLY`, `PSM.AUTO`, dùng pool tái sử dụng `PyTessBaseAPI` an toàn đa luồng (chờ các luồng đang chạy kết thúc trước khi `close()`).
+  - Render PDF tuần tự trên caller thread bằng PyMuPDF (`dpi=200`), xử lý OCR song song có giới hạn hàng đợi (`ThreadPoolExecutor`, `--workers 6`, hủy future còn chờ khi có ngoại lệ).
   - Lý do chọn `tesserocr` (`vie`) thay cho `RapidOCR` (`latin_PP-OCRv5_rec_mobile.onnx`): thử nghiệm trực tiếp trên 3 trang scan `1375/TB-ĐHKTCN` cho thấy RapidOCR mất `4.25s/trang` và mất/sai nhiều dấu thanh tiếng Việt (`"miễn, giảm"` → `"min, gim"`, `"năm"` → `"nm"`), trong khi `TesseractOcrEngine(lang="vie")` (`dpi=200`, `workers=3`) hoàn tất 3 trang trong **`4.53s` wall time** (`1.51s/trang` hiệu dụng ở 3 luồng) với dấu tiếng Việt chính xác.
 
 ---
@@ -33,8 +33,7 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 | Trang có lớp OCR nhúng sẵn bị lỗi còn sót | **0 / 3,002** |
 
 **Thời gian thực thi đo trên máy dev Windows CPU-only (12 logical CPUs, 16 GB RAM, `--workers 6 --dpi 200`):**
-- Đợt chính gồm 90 tài liệu còn lại (`--resume`, 548 trang OCR + các PDF báo cáo tự đánh giá dày ~220 trang có nhiều bảng vector): **`1200.1s` (~20.0 phút)**; riêng file scan toàn bộ 124 trang `qc-quyet-dinh-422-qd-dhktcn-ban-hanh-quy-dinh-to-ch` hoàn tất OCR trong **`73.9s` (~`0.60s/trang`)**.
-- Đợt chạy lại 2 tài liệu sau khi vá lỗi (`21p` OCR toàn bộ + `220p` PDF hỗn hợp với `8p` OCR): **`72.6s`**.
+- Chạy lại từ đầu toàn bộ **102 / 102** tài liệu (`--no-resume`, gồm **780 trang OCR** + 10 báo cáo tự đánh giá ~220 trang có bảng vector, dùng 1 `TesseractOcrEngine` pool xuyên suốt): **`1428.0s` (~23.8 phút)**, `failures=0`; riêng file scan toàn bộ 124 trang `qc-quyet-dinh-422-qd-dhktcn-ban-hanh-quy-dinh-to-ch` hoàn tất OCR trong **`72.5s` (~`0.58s/trang`)**.
 
 ---
 
@@ -68,7 +67,12 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 ### 4.1. Đã khắc phục ngay trong `PBI-03`
 1. **Lỗi mã hóa UTF-16 surrogate đơn lẻ (`\ud83e`) từ font PDF:** gặp ở tài liệu `[11/102]` (`qc-bao-cao-thuong-nien-nam-2024...`) gây ngoại lệ `UnicodeEncodeError` khi ghi JSONL → thêm bước làm sạch `text.encode("utf-8", errors="ignore").decode("utf-8")` trong `normalize_text()`.
 2. **Ghi file `.jsonl` chưa nguyên tử khi gặp sự cố giữa chừng:** làm file `ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-c.jsonl` còn `200/220` trang khi chạy `--resume` → sửa `_write_jsonl()` ghi ra `.jsonl.tmp` rồi `replace()` nguyên tử và xóa file `.tmp` nếu lỗi.
-3. **Lớp text OCR nhúng sẵn bị hỏng đánh lừa điều kiện fallback:** trang 1 file `336/QĐ-ĐHKTCN` (QC ĐT 2025) có sẵn `2,272` ký tự ASCII/mojibake từ phần mềm scan cũ (`"UBND THANH PHO CAN TI-Id ... B~I HQC ... Quy ch@ dao t~o"`) nên bị bỏ qua OCR → bổ sung `_looks_like_garbled_ocr_layer()` trong `src/ctut_rag/ingest/parsers.py` để ép OCR lại bằng Tesseract `vie` khi trang chứa ảnh có lớp text ít dấu tiếng Việt (`< 3%`) và nhiều ký tự nhiễu giữa từ.
+3. **Lớp text OCR nhúng sẵn bị hỏng đánh lừa điều kiện fallback:** trang 1 file `336/QĐ-ĐHKTCN` (QC ĐT 2025) có sẵn `2,272` ký tự ASCII/mojibake từ phần mềm scan cũ (`"UBND THANH PHO CAN TI-Id ... B~I HQC ... Quy ch@ dao t~o"`) nên bị bỏ qua OCR → bổ sung `_looks_like_garbled_ocr_layer()` trong `src/ctut_rag/ingest/parsers.py` để ép OCR lại bằng Tesseract `vie` khi trang chứa ảnh có lớp text ít dấu tiếng Việt (`< 3%`) và `>= 4` ký tự nhiễu giữa từ (loại trừ `\\`, `^`, `°`, `±`, `µ` để không nhầm tài liệu kỹ thuật tiếng Anh).
+4. **Các lỗi phát hiện qua kiểm toán PR #3 (đã sửa và parse lại toàn bộ 102/102 tài liệu):**
+   - Pool tái sử dụng `PyTessBaseAPI` chống rò rỉ handle C++ và race condition khi `close()` (`ocr.py`).
+   - Lọc bảng PDF ở mức từng dòng (`dict`) khôi phục tiêu đề/chú thích sát bảng (đã xác minh `VIII. KẾT QUẢ THỰC HIỆN` và `1. Công tác tuyển sinh` trên trang 18 của `qc-bao-cao-thuong-nien-nam-2024-truong-dai-hoc-ky-t.jsonl`).
+   - Giữ dấu gạch nối khi xuống dòng giữa mã/từ viết hoa (`QĐĐHKTCN`: 90 → **0**, `KTQLCN`: 57 → **0**, `QLSVKN`: 16 → **0**, `CTCTQLSV`: 9 → **0**, `TBĐHKTCN`: 5 → **0**, `KTĐBCL`: 22 → **2**, `TCKT`: 8 → **2**) và giữ nguyên số đứng riêng giữa trang.
+   - Bổ sung trích xuất `<w:txbxContent>` không trùng lặp `mc:Fallback` & chống lặp ô gộp `.docx` (đã xác minh `hb-ho-tro-tiep-suc-khen-thuong-cua-quy-tiep-suc-tai-2.jsonl` đạt `3,902` ký tự và chứa `09/QĐ.QTSTN` đúng 1 lần).
 
 ### 4.2. Hạn chế còn tồn tại (lưu ý cho `PBI-04` Chunking, `rules/*.yaml` & Retrieval)
 1. **Số hiệu văn bản & ngày ký viết tay hoặc bị dấu đỏ đè lên:** hay bị OCR nhận sai ở dòng tiêu đề (`1375` → `Ab*Š`, `425` → `22⁄`, `23` → `À2`). *Hướng xử lý an toàn:* metadata chuẩn (`doc_id`, `title`, `issued_date`, `effective`) luôn lấy từ `data/manifest.csv`, không trích tự động từ text OCR header.

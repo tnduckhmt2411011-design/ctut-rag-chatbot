@@ -40,3 +40,4 @@ class ParsedPage:
 
     page: int | None
     text: str
+    ocr_used: bool = False
