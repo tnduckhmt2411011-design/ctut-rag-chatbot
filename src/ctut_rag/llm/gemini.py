@@ -19,6 +19,7 @@ from ctut_rag.llm.base import (
 )
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
+_RETRYABLE_STATUS_CODES = frozenset({429, 503})
 
 
 class GeminiClient:
@@ -27,7 +28,7 @@ class GeminiClient:
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-flash-latest",
         *,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 60.0,
@@ -276,7 +277,7 @@ class GeminiClient:
         messages: list[Message],
         tools: list[ToolSpec] | None = None,
     ) -> LLMResponse:
-        """Send a synchronous completion request with 429 retry and backoff."""
+        """Send a synchronous completion request with 429/503 retry and backoff."""
         self._ensure_open()
         payload = self._build_payload(messages, tools)
         url = self._endpoint("generateContent")
@@ -290,7 +291,10 @@ class GeminiClient:
                 safe_msg = sanitize_error_detail(str(exc), secret=self._api_key)
                 raise LLMError(f"Lỗi kết nối tới Gemini API: {safe_msg}") from exc
 
-            if response.status_code == 429 and attempt < self._max_retries:
+            if (
+                response.status_code in _RETRYABLE_STATUS_CODES
+                and attempt < self._max_retries
+            ):
                 self._sleep_fn(self._retry_delay(response, attempt))
                 continue
             if response.is_error:
@@ -345,7 +349,10 @@ class GeminiClient:
                     headers=self._headers(),
                     json=payload,
                 ) as response:
-                    if response.status_code == 429 and attempt < self._max_retries:
+                    if (
+                        response.status_code in _RETRYABLE_STATUS_CODES
+                        and attempt < self._max_retries
+                    ):
                         response.read()
                         self._sleep_fn(self._retry_delay(response, attempt))
                         continue

@@ -384,8 +384,11 @@ def test_make_client_selects_backend(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("backend", ["gemini", "ollama"])
 def test_client_raises_llm_error_on_http_500(backend: str) -> None:
     secret_key = "SUPER-SECRET-KEY-DO-NOT-LEAK"
+    attempts = 0
 
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
         return httpx.Response(500, text="internal server failure")
 
     transport = httpx.MockTransport(handler)
@@ -398,6 +401,7 @@ def test_client_raises_llm_error_on_http_500(backend: str) -> None:
     with pytest.raises(LLMError) as exc_info:
         client.generate([Message(role="user", content="Xin chào")])
 
+    assert attempts == 1
     assert exc_info.value.status_code == 500
     assert secret_key not in str(exc_info.value)
 
@@ -420,6 +424,28 @@ def test_gemini_429_retries_then_raises_llm_error() -> None:
             client.generate([Message(role="user", content="Thử lại")])
 
     assert exc_info.value.status_code == 429
+    assert attempts == 3
+    assert sleeps == [1.0, 2.0]
+
+
+def test_gemini_503_retries_then_raises_llm_error() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(503, json={"error": {"message": "High demand"}})
+
+    with GeminiClient(
+        api_key="secret-key",
+        sleep_fn=sleeps.append,
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            client.generate([Message(role="user", content="Thử lại 503")])
+
+    assert exc_info.value.status_code == 503
     assert attempts == 3
     assert sleeps == [1.0, 2.0]
 
@@ -472,7 +498,7 @@ def test_gemini_stream_yields_text_chunks_and_skips_thoughts() -> None:
         chunks = list(client.stream([Message(role="user", content="Chào")]))
 
     assert chunks == ["Xin ", "chào ", "CTUT."]
-    assert captured[0].url.path.endswith("/v1beta/models/gemini-2.5-flash:streamGenerateContent")
+    assert captured[0].url.path.endswith("/v1beta/models/gemini-flash-latest:streamGenerateContent")
     assert captured[0].url.params.get("alt") == "sse"
     assert "key" not in captured[0].url.params
 

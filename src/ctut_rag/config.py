@@ -16,10 +16,11 @@ class Settings(BaseSettings):
     )
 
     gemini_api_key: str | None = None
-    # Tên model và tham số dưới đây là gợi ý cần kiểm chứng:
-    # - embed_model đã kiểm chứng trên dev ở Task 5 (e5-small đạt Recall@5 76.7%, 8.03 c/s)
-    # - gemini_model: cập nhật lên gemini-2.5-flash (chờ kiểm chứng live với GEMINI_API_KEY)
-    gemini_model: str = "gemini-2.5-flash"
+    # Tên model và tham số đã kiểm chứng / ghi chú từ Task 5 & 6:
+    # - embed_model: kiểm chứng trên dev ở Task 5 (e5-small đạt Recall@5 76.7%, 8.03 c/s)
+    # - gemini_model: gemini-2.5-flash trả 404 với tài khoản mới → mặc định gemini-flash-latest
+    #   (có thể chuyển sang gemini-3-flash-preview khi gemini-flash-latest quá tải 503)
+    gemini_model: str = "gemini-flash-latest"
     qdrant_url: str = "data/index/qdrant"
     index_dir: Path = Path("data/index")
     embed_model: str = "intfloat/multilingual-e5-small"

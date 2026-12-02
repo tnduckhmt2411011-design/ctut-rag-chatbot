@@ -140,26 +140,28 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 ## 7. Kiến trúc `LLMClient`, đo CPU Ollama & quyết định model local
 
 - **Thành phần đã triển khai (`src/ctut_rag/llm/`):**
-  - `base.py`: định nghĩa `Message`, `ToolSpec`, `ToolCall` (kèm `thought_signature` cho Gemini 2.5), `LLMResponse`, `LLMClient` (`Protocol` với `generate`, `stream`, `model_id`), `LLMError`, kiểm tra chặt vai trò tin nhắn / URL `http(s)://`, và factory `make_client(settings, backend=None)`.
-  - `gemini.py` (`GeminiClient`): gọi REST `v1beta` (`:generateContent` và `:streamGenerateContent?alt=sse`), truyền khóa API qua header `x-goog-api-key` (không đặt lên URL query string, luôn ẩn khóa khỏi thông báo lỗi `LLMError`), tự động bỏ qua các part suy nghĩ nội bộ `thought=True`, bảo toàn `thoughtSignature` qua các lượt `functionCall`/`functionResponse`, và retry tối đa 2 lần cho HTTP `429` theo `Retry-After` hoặc backoff mũ (`1.0s`, `2.0s`).
+  - `base.py`: định nghĩa `Message`, `ToolSpec`, `ToolCall` (kèm `thought_signature` cho Gemini 2.5/3.x), `LLMResponse`, `LLMClient` (`Protocol` với `generate`, `stream`, `model_id`), `LLMError`, kiểm tra chặt vai trò tin nhắn / URL `http(s)://`, và factory `make_client(settings, backend=None)`.
+  - `gemini.py` (`GeminiClient`): gọi REST `v1beta` (`:generateContent` và `:streamGenerateContent?alt=sse`), truyền khóa API qua header `x-goog-api-key` (không đặt lên URL query string, luôn ẩn khóa khỏi thông báo lỗi `LLMError`), tự động bỏ qua các part suy nghĩ nội bộ `thought=True`, bảo toàn `thoughtSignature` qua các lượt `functionCall`/`functionResponse`, và retry tối đa 2 lần cho HTTP `429` và `503` theo `Retry-After` hoặc backoff mũ (`1.0s`, `2.0s`; HTTP `500` không retry).
   - `ollama.py` (`OllamaClient`): gọi `/api/chat` hỗ trợ `tools` (kể cả `arguments` dạng dict hoặc JSON string), `tool_calls`, `tool_name`, streaming NDJSON và bọc mọi lỗi HTTP/mạng/JSON thành `LLMError`.
-  - **Cập nhật model mặc định của Gemini:** Google đã ngừng phục vụ `gemini-2.0-flash` từ `01/06/2026`, nên `Settings.gemini_model` và `.env.example` được cập nhật sang **`gemini-2.5-flash`** (còn kiểm chứng live khi có `GEMINI_API_KEY`).
+  - **Cập nhật model mặc định của Gemini:** Do `gemini-2.0-flash` đã ngừng phục vụ từ `01/06/2026` và kiểm thử live cho thấy `gemini-2.5-flash` / `gemini-2.5-flash-lite` trả HTTP `404` với tài khoản/API key mới, `Settings.gemini_model`, `.env.example` và `GeminiClient` mặc định được đặt sang **`gemini-flash-latest`** (có thể chuyển qua `gemini-3-flash-preview` nếu `gemini-flash-latest` gặp cao tải HTTP `503`).
 
 - **Môi trường & cấu hình đo thực tế (`scripts/benchmark_llm.py`):**
   - **Phần cứng & runtime:** Windows 11, CPU `Intel Core i5-13420H` (`16,044 MiB` ~ `15.7 GiB` RAM, thuần CPU `ggml-cpu-alderlake.dll` AVX2 + AVX_VNNI; Ollama `v0.40.19` tự động bỏ qua iGPU tích hợp `Intel(R) UHD Graphics` trừ khi bật `OLLAMA_IGPU_ENABLE=1`), tải lạnh `keep_alive=0`, `num_ctx=4096`, `num_predict=256`.
   - **Thông số model local (`ollama show qwen2.5:7b-instruct`):** kiến trúc `qwen2`, `7.6B` tham số, lượng tử hóa `Q4_K_M`, context tối đa `32,768`, xác nhận hỗ trợ năng lực `completion` và `tools`.
   - **Prompt benchmark (`split="dev"`):** câu hỏi đầu tiên từ `eval/questions_seed.txt` ghép với các chunk hiệu lực thực tế của `qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin` (Quy chế đào tạo QĐ 336/2025) từ `data/index/chunks.jsonl`.
 
-| Model | Thiết lập ngữ cảnh (`chunks` / `words`) | Prompt tokens | Prompt eval (tok/s) | Output tokens | Decode (tok/s) | Load (s) | Tổng model (s) | Wall (s) | Peak RAM (MB) |
+| Model | Thiết lập ngữ cảnh (`chunks` / `words`) | Prompt / Input tokens | Prompt eval (tok/s) | Output tokens | Decode / E2E (tok/s) | Load (s) | Tổng model (s) | Wall (s) | Peak RAM (MB) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`qwen2.5:7b-instruct`** *(Q4_K_M, chọn)* | `--target-words 1500` (`7` chunks / `1,448` từ) | **2,408** | **30.51** | 117 | **6.40** | **6.09** | **103.33** | **105.56** | **4,934.4** *(idle 39.0)* |
-| `qwen2.5:7b-instruct` *(chạy thăm dò)* | `--target-words 1350` (`6` chunks / `948` từ) | 1,715 | 37.04 | 194 | 7.34 | 5.06 | 77.83 | 80.28 | – *(bản cũ chưa gom `llama-server.exe`)* |
-| `gemini-2.5-flash` *(API chính)* | Cùng prompt `--target-words 1500` | Chưa đo | Chưa đo | Chưa đo | Chưa đo | – | – | – | – *(API)* |
+| **`qwen2.5:7b-instruct`** *(Q4_K_M, chọn cho local)* | `--target-words 1500` (`7` chunks / `1,448` từ) | **2,408** | **30.51** | 117 | **6.40** *(decode)* | **6.09** | **103.33** | **105.56** | **4,934.4** *(idle 39.0)* |
+| `qwen2.5:7b-instruct` *(chạy thăm dò)* | `--target-words 1350` (`6` chunks / `948` từ) | 1,715 | 37.04 | 194 | 7.34 *(decode)* | 5.06 | 77.83 | 80.28 | – *(lượt cũ chưa gom `llama-server.exe`)* |
+| `gemini-flash-latest` *(mặc định)* | Cùng prompt `--target-words 1500` (`2026-12-02 21:28 +07:00`) | – | – | – | – | – | – | – | *(HTTP 503 quá tải tạm thời từ Google API)* |
+| **`gemini-3-flash-preview`** *(API live thành công)* | Cùng prompt `--target-words 1500` (`7` chunks / `1,448` từ) | **2,348** | – *(API)* | 177 | **8.34** *(end-to-end gồm thinking + RTT)* | – | – | **21.21** | – *(API)* |
 
 > [!NOTE]
-> - **Trạng thái đo Gemini live:** Hiện workspace chưa có file `.env` / biến môi trường `GEMINI_API_KEY`, nên chưa đo thực tế `gemini-2.5-flash`. Sau khi thêm `GEMINI_API_KEY` vào `.env`, chạy lại đúng lệnh:
->   `python -m uv run python scripts/benchmark_llm.py --backend gemini --target-words 1500`
-> - **Kiểm thử smoke trực tiếp `OllamaClient` trên máy:** `OllamaClient.generate` trả `'Chào.'` (`40/4` tokens) và `OllamaClient.stream` trả `3` chunk NDJSON thành công trên `http://localhost:11434`.
+> - **Lưu ý đối sánh API vs Local CPU:** Theo ràng buộc đặc tả, không so sánh trực tiếp độ trễ tuyệt đối giữa API từ xa (`gemini-3-flash-preview`: `21.21s` gồm cả thinking nội bộ + RTT mạng) và model chạy CPU tại chỗ (`qwen2.5:7b-instruct`: `105.56s` wall); ngoài ra tại thời điểm đo (`21:25–21:29 +07:00`), `gemini-flash-latest` đang trả HTTP `503` (cao tải từ phía Google) và `gemini-2.5-flash` trả `404` cho key mới.
+> - **Kiểm thử smoke trực tiếp end-to-end (`2026-12-02`):**
+>   - `OllamaClient` (`http://localhost:11434`, `qwen2.5:7b-instruct`): `generate` trả `'Chào.'` (`40/4` tokens) và `stream` trả `3` chunk NDJSON thành công.
+>   - `GeminiClient` (`gemini-3-flash-preview` qua `make_client`): `generate` trả `'Chào bạn, tôi có thể giúp gì cho bạn?'` (`12/11` tokens), SSE `stream` trả `'1, 2, 3.'`, và tool calling 2 lượt (`compute_gpa`) xác nhận `has_sig=True` (bảo toàn `thoughtSignature` → lượt 2 trả `GPA ... là 3.5 (hệ 4), xếp loại Giỏi` với HTTP `200`).
 
 - **Quyết định chọn model local cho `Settings.ollama_model`:**
   1. **Giữ `qwen2.5:7b-instruct` làm mặc định:** Ở ngưỡng **2,408 token đầu vào** (vượt mức ~2,000 token trong kế hoạch), tốc độ sinh đạt **`6.40 tok/s`** (nhanh hơn **`2.13×`** so với ngưỡng fallback `< 3.0 tok/s`) và ở 1,715 token đạt **`7.34 tok/s`**. Không cần hạ xuống `qwen2.5:3b-instruct`.
