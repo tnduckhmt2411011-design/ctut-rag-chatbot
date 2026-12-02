@@ -36,6 +36,7 @@ def test_default_settings_use_local_qdrant_and_disable_log_consent(
     assert settings.qdrant_url == "data/index/qdrant"
     assert settings.index_dir == Path("data/index")
     assert settings.embed_model == "intfloat/multilingual-e5-small"
+    assert settings.gemini_model == "gemini-2.5-flash"
     assert settings.llm_backend == "gemini"
     assert settings.ollama_url == "http://localhost:11434"
     assert settings.ollama_model == "qwen2.5:7b-instruct"

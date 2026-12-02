@@ -195,12 +195,12 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
   - `LLMError(Exception)`
   - `make_client(settings: Settings, backend: str | None = None) -> LLMClient`
 
-- [ ] **Step 1: Viết test lỗi** (`httpx.MockTransport`, không gọi mạng): `test_gemini_maps_messages_and_returns_text`, `test_gemini_parses_tool_call`, `test_ollama_maps_messages_and_returns_text`, `test_ollama_parses_tool_calls_from_chat_response`, `test_make_client_selects_backend`, `test_client_raises_llm_error_on_http_500`, `test_gemini_429_retries_then_raises_llm_error`.
-- [ ] **Step 2:** Chạy → FAIL.
-- [ ] **Step 3:** Implement hai client dùng chung kiểu `Message`/`ToolSpec`. Ollama gọi `/api/chat` có `tools`; Gemini retry 2 lần với backoff cho 429.
-- [ ] **Step 4:** `pytest tests/llm -v` → PASS.
-- [ ] **Step 5:** Cài Ollama trên Windows (`winget install Ollama.Ollama` hoặc bộ cài chính thức, vì máy hiện chưa có `ollama`), sau đó chạy `ollama pull qwen2.5:7b-instruct` (*tên model gợi ý cần kiểm chứng*) và đo trên máy của bạn: RAM đỉnh, thời gian nạp, token/giây, với một câu hỏi có ngữ cảnh ~2000 token. **Quyết định (ghi vào `docs/report.md`):** nếu <3 token/giây (*ngưỡng gợi ý cần kiểm chứng*) hoặc thiếu RAM, dùng `qwen2.5:3b-instruct` cho bản local và nói rõ trong báo cáo. Đo Gemini với cùng prompt.
-- [ ] **Step 6: Commit** `feat: llm client abstraction with gemini and ollama`.
+- [x] **Step 1: Viết test lỗi** (`httpx.MockTransport`, không gọi mạng): `test_gemini_maps_messages_and_returns_text`, `test_gemini_parses_tool_call`, `test_ollama_maps_messages_and_returns_text`, `test_ollama_parses_tool_calls_from_chat_response`, `test_make_client_selects_backend`, `test_client_raises_llm_error_on_http_500`, `test_gemini_429_retries_then_raises_llm_error`.
+- [x] **Step 2:** Chạy → FAIL.
+- [x] **Step 3:** Implement hai client dùng chung kiểu `Message`/`ToolSpec`. Ollama gọi `/api/chat` có `tools`; Gemini retry 2 lần với backoff cho 429.
+- [x] **Step 4:** `pytest tests/llm -v` → PASS.
+- [ ] **Step 5:** Cài Ollama trên Windows (`winget install Ollama.Ollama` hoặc bộ cài chính thức, vì máy hiện chưa có `ollama`), sau đó chạy `ollama pull qwen2.5:7b-instruct` (*tên model gợi ý cần kiểm chứng*) và đo trên máy của bạn: RAM đỉnh, thời gian nạp, token/giây, với một câu hỏi có ngữ cảnh ~2000 token. **Quyết định (ghi vào `docs/report.md`):** nếu <3 token/giây (*ngưỡng gợi ý cần kiểm chứng*) hoặc thiếu RAM, dùng `qwen2.5:3b-instruct` cho bản local và nói rõ trong báo cáo. Đo Gemini với cùng prompt. *(Đã cài Ollama `v0.40.19`, kéo và đo CPU `qwen2.5:7b-instruct`: `6.40 tok/s` decode, `4,934.4 MB` peak RAM tại `2,408` token → giữ `7b-instruct`; còn chờ `GEMINI_API_KEY` trong `.env` để đo live Gemini.)*
+- [x] **Step 6: Commit** `feat: llm client abstraction with gemini and ollama`.
 
 ### Task 7: Pipeline RAG + API (Tuần 5)
 
