@@ -4,12 +4,33 @@ from dataclasses import dataclass
 
 from ctut_rag.ingest.models import Chunk, Document, ParsedPage
 
+__all__ = ["chunk_document", "whitespace_tokens"]
+
 _CHUONG_RE = re.compile(
     r"^\s*chương\s+([IVXLCDM]+|\d+)\b(?:\s*[:.\-–—]\s*(.*))?$",
     flags=re.IGNORECASE,
 )
-_DIEU_RE = re.compile(
-    r"^\s*điều\s+(\d+)\b(?:\s*[:.\-–—]|\s|$)",
+_DIEU_PUNCT_RE = re.compile(
+    r"^\s*điều\s+(\d+)\s*(?:[:.\-–—]\s*(.*)|$)",
+    flags=re.IGNORECASE,
+)
+_DIEU_COMMA_RE = re.compile(
+    r"^\s*điều\s+(\d+),\s+([^\W\d_].*)$",
+    flags=re.IGNORECASE,
+)
+_CITATION_START_RE = re.compile(
+    r"^(?:điều|khoản|điểm|mục|nghị\s+định|thông\s+tư|quy\s+chế|quy\s+định|"
+    r"luật|văn\s+bản|này|của|và)\b",
+    flags=re.IGNORECASE,
+)
+_PHU_LUC_RE = re.compile(
+    r"^\s*(?:[A-Z]\.\s*)?phụ\s+lục"
+    r"(?:\s+(?:[IVXLCDM]+|\d+)(?:\s*[:.\-–—]\s*.*)?|\s*[:.\-–—]\s*.*|\s*)$",
+    flags=re.IGNORECASE,
+)
+_NOI_NHAN_RE = re.compile(r"^\s*nơi\s+nhận\s*:?(?:\s|$)", flags=re.IGNORECASE)
+_BANNER_RE = re.compile(
+    r"cộng\s+hòa\s+xã\s+hội\s+chủ\s+nghĩa\s+việt\s+nam",
     flags=re.IGNORECASE,
 )
 _KHOAN_RE = re.compile(r"^\s*\d+\.\s+\S")
@@ -23,8 +44,15 @@ def whitespace_tokens(text: str) -> int:
 
 @dataclass(slots=True)
 class _ProseBlock:
-    page: int | None
-    text: str
+    lines: list[tuple[int | None, str]]
+
+    @property
+    def page(self) -> int | None:
+        return self.lines[0][0] if self.lines else None
+
+    @property
+    def text(self) -> str:
+        return "\n".join(text for _, text in self.lines)
 
 
 @dataclass(slots=True)
@@ -32,7 +60,7 @@ class _TableBlock:
     page: int | None
     header: str
     separator: str
-    rows: list[str]
+    rows: list[tuple[int | None, str]]
 
 
 _Block = _ProseBlock | _TableBlock
@@ -42,6 +70,7 @@ _Block = _ProseBlock | _TableBlock
 class _Section:
     chapter: str | None
     article: str | None
+    article_heading: str | None
     blocks: list[_Block]
 
 
@@ -59,17 +88,89 @@ def _format_chunk_text(prefix: str, body: str) -> str:
     return f"{prefix}\n{stripped_body}" if stripped_body else prefix
 
 
-def _is_standalone_chapter_subtitle(line: str) -> bool:
+def _fit_prefix(
+    title: str,
+    chapter: str | None,
+    article: str | None,
+    max_tokens: int,
+    count_tokens: Callable[[str], int],
+) -> str:
+    max_prefix = max(1, max_tokens // 2) if max_tokens >= 4 else max(1, max_tokens - 1)
+    short_chapter = chapter.split(": ", 1)[0] if (chapter and ": " in chapter) else chapter
+    candidates = [
+        _build_prefix(title, chapter, article),
+        _build_prefix(title, short_chapter, article),
+        _build_prefix(title, None, article),
+        _build_prefix(title, None, None),
+    ]
+    for cand in candidates:
+        if cand and count_tokens(cand) <= max_prefix:
+            return cand
+
+    # Fallback when even bare title exceeds max_prefix (tiny synthetic max_tokens).
+    words = (candidates[-1] or title).split()
+    if not words:
+        return ""
+    lo, hi, best = 1, len(words), words[0]
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        cand = " ".join(words[:mid])
+        if count_tokens(cand) <= max_prefix:
+            best = cand
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _match_dieu_heading(stripped: str) -> tuple[str, str] | None:
+    if not stripped or stripped.startswith("|") or stripped.endswith(";"):
+        return None
+    punct_match = _DIEU_PUNCT_RE.match(stripped)
+    if punct_match:
+        return f"Điều {int(punct_match.group(1))}", stripped
+    comma_match = _DIEU_COMMA_RE.match(stripped)
+    if comma_match:
+        rest = comma_match.group(2).strip()
+        if (
+            rest
+            and rest[0].isupper()
+            and not _CITATION_START_RE.match(rest)
+            and not stripped.endswith(".")
+        ):
+            return f"Điều {int(comma_match.group(1))}", stripped
+    return None
+
+
+def _is_phu_luc_heading(stripped: str) -> bool:
+    return (
+        bool(stripped)
+        and len(stripped) <= 120
+        and not stripped.startswith("|")
+        and not stripped.endswith((".", ";"))
+        and bool(_PHU_LUC_RE.match(stripped))
+    )
+
+
+def _is_all_caps_heading(line: str) -> bool:
     stripped = line.strip()
-    if not stripped or len(stripped) > 120:
+    if not stripped or len(stripped) > 120 or stripped.startswith("|"):
         return False
-    if stripped.startswith("|") or _DIEU_RE.match(stripped) or _KHOAN_RE.match(stripped):
+    if stripped.endswith((".", ";")):
         return False
-    if _CHUONG_RE.match(stripped):
+    if (
+        _CHUONG_RE.match(stripped)
+        or _match_dieu_heading(stripped) is not None
+        or _KHOAN_RE.match(stripped)
+        or _is_phu_luc_heading(stripped)
+        or _NOI_NHAN_RE.match(stripped)
+        or _BANNER_RE.search(stripped)
+    ):
         return False
-    if stripped.endswith("."):
+    letters = [ch for ch in stripped if ch.isalpha()]
+    if len(letters) < 2:
         return False
-    return True
+    return (sum(ch.isupper() for ch in letters) / len(letters)) >= 0.85
 
 
 def _parse_sections(pages: list[ParsedPage]) -> list[_Section]:
@@ -83,6 +184,7 @@ def _parse_sections(pages: list[ParsedPage]) -> list[_Section]:
     sections: list[_Section] = []
     current_chapter: str | None = None
     current_article: str | None = None
+    current_article_heading: str | None = None
     current_lines: list[tuple[int | None, str]] = []
 
     def _flush_current_lines() -> None:
@@ -94,6 +196,7 @@ def _parse_sections(pages: list[ParsedPage]) -> list[_Section]:
                 _Section(
                     chapter=current_chapter,
                     article=current_article,
+                    article_heading=current_article_heading,
                     blocks=blocks,
                 )
             )
@@ -114,24 +217,60 @@ def _parse_sections(pages: list[ParsedPage]) -> list[_Section]:
                 subtitle = (chuong_match.group(2) or "").strip()
                 if not subtitle:
                     look = idx + 1
-                    while look < total and not raw_lines[look][1].strip():
+                    if look < total and not raw_lines[look][1].strip():
                         look += 1
-                    if look < total and _is_standalone_chapter_subtitle(raw_lines[look][1]):
-                        subtitle = raw_lines[look][1].strip()
-                        idx = look
+                    sub_parts: list[str] = []
+                    last_consumed = idx
+                    while len(sub_parts) < 3 and look < total:
+                        cand = raw_lines[look][1].strip()
+                        if not _is_all_caps_heading(cand):
+                            break
+                        combined = " ".join([*sub_parts, cand])
+                        if len(combined) > 160:
+                            break
+                        sub_parts.append(cand)
+                        last_consumed = look
+                        look += 1
+                    if sub_parts:
+                        subtitle = " ".join(sub_parts)
+                        idx = last_consumed
                 current_chapter = (
                     f"Chương {roman_or_num}: {subtitle}"
                     if subtitle
                     else f"Chương {roman_or_num}"
                 )
                 current_article = None
+                current_article_heading = None
                 idx += 1
                 continue
 
-            dieu_match = _DIEU_RE.match(stripped)
-            if dieu_match:
+            if _is_phu_luc_heading(stripped):
                 _flush_current_lines()
-                current_article = f"Điều {int(dieu_match.group(1))}"
+                current_article = None
+                current_article_heading = None
+                current_chapter = stripped
+                current_lines.append((page_num, line))
+                idx += 1
+                continue
+
+            if current_article is not None and (
+                (_NOI_NHAN_RE.match(stripped) and len(stripped) <= 80)
+                or _BANNER_RE.search(stripped)
+            ):
+                _flush_current_lines()
+                current_article = None
+                current_article_heading = None
+                current_chapter = None
+                current_lines.append((page_num, line))
+                idx += 1
+                continue
+
+            dieu_match = _match_dieu_heading(stripped)
+            if dieu_match is not None:
+                _flush_current_lines()
+                article_label, heading_line = dieu_match
+                current_article = article_label
+                current_article_heading = heading_line if len(heading_line) <= 160 else None
                 current_lines.append((page_num, line))
                 idx += 1
                 continue
@@ -148,17 +287,12 @@ def _lines_to_blocks(
     inside_article: bool,
 ) -> list[_Block]:
     blocks: list[_Block] = []
-    para_lines: list[str] = []
-    para_page: int | None = None
+    para_lines: list[tuple[int | None, str]] = []
 
     def _flush_para() -> None:
-        nonlocal para_page
         if para_lines:
-            text = "\n".join(para_lines).strip()
-            if text:
-                blocks.append(_ProseBlock(page=para_page, text=text))
+            blocks.append(_ProseBlock(lines=list(para_lines)))
             para_lines.clear()
-            para_page = None
 
     idx = 0
     total = len(lines)
@@ -175,10 +309,21 @@ def _lines_to_blocks(
             header = stripped
             separator = lines[idx + 1][1].strip()
             table_page = page_num
-            rows: list[str] = []
+            rows: list[tuple[int | None, str]] = []
             idx += 2
-            while idx < total and lines[idx][1].strip().startswith("|"):
-                rows.append(lines[idx][1].strip())
+            while idx < total:
+                row_page, raw_row = lines[idx]
+                cand = raw_row.strip()
+                if not cand.startswith("|"):
+                    break
+                if idx + 1 < total and _TABLE_SEP_RE.match(lines[idx + 1][1].strip()):
+                    if cand == header:
+                        idx += 2
+                        continue
+                    break
+                if _TABLE_SEP_RE.match(cand):
+                    break
+                rows.append((row_page, cand))
                 idx += 1
             blocks.append(
                 _TableBlock(page=table_page, header=header, separator=separator, rows=rows)
@@ -193,9 +338,7 @@ def _lines_to_blocks(
         if inside_article and para_lines and _KHOAN_RE.match(stripped):
             _flush_para()
 
-        if not para_lines:
-            para_page = page_num
-        para_lines.append(stripped)
+        para_lines.append((page_num, stripped))
         idx += 1
 
     _flush_para()
@@ -230,60 +373,151 @@ def _tail_overlap_text(
 
 
 def _split_oversized_prose(
-    text: str,
-    prefix: str,
+    lines: list[tuple[int | None, str]],
+    first_prefix: str,
+    cont_prefix: str,
     max_tokens: int,
     overlap_tokens: int,
     count_tokens: Callable[[str], int],
-) -> list[str]:
-    words = text.split()
+) -> list[tuple[int | None, str, str]]:
+    words: list[str] = []
+    word_pages: list[int | None] = []
+    for page_num, line in lines:
+        for word in line.split():
+            words.append(word)
+            word_pages.append(page_num)
     if not words:
         return []
 
-    segments: list[str] = []
+    segments: list[tuple[int | None, str, str]] = []
     start = 0
+    prev_best: int | None = None
     total = len(words)
+
     while start < total:
+        seg_prefix = first_prefix if not segments else cont_prefix
         best = start + 1
         lo = start + 1
         hi = total
         while lo <= hi:
             mid = (lo + hi) // 2
             candidate_body = " ".join(words[start:mid])
-            if count_tokens(_format_chunk_text(prefix, candidate_body)) <= max_tokens:
+            if count_tokens(_format_chunk_text(seg_prefix, candidate_body)) <= max_tokens:
                 best = mid
                 lo = mid + 1
             else:
                 hi = mid - 1
-        segments.append(" ".join(words[start:best]))
+
+        content_idx = start if prev_best is None else min(prev_best, best - 1)
+        seg_page = word_pages[content_idx]
+        segments.append((seg_page, seg_prefix, " ".join(words[start:best])))
         if best >= total:
             break
-        start = max(start + 1, best - overlap_tokens)
+
+        prev_best = best
+        if overlap_tokens <= 0:
+            start = best
+        else:
+            lo_ov = start + 1
+            hi_ov = best
+            ov_start = best
+            while lo_ov <= hi_ov:
+                mid_ov = (lo_ov + hi_ov) // 2
+                if count_tokens(" ".join(words[mid_ov:best])) <= overlap_tokens:
+                    ov_start = mid_ov
+                    hi_ov = mid_ov - 1
+                else:
+                    lo_ov = mid_ov + 1
+            start = ov_start
     return segments
 
 
 def _split_table_block(
     table: _TableBlock,
-    prefix: str,
+    first_prefix: str,
+    cont_prefix: str,
     max_tokens: int,
     count_tokens: Callable[[str], int],
-) -> list[str]:
+) -> list[tuple[int | None, str, str]]:
     head = f"{table.header}\n{table.separator}"
     if not table.rows:
-        return [head]
+        if count_tokens(_format_chunk_text(first_prefix, head)) <= max_tokens:
+            return [(table.page, first_prefix, head)]
+        return _split_oversized_prose(
+            [(table.page, table.header)],
+            first_prefix=first_prefix,
+            cont_prefix=cont_prefix,
+            max_tokens=max_tokens,
+            overlap_tokens=0,
+            count_tokens=count_tokens,
+        )
 
-    bodies: list[str] = []
-    batch: list[str] = []
-    for row in table.rows:
-        candidate = f"{head}\n" + "\n".join([*batch, row])
-        if batch and count_tokens(_format_chunk_text(prefix, candidate)) > max_tokens:
-            bodies.append(f"{head}\n" + "\n".join(batch))
-            batch = [row]
+    out: list[tuple[int | None, str, str]] = []
+    batch: list[tuple[int | None, str]] = []
+
+    def _active_prefix() -> str:
+        return first_prefix if not out else cont_prefix
+
+    def _safe_table_prefix(base_prefix: str) -> str:
+        budget = max(1, (max_tokens * 3) // 4)
+        cand_prefix = f"{base_prefix}\n{head}"
+        if count_tokens(cand_prefix) <= budget or count_tokens(cand_prefix) < max_tokens - 10:
+            return cand_prefix
+        return base_prefix
+
+    oversized_head = count_tokens(_format_chunk_text(first_prefix, head)) > max_tokens
+    if oversized_head:
+        out.extend(
+            _split_oversized_prose(
+                [(table.page, table.header)],
+                first_prefix=first_prefix,
+                cont_prefix=cont_prefix,
+                max_tokens=max_tokens,
+                overlap_tokens=0,
+                count_tokens=count_tokens,
+            )
+        )
+
+    for row_page, row_text in table.rows:
+        cur_prefix = _active_prefix()
+        batch_texts = [text for _, text in batch]
+        candidate = (
+            "\n".join([*batch_texts, row_text])
+            if oversized_head
+            else f"{head}\n" + "\n".join([*batch_texts, row_text])
+        )
+        if count_tokens(_format_chunk_text(cur_prefix, candidate)) <= max_tokens:
+            batch.append((row_page, row_text))
+            continue
+
+        if batch:
+            joined = "\n".join(batch_texts)
+            body = joined if oversized_head else f"{head}\n{joined}"
+            out.append((batch[0][0], cur_prefix, body))
+            batch = []
+
+        cur_prefix = _active_prefix()
+        single_cand = row_text if oversized_head else f"{head}\n{row_text}"
+        if count_tokens(_format_chunk_text(cur_prefix, single_cand)) <= max_tokens:
+            batch = [(row_page, row_text)]
         else:
-            batch.append(row)
+            row_prefix = cur_prefix if oversized_head else _safe_table_prefix(cur_prefix)
+            row_segs = _split_oversized_prose(
+                [(row_page, row_text)],
+                first_prefix=row_prefix,
+                cont_prefix=row_prefix,
+                max_tokens=max_tokens,
+                overlap_tokens=0,
+                count_tokens=count_tokens,
+            )
+            for seg_page, used_prefix, seg_text in row_segs:
+                out.append((seg_page, used_prefix, seg_text))
+
     if batch:
-        bodies.append(f"{head}\n" + "\n".join(batch))
-    return bodies
+        batch_texts = [t for _, t in batch]
+        body = "\n".join(batch_texts) if oversized_head else f"{head}\n" + "\n".join(batch_texts)
+        out.append((batch[0][0], _active_prefix(), body))
+    return out
 
 
 def _chunk_section(
@@ -293,77 +527,119 @@ def _chunk_section(
     overlap_tokens: int,
     count_tokens: Callable[[str], int],
 ) -> list[tuple[str | None, int | None, str]]:
-    prefix = _build_prefix(doc_title, section.chapter, section.article)
+    base_prefix = _fit_prefix(
+        doc_title,
+        section.chapter,
+        section.article,
+        max_tokens=max_tokens,
+        count_tokens=count_tokens,
+    )
+    heading = section.article_heading
+    if (
+        heading
+        and count_tokens(heading) <= max(1, max_tokens // 4)
+        and count_tokens(f"{base_prefix}\n{heading}") < max_tokens
+    ):
+        cont_prefix = f"{base_prefix}\n{heading}"
+    else:
+        cont_prefix = base_prefix
+
     emitted: list[tuple[str | None, int | None, str]] = []
-    buf_parts: list[str] = []
-    buf_page: int | None = None
+    # Each buffered item tracks (is_table, page, text).
+    buf_items: list[tuple[bool, int | None, str]] = []
     prev_overlap: str | None = None
 
-    def _flush_prose() -> None:
-        nonlocal buf_page, prev_overlap
-        if not buf_parts:
+    def _current_prefix() -> str:
+        return base_prefix if not emitted else cont_prefix
+
+    def _flush_buffer() -> None:
+        nonlocal prev_overlap
+        if not buf_items:
             return
-        body = "\n\n".join(buf_parts)
-        emitted.append((section.article, buf_page, _format_chunk_text(prefix, body)))
-        prev_overlap = _tail_overlap_text(body, overlap_tokens, count_tokens)
-        buf_parts.clear()
-        buf_page = None
+        cur_prefix = _current_prefix()
+        body = "\n\n".join(text for _, _, text in buf_items)
+        emitted.append((section.article, buf_items[0][1], _format_chunk_text(cur_prefix, body)))
+        if buf_items[-1][0]:
+            prev_overlap = None
+        else:
+            trailing_prose: list[str] = []
+            for is_tbl, _, text in reversed(buf_items):
+                if is_tbl:
+                    break
+                trailing_prose.append(text)
+            prose_tail = "\n\n".join(reversed(trailing_prose))
+            prev_overlap = _tail_overlap_text(prose_tail, overlap_tokens, count_tokens)
+        buf_items.clear()
 
     for block in section.blocks:
         if isinstance(block, _TableBlock):
             full_table = (
-                f"{block.header}\n{block.separator}\n" + "\n".join(block.rows)
+                f"{block.header}\n{block.separator}\n" + "\n".join(t for _, t in block.rows)
                 if block.rows
                 else f"{block.header}\n{block.separator}"
             )
-            candidate = "\n\n".join([*buf_parts, full_table])
-            if count_tokens(_format_chunk_text(prefix, candidate)) <= max_tokens:
-                if not buf_parts:
-                    buf_page = block.page
-                buf_parts.append(full_table)
+            cur_prefix = _current_prefix()
+            candidate = "\n\n".join([*(text for _, _, text in buf_items), full_table])
+            if count_tokens(_format_chunk_text(cur_prefix, candidate)) <= max_tokens:
+                buf_items.append((True, block.page, full_table))
             else:
-                _flush_prose()
-                for tbl_body in _split_table_block(block, prefix, max_tokens, count_tokens):
+                _flush_buffer()
+                tbl_chunks = _split_table_block(
+                    block,
+                    first_prefix=_current_prefix(),
+                    cont_prefix=cont_prefix,
+                    max_tokens=max_tokens,
+                    count_tokens=count_tokens,
+                )
+                for tbl_page, used_prefix, tbl_body in tbl_chunks:
                     emitted.append(
-                        (section.article, block.page, _format_chunk_text(prefix, tbl_body))
+                        (section.article, tbl_page, _format_chunk_text(used_prefix, tbl_body))
                     )
                 prev_overlap = None
             continue
 
-        candidate = "\n\n".join([*buf_parts, block.text])
-        if count_tokens(_format_chunk_text(prefix, candidate)) <= max_tokens:
-            if not buf_parts:
-                buf_page = block.page
-            buf_parts.append(block.text)
+        cur_prefix = _current_prefix()
+        block_text = block.text
+        candidate = "\n\n".join([*(text for _, _, text in buf_items), block_text])
+        if count_tokens(_format_chunk_text(cur_prefix, candidate)) <= max_tokens:
+            buf_items.append((False, block.page, block_text))
             continue
 
-        _flush_prose()
+        _flush_buffer()
+        cur_prefix = _current_prefix()
         if prev_overlap:
-            with_overlap = f"{prev_overlap}\n\n{block.text}"
-            if count_tokens(_format_chunk_text(prefix, with_overlap)) <= max_tokens:
-                buf_parts.append(with_overlap)
-                buf_page = block.page
+            with_overlap = f"{prev_overlap}\n\n{block_text}"
+            if count_tokens(_format_chunk_text(cur_prefix, with_overlap)) <= max_tokens:
+                buf_items.append((False, block.page, with_overlap))
                 continue
 
-        if count_tokens(_format_chunk_text(prefix, block.text)) <= max_tokens:
-            buf_parts.append(block.text)
-            buf_page = block.page
+        if count_tokens(_format_chunk_text(cur_prefix, block_text)) <= max_tokens:
+            buf_items.append((False, block.page, block_text))
         else:
             segments = _split_oversized_prose(
-                block.text,
-                prefix=prefix,
+                block.lines,
+                first_prefix=cur_prefix,
+                cont_prefix=cont_prefix,
                 max_tokens=max_tokens,
                 overlap_tokens=overlap_tokens,
                 count_tokens=count_tokens,
             )
-            for seg in segments[:-1]:
-                emitted.append((section.article, block.page, _format_chunk_text(prefix, seg)))
+            for seg_page, used_prefix, seg_text in segments[:-1]:
+                emitted.append(
+                    (section.article, seg_page, _format_chunk_text(used_prefix, seg_text))
+                )
             if segments:
-                buf_parts.append(segments[-1])
-                buf_page = block.page
+                last_page, last_prefix, last_text = segments[-1]
+                # Keep last segment ready for trailing small blocks only if prefix aligns cleanly.
+                if last_prefix == _current_prefix():
+                    buf_items.append((False, last_page, last_text))
+                else:
+                    emitted.append(
+                        (section.article, last_page, _format_chunk_text(last_prefix, last_text))
+                    )
             prev_overlap = None
 
-    _flush_prose()
+    _flush_buffer()
     return emitted
 
 
