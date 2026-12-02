@@ -130,12 +130,12 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
   - `normalize_text(text: str) -> str` (Unicode NFC, gộp khoảng trắng, nối từ bị ngắt dòng)
   - `strip_headers_footers(pages: list[ParsedPage]) -> list[ParsedPage]` (bỏ dòng lặp ở ≥60% số trang và số trang đứng riêng)
 
-- [ ] **Step 1: Viết test lỗi:** `test_nfc_normalization` ("Điều" dạng NFD → NFC), `test_hyphen_linebreak_joined`, `test_repeated_header_removed`, `test_standalone_page_number_removed`, `test_parse_docx_keeps_paragraph_order`, `test_parse_docx_table_becomes_markdown_table`, `test_parse_pdf_returns_page_numbers`, `test_scanned_pdf_without_engine_raises_needs_ocr`, `test_scanned_pdf_uses_ocr_engine_and_keeps_page_numbers` (engine giả), `test_ocr_output_goes_through_normalize`.
-- [ ] **Step 2:** Chạy → FAIL.
-- [ ] **Step 3:** Implement bằng PyMuPDF (PDF + render ảnh), python-docx, BeautifulSoup. Bảng → Markdown table. Engine OCR thật (PaddleOCR hoặc Tesseract `vie`) là adapter mỏng chạy trên CPU; chỉ chạy một lần cho tài liệu scan và lưu kết quả vào `data/processed`.
-- [ ] **Step 4:** `pytest tests/ingest -v` → PASS.
-- [ ] **Step 5:** Parse toàn bộ corpus → `data/processed/<doc_id>.jsonl`; ghi tỉ lệ tài liệu phải OCR vào `docs/report.md`; đọc thủ công 10% mẫu, **ưu tiên tài liệu OCR và tài liệu có bảng**; ghi lỗi OCR đã thấy.
-- [ ] **Step 6: Commit** `feat: document parsing, ocr fallback and text normalization`.
+- [x] **Step 1: Viết test lỗi:** `test_nfc_normalization` ("Điều" dạng NFD → NFC), `test_hyphen_linebreak_joined`, `test_repeated_header_removed`, `test_standalone_page_number_removed`, `test_parse_docx_keeps_paragraph_order`, `test_parse_docx_table_becomes_markdown_table`, `test_parse_pdf_returns_page_numbers`, `test_scanned_pdf_without_engine_raises_needs_ocr`, `test_scanned_pdf_uses_ocr_engine_and_keeps_page_numbers` (engine giả), `test_ocr_output_goes_through_normalize`.
+- [x] **Step 2:** Chạy → FAIL.
+- [x] **Step 3:** Implement bằng PyMuPDF (PDF + render ảnh), python-docx, BeautifulSoup. Bảng → Markdown table. Engine OCR thật (PaddleOCR hoặc Tesseract `vie`) là adapter mỏng chạy trên CPU; chỉ chạy một lần cho tài liệu scan và lưu kết quả vào `data/processed`.
+- [x] **Step 4:** `pytest tests/ingest -v` → PASS.
+- [x] **Step 5:** Parse toàn bộ corpus → `data/processed/<doc_id>.jsonl`; ghi tỉ lệ tài liệu phải OCR vào `docs/report.md`; đọc thủ công 10% mẫu, **ưu tiên tài liệu OCR và tài liệu có bảng**; ghi lỗi OCR đã thấy.
+- [x] **Step 6: Commit** `feat: document parsing, ocr fallback and text normalization`.
 
 ### Task 4: Chunker theo cấu trúc (Tuần 4)
 
