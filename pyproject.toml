@@ -17,6 +17,7 @@ dependencies = [
     "python-docx>=1.2.0",
     "qdrant-client>=1.20.0",
     "sentence-transformers>=6.3.0",
+    "torch>=2.2",
 ]
 
 [dependency-groups]
@@ -45,3 +46,11 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }

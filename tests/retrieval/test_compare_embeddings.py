@@ -12,7 +12,12 @@ SCRIPTS_DIR = Path(__file__).resolve().parents[2] / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from compare_embeddings import recall_at_k, reciprocal_rank, ref_matches_chunk  # noqa: E402
+from compare_embeddings import (  # noqa: E402
+    _load_eval_items,
+    recall_at_k,
+    reciprocal_rank,
+    ref_matches_chunk,
+)
 
 
 def _make_chunk(doc_id: str, article: str | None, text: str) -> Chunk:
@@ -91,6 +96,7 @@ def test_dev_embed_30_eval_file_schema_and_split() -> None:
     for line in lines:
         item = json.loads(line)
         assert item["split"] == "dev"
+        assert "(phụ thuộc" not in item["question"].lower()
         assert item["id"] not in seen_ids
         seen_ids.add(item["id"])
         assert item["gold_refs"]
@@ -99,3 +105,22 @@ def test_dev_embed_30_eval_file_schema_and_split() -> None:
             has_article = bool(ref.get("article"))
             has_quote = isinstance(ref.get("quote"), str) and len(ref["quote"].split()) >= 8
             assert has_article or has_quote
+
+
+def test_load_eval_items_rejects_empty_gold_refs(tmp_path: Path) -> None:
+    bad_file = tmp_path / "bad_eval.jsonl"
+    bad_file.write_text(
+        json.dumps(
+            {
+                "id": "bad-1",
+                "split": "dev",
+                "question": "Câu hỏi test?",
+                "gold_refs": [],
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="gold_refs"):
+        _load_eval_items(bad_file)

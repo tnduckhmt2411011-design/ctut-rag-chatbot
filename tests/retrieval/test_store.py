@@ -1,5 +1,8 @@
+import dataclasses
 from datetime import date
 from pathlib import Path
+
+import pytest
 
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
@@ -86,11 +89,14 @@ def test_cohort_filter_excludes_non_applicable_docs() -> None:
 def test_upsert_is_idempotent() -> None:
     chunks = [_chunk("d1:0", "d1"), _chunk("d2:0", "d2")]
     vectors = [[1.0, 0.0], [0.0, 1.0]]
+    updated = [dataclasses.replace(chunks[0], text="Nội dung d1 đã cập nhật"), chunks[1]]
 
     with VectorStore(":memory:") as store:
         store.upsert(chunks, vectors)
-        store.upsert(chunks, vectors)
+        store.upsert(updated, vectors)
         assert store.count() == 2
+        hits = store.search([1.0, 0.0], k=1)
+        assert hits[0].chunk.text == "Nội dung d1 đã cập nhật"
 
 
 def test_reset_removes_stale_chunks() -> None:
@@ -123,3 +129,83 @@ def test_vector_store_local_path_persists_across_reopen(tmp_path: Path) -> None:
         assert s2.count() == 1
         hits = s2.search([1.0, 0.0, 0.0], k=1)
         assert hits[0].chunk == chunks[0]
+
+
+def test_store_rejects_blank_identifiers_and_invalid_vectors() -> None:
+    with pytest.raises(ValueError, match="url_or_path"):
+        VectorStore("   ")
+    with pytest.raises(ValueError, match="collection_name"):
+        VectorStore(":memory:", collection_name="  ")
+
+    with VectorStore(":memory:") as store:
+        for bad in (float("inf"), float("-inf"), float("nan")):
+            with pytest.raises(ValueError, match="finite"):
+                store.upsert([_chunk("bad:0", "bad")], [[bad, 1.0]])
+        assert store.count() == 0
+        assert store.vector_dim() is None
+
+        store.upsert([_chunk("ok:0", "ok")], [[1.0, 0.0]])
+        with pytest.raises(ValueError, match="non-empty"):
+            store.search([])
+        for bad in (float("inf"), float("-inf")):
+            with pytest.raises(ValueError, match="finite"):
+                store.search([bad, 0.0])
+
+
+def test_store_uppercase_http_url_does_not_create_local_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    class _DummyClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            captured.append((args, kwargs))
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("ctut_rag.retrieval.store.QdrantClient", _DummyClient)
+    with VectorStore("HTTP://127.0.0.1:6333"):
+        pass
+
+    assert captured == [((), {"url": "HTTP://127.0.0.1:6333"})]
+    assert not (tmp_path / "HTTP:").exists()
+
+
+def test_store_rejects_dimension_mismatch_on_upsert_and_search() -> None:
+    with VectorStore(":memory:") as store:
+        store.upsert([_chunk("c2d:0", "c2d")], [[1.0, 0.0]])
+        assert store.vector_dim() == 2
+        with pytest.raises(ValueError, match="dimension 2, got 3"):
+            store.upsert([_chunk("c3d:0", "c3d")], [[1.0, 0.0, 0.0]])
+        with pytest.raises(ValueError, match="dimension 2, got 3"):
+            store.search([1.0, 0.0, 0.0], k=3)
+
+
+def test_store_exact_cohort_boundaries_and_effective_combination() -> None:
+    bounded = _chunk("b:0", "bounded-eff", effective=True, cohort_from=2023, cohort_to=2025)
+    bounded_ineff = _chunk(
+        "bi:0", "bounded-ineff", effective=False, cohort_from=2023, cohort_to=2025
+    )
+    unbounded = _chunk("u:0", "all-eff", effective=True, cohort_from=None, cohort_to=None)
+
+    with VectorStore(":memory:") as store:
+        store.upsert(
+            [bounded, bounded_ineff, unbounded],
+            [[1.0, 0.0], [1.0, 0.0], [1.0, 0.0]],
+        )
+        assert {h.chunk.doc_id for h in store.search([1.0, 0.0], cohort=2022)} == {"all-eff"}
+        assert {h.chunk.doc_id for h in store.search([1.0, 0.0], cohort=2023)} == {
+            "bounded-eff",
+            "all-eff",
+        }
+        assert {h.chunk.doc_id for h in store.search([1.0, 0.0], cohort=2025)} == {
+            "bounded-eff",
+            "all-eff",
+        }
+        assert {h.chunk.doc_id for h in store.search([1.0, 0.0], cohort=2026)} == {"all-eff"}
+        assert {
+            h.chunk.doc_id
+            for h in store.search([1.0, 0.0], only_effective=False, cohort=2024)
+        } == {"bounded-eff", "bounded-ineff", "all-eff"}

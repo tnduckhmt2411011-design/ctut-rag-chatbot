@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ctut_rag.config import Settings
-from ctut_rag.ingest.chunker import chunk_document
+from ctut_rag.ingest.chunker import chunk_document, whitespace_tokens
 from ctut_rag.ingest.manifest import load_manifest
 from ctut_rag.ingest.models import Chunk, ParsedPage
 from ctut_rag.retrieval.embedder import Embedder
@@ -101,6 +101,11 @@ def _load_eval_items(eval_file: Path) -> list[dict[str, Any]]:
                     f"Only split='dev' allowed in embedding comparison (line {line_num} has "
                     f"split={item.get('split')!r})"
                 )
+            gold_refs = item.get("gold_refs")
+            if not isinstance(gold_refs, list) or not gold_refs:
+                raise ValueError(
+                    f"Item on line {line_num} must have non-empty gold_refs for retrieval scoring"
+                )
             items.append(item)
     if not items:
         raise ValueError(f"No evaluation items found in {eval_file}")
@@ -153,25 +158,9 @@ def _p95(values: list[float]) -> float:
 
 def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
     docs = load_manifest(args.manifest)
-    all_chunks: list[Chunk] = []
-    for doc in docs:
-        pages = _load_processed_pages(args.processed_dir, doc.doc_id)
-        all_chunks.extend(
-            chunk_document(
-                doc,
-                pages,
-                max_tokens=args.max_tokens,
-                overlap_tokens=args.overlap_tokens,
-            )
-        )
-
     eval_items = _load_eval_items(args.eval_file)
-    cache_dir = args.index_dir / "embed_cache"
-    print(
-        f"[worker] model={args.model} chunks={len(all_chunks)} "
-        f"(effective={sum(1 for c in all_chunks if c.effective)}) "
-        f"eval={len(eval_items)} threads={args.threads} batch_size={args.batch_size}",
-        flush=True,
+    cache_dir = (
+        args.cache_dir if args.cache_dir is not None else args.index_dir / "embed_cache_eval"
     )
 
     with (
@@ -183,6 +172,31 @@ def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
         ) as embedder,
         VectorStore(":memory:") as store,
     ):
+        token_counter = embedder.count_tokens if args.use_model_tokenizer else whitespace_tokens
+        all_chunks: list[Chunk] = []
+        for doc in docs:
+            pages = _load_processed_pages(args.processed_dir, doc.doc_id)
+            all_chunks.extend(
+                chunk_document(
+                    doc,
+                    pages,
+                    max_tokens=args.max_tokens,
+                    overlap_tokens=args.overlap_tokens,
+                    count_tokens=token_counter,
+                )
+            )
+
+        print(
+            f"[worker] model={args.model} chunks={len(all_chunks)} "
+            f"(effective={sum(1 for c in all_chunks if c.effective)}) "
+            f"eval={len(eval_items)} threads={args.threads} batch_size={args.batch_size}",
+            flush=True,
+        )
+
+        # Warm model weights outside embed timing so encode speed reflects inference only.
+        if embedder._encode_fn is None:
+            _ = embedder._get_model()
+
         t_embed = time.monotonic()
         last_reported = 0
 
@@ -205,11 +219,18 @@ def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
         corpus_hits = embedder.cache_hits
         corpus_misses = embedder.cache_misses
         dim = len(vectors[0]) if vectors else 0
+        if corpus_hits > 0 and corpus_misses > 0:
+            print(
+                f"  Warning: partial cache hit ({corpus_hits} hits, {corpus_misses} misses); "
+                "chunks_per_s only reflects uncached batches + cache reads.",
+                file=sys.stderr,
+                flush=True,
+            )
 
         store.upsert(all_chunks, vectors)
 
-        # Warm tokenizer/model graph minimally outside cache if not already loaded.
-        _ = embedder._get_model()
+        # Run 1 untimed warmup query before measuring cold query inference latency.
+        _ = embedder.embed_query("học phí")
 
         recall5_scores: list[float] = []
         recall10_scores: list[float] = []
@@ -245,7 +266,7 @@ def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
 
         peak_mb = _peak_rss_mb()
 
-    throughput_chunks = corpus_misses if corpus_misses > 0 else len(all_chunks)
+    chunks_per_s = round(corpus_misses / max(embed_s, 1e-6), 2) if corpus_misses > 0 else None
     result: dict[str, Any] = {
         "model": args.model,
         "dim": dim,
@@ -254,7 +275,7 @@ def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
         "cache_hits": corpus_hits,
         "cache_misses": corpus_misses,
         "embed_s": round(embed_s, 2),
-        "chunks_per_s": round(throughput_chunks / max(embed_s, 1e-6), 2),
+        "chunks_per_s": chunks_per_s,
         "avg_query_ms": round(sum(query_ms_list) / len(query_ms_list), 2),
         "p95_query_ms": round(_p95(query_ms_list), 2),
         "peak_rss_mb": round(peak_mb, 1),
@@ -262,6 +283,11 @@ def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
         "recall_at_10": round(sum(recall10_scores) / len(recall10_scores), 4),
         "mrr": round(sum(rr_scores) / len(rr_scores), 4),
         "eval_count": len(eval_items),
+        "split": "dev",
+        "max_tokens": args.max_tokens,
+        "overlap_tokens": args.overlap_tokens,
+        "top_k": 10,
+        "use_model_tokenizer": bool(args.use_model_tokenizer),
         "git_sha": _git_short_sha(),
         "misses": misses,
     }
@@ -272,10 +298,12 @@ def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
             encoding="utf-8",
             newline="\n",
         )
+    cps_str = f"{chunks_per_s:.2f} c/s" if chunks_per_s is not None else "cached"
     print(
         f"[worker done] {args.model}: R@5={result['recall_at_5']:.4f} "
         f"R@10={result['recall_at_10']:.4f} MRR={result['mrr']:.4f} "
-        f"embed={result['embed_s']}s ({result['chunks_per_s']} c/s) RSS={result['peak_rss_mb']}MB",
+        f"embed={result['embed_s']}s ({cps_str}) "
+        f"q={result['avg_query_ms']}/{result['p95_query_ms']}ms RSS={result['peak_rss_mb']}MB",
         flush=True,
     )
     return result
@@ -284,18 +312,19 @@ def _run_worker(args: argparse.Namespace) -> dict[str, Any]:
 def _format_markdown_table(results: list[dict[str, Any]]) -> str:
     header = (
         "| Model | Dim | Recall@5 | Recall@10 | MRR "
-        "| Embed time (s) | Speed (c/s) | Avg query (ms) | Peak RSS (MB) |"
+        "| Embed time (s) | Speed (c/s) | Avg query (ms) | p95 query (ms) | Peak RSS (MB) |"
     )
     lines = [
         header,
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for r in results:
+        cps_cell = f"{r['chunks_per_s']:.2f}" if r.get("chunks_per_s") is not None else "cached"
         lines.append(
             f"| `{r['model']}` | {r['dim']} | {r['recall_at_5'] * 100:.1f}% | "
             f"{r['recall_at_10'] * 100:.1f}% | {r['mrr']:.4f} | "
-            f"{r['embed_s']:.1f} | {r['chunks_per_s']:.2f} | "
-            f"{r['avg_query_ms']:.1f} | {r['peak_rss_mb']:.0f} |"
+            f"{r['embed_s']:.1f} | {cps_cell} | "
+            f"{r['avg_query_ms']:.1f} | {r['p95_query_ms']:.1f} | {r['peak_rss_mb']:.0f} |"
         )
     return "\n".join(lines)
 
@@ -312,11 +341,18 @@ def _build_parser(settings: Settings) -> argparse.ArgumentParser:
     parser.add_argument("--manifest", type=Path, default=Path("data/manifest.csv"))
     parser.add_argument("--processed-dir", type=Path, default=Path("data/processed"))
     parser.add_argument("--index-dir", type=Path, default=settings.index_dir)
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=None,
+        help="Embedding cache directory for evaluation (defaults to <index-dir>/embed_cache_eval).",
+    )
     parser.add_argument("--eval-file", type=Path, default=Path("eval/dev_embed_30.jsonl"))
     parser.add_argument("--max-tokens", type=_positive_int, default=500)
     parser.add_argument("--overlap-tokens", type=int, default=40)
     parser.add_argument("--batch-size", type=_positive_int, default=16)
     parser.add_argument("--threads", type=_positive_int, default=4)
+    parser.add_argument("--use-model-tokenizer", action="store_true")
     parser.add_argument("--summary-out", type=Path, default=None)
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--model", type=str, default=None, help=argparse.SUPPRESS)
@@ -370,10 +406,21 @@ def main(argv: list[str] | None = None) -> int:
                 "--threads",
                 str(args.threads),
             ]
+            if args.cache_dir is not None:
+                cmd.extend(["--cache-dir", str(args.cache_dir)])
+            if args.use_model_tokenizer:
+                cmd.append("--use-model-tokenizer")
             subprocess.run(cmd, check=True)
             results.append(json.loads(out_json.read_text(encoding="utf-8")))
 
-    print("\n## Embedding Comparison (split='dev')\n")
+    first = results[0] if results else {}
+    tokenizer_label = "model" if args.use_model_tokenizer else "whitespace"
+    print(
+        f"\n## Embedding Comparison (split={first.get('split', 'dev')!r}, "
+        f"max_tokens={args.max_tokens}, overlap_tokens={args.overlap_tokens}, "
+        f"top_k={first.get('top_k', 10)}, tokenizer={tokenizer_label}, "
+        f"git_sha={first.get('git_sha', 'unknown')})\n"
+    )
     print(_format_markdown_table(results))
     if args.summary_out is not None:
         args.summary_out.parent.mkdir(parents=True, exist_ok=True)
