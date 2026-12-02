@@ -32,3 +32,12 @@ class Chunk:
     source_url: str | None = None
     cohort_from: int | None = None
     cohort_to: int | None = None
+
+
+@dataclass(slots=True)
+class ParsedPage:
+    """Normalized extracted text for one document page (or whole flow document when page=None)."""
+
+    page: int | None
+    text: str
+    ocr_used: bool = False

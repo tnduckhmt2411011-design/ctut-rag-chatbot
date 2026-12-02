@@ -9,8 +9,12 @@ description = "Chatbot RAG hỏi đáp tài liệu công khai tiếng Việt cho
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "olefile>=0.47",
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
+    "pymupdf>=2.2",
+    "python-docx>=1.2.0",
 ]
 
 [dependency-groups]
@@ -20,6 +24,10 @@ crawl = [
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+]
+ocr = [
+    "pillow>=13.0.0",
+    "tesserocr>=2.13.0",
 ]
 
 [tool.hatch.build.targets.wheel]
