@@ -1,0 +1,8 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.4
+    ports:
+      - "6333:6333"
+    volumes:
+      - ./data/index/qdrant_docker:/qdrant/storage
+    restart: unless-stopped

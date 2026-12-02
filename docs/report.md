@@ -79,3 +79,50 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 2. **Nhầm dấu thanh/nguyên âm nhẹ trên bản scan mờ hoặc đóng dấu:** ví dụ `mẫu` → `mẩu`/`máu`, `đến` → `đền`, `hồ sơ` → `hỗ sơ`, `Cần Thơ` → `Cân Thơ`/`Càn Thơ`. BM25/Dense hybrid retrieval + reranker ở các Sprint sau cần kết hợp đồng thời cả hai kênh để giảm nhạy cảm lỗi chính tả OCR nhỏ.
 3. **Bảng trong PDF scan thiếu kẻ khung đầy đủ:** `PSM.AUTO` của Tesseract đọc theo khối cột thay vì dựng bảng Markdown chuẩn (ví dụ bảng 2 cột ở `1375/TB`, bảng xếp loại học bổng `hb-quy-dinh...` tr.3), trong khi bảng PDF số hóa (như `bctdgct`) ra Markdown table chính xác. Khi nhập liệu `rules/*.yaml` (`PBI-04`), mọi ngưỡng GPA/RL/tín chỉ phải đối chiếu trực tiếp với văn bản gốc trong `data/raw/`.
 4. **9 trang rỗng (`0` ký tự) & cảnh báo Leptonica lề scan:** gồm 8 trang scan mật độ mực rất thấp (`0.47%–2.96%` pixel tối — mặt sau trắng/ít chi tiết) và 1 trang (`ctdt-cong-nghe-ky-thuat-dien-dien-tu` tr.1, `7.37%` pixel tối) không trích được chữ; `Leptonica Error in pixScanForForeground` xuất hiện lác đác ở lề ảnh nhưng không làm mất nội dung các trang văn bản đã kiểm tra.
+
+---
+
+# Báo cáo Embedding, Vector Store & Chỉ mục Cố định (`PBI-05` / Task 5)
+
+## 5. Kiến trúc chỉ mục & kết quả build trên CPU
+
+- **Thành phần đã triển khai:**
+  - `Embedder` (`src/ctut_rag/retrieval/embedder.py`): nạp lười `SentenceTransformer`, tự động gắn tiền tố `"query: "` / `"passage: "` cho họ model `E5`, chuẩn hóa L2 và cache vector trên đĩa SQLite (`data/index/embed_cache/embeddings.sqlite3`) theo khóa `sha256(model_name + "\0" + formatted_text)` sau từng batch.
+  - `VectorStore` (`src/ctut_rag/retrieval/store.py`): hỗ trợ `":memory:"` cho unit test offline, Qdrant lưu đĩa cục bộ (`data/index/qdrant`) trên máy dev Windows để tránh tiêu tốn RAM Docker/WSL2, và URL `http://...` cho môi trường deploy container (`docker-compose.yml`); hỗ trợ lọc `only_effective` và khoảng khóa `cohort_from <= cohort <= cohort_to` (giữ các văn bản không giới hạn khóa).
+  - `index_io.py` & `scripts/build_index.py`: lưu/đọc nguyên tử `data/index/chunks.jsonl` và khôi phục `VectorStore` rỗng (`restore_index`) trực tiếp từ cache đĩa mà không cần embed lại.
+
+- **Số liệu build chỉ mục toàn bộ corpus (CPU Windows 11, `Intel Core i5-13420H`, 15.7 GB RAM, `--threads 4 --batch-size 16`):**
+
+| Chỉ số | Giá trị đo thực tế |
+|---|---:|
+| Số tài liệu đầu vào | **102** (`76` còn hiệu lực, `26` hết hiệu lực) |
+| Tổng số chunk (`max_tokens=500`, `overlap_tokens=40`) | **4,283** (`4,089` hiệu lực + `194` hết hiệu lực) |
+| Phân bố chunk hiệu lực | Báo cáo tự đánh giá `bctdgct` (10 file): **3,233 (`79.1%`)**; 66 tài liệu còn lại: **856 (`20.9%`)** |
+| Số văn bản chunk duy nhất trong cache (`sha256`) | **4,282** |
+| Thời gian embed lần đầu (`intfloat/multilingual-e5-small`) | **`533.47s`** (~8.9 phút, `8.03 chunks/s`) |
+| Thời gian build lại Qdrant đĩa khi đã có cache (`build_index.py`) | **`10.05s`** (`cache_hits=4,282`, `cache_misses=0`, `embed_s=0.14s`, `upsert_s=6.25s`, `store_count=4,283`) |
+| Thời gian khôi phục vào store rỗng (`restore_index`) | **`0.59s`** (`restored=4,283`, `cache_hits=4,282`, `cache_misses=0`) |
+
+---
+
+## 6. Sàng lọc CPU & So sánh 2 model Embedding trên tập `dev`
+
+### 6.1. Sàng lọc `BAAI/bge-m3` trên CPU máy dev
+- Khảo sát trên mẫu phân tầng 64 chunk thực tế (`mean = 375.8` từ, `mean = 483.5` XLM-R subword, `36/64 = 56.25%` vượt quá `512` subword): `BAAI/bge-m3` (`568M`, FP32, `max_seq_length=512`, `threads=4`, `batch_size=8`) đạt **`0.78 chunks/s`**, chiếu toàn bộ `4,283` chunk mất **`~92.1 phút`** (`2,023 MB` RSS đo trên 16 chunk).
+- Thử nghiệm lượng tử hóa INT8 động PyTorch (`torch.ao.quantization.quantize_dynamic`) trên 16 chunk (`threads=8`) chỉ tăng lên **`1.35 chunks/s`** (`~52.8 phút`), nhưng làm **tụt tương đồng cosine so với FP32 xuống trung bình `0.9270` (`min = 0.9011`)** và **RSS tăng vọt lên `6,143 MB`** → loại bỏ.
+- Do `intfloat/multilingual-e5-large` (`560M`, 24 lớp XLM-R Large) có chi phí CPU tương đương (`~90 phút`/lượt) trong khi Task 9 cần ablation nhiều kích cỡ chunk trên CPU, nhóm thực hiện so sánh chính thức cặp **`intfloat/multilingual-e5-small`** vs **`intfloat/multilingual-e5-base`** (tách 2 tiến trình con độc lập để giải phóng hoàn toàn RAM).
+
+### 6.2. Bảng so sánh thực nghiệm (`eval/dev_embed_30.jsonl`, `split="dev"`)
+- **Điều kiện đo:** `30` câu hỏi trích trực tiếp từ `eval/questions_seed.txt` (khóa cứng ở `split="dev"`, gắn `gold_refs` xác minh thủ công theo chunk thực tế của `5` nhóm `doc_type`), truy xuất trên toàn bộ `4,283` chunk (`only_effective=True`), chạy tuần tự bằng `scripts/compare_embeddings.py`, `--threads 4 --batch-size 16`, `torch==2.15.0+cpu`, base git SHA `cfbc723` (nhánh `feat/pbi-05-embeddings-vectorstore`).
+
+| Model | Dim | Recall@5 | Recall@10 | MRR | Embed time (s) | Speed (c/s) | Avg query (ms) | p95 query (ms) | Peak RSS (MB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`intfloat/multilingual-e5-small`** *(chọn)* | 384 | **76.7% (23/30)** | **83.3% (25/30)** | 0.5596 | **533.5** | **8.03** | **53.6** | **63.0** | **1,545** |
+| `intfloat/multilingual-e5-base` | 768 | 73.3% (22/30) | 76.7% (23/30) | **0.5687** | 1709.1 | 2.51 | 80.7 | 94.0 | 2,300 |
+
+### 6.3. Kết luận chọn model & phân tích lỗi (7 câu miss top-5 của `e5-small`)
+- **Lý do chọn `intfloat/multilingual-e5-small` làm `Settings.embed_model`:** đạt `Recall@5` (`+3.4%`) và `Recall@10` (`+6.6%`) cao hơn hẳn `e5-base` trên 30 câu hỏi thực tế của CTUT, đồng thời tốc độ index nhanh hơn **`3.2×`**, truy vấn nhanh hơn **`1.5×`** và tiêu thụ ít hơn **`755 MB` RAM** (`1,545 MB`), giữ biên an toàn khi ghép thêm BM25 và cross-encoder reranker ở Task 9 trên máy 16 GB RAM.
+- **Phân tích 7 câu miss top-5 của `e5-small`** (`dev-seed-09`, `dev-seed-20`, `dev-seed-27`, `dev-seed-32`, `dev-seed-33`, `dev-seed-44`, `dev-seed-48`; trong đó `09` và `32` lọt vào top-10):
+  1. **Lệch từ vựng nội bộ & thuật ngữ hành chính:** câu hỏi dùng `"cảnh báo học vụ"`, `"khiếu nại điểm"` trong khi văn bản CTUT dùng `"cảnh báo học tập"` (`dev-seed-27`), `"phúc khảo điểm thi"` (`dev-seed-48`), hoặc hỏi học bổng ngoài trường nhưng chưa nhắc tên quỹ `"Tiếp sức tài năng An Giang"` (`dev-seed-44`).
+  2. **Nhiễu từ các báo cáo dài và điều khoản lân cận:** `10` báo cáo tự đánh giá `bctdgct` chiếm `79.1%` số chunk hiệu lực thường chứa nhiều cụm từ lặp lại về đào tạo/khảo thí, kéo thứ hạng xuống dưới top-5 ở các câu `dev-seed-20`, `dev-seed-27`, `dev-seed-48`; tương tự, các chunk khác trong cùng Nghị định `81` hoặc Quy chế CTSV lấn át chunk đích ở `dev-seed-09`, `dev-seed-32`, `dev-seed-33`.
+  3. **Tràn ngưỡng `512` subword:** ở cấu hình `max_tokens=500` từ khoảng trắng, `56.25%` chunk mẫu vượt quá cửa sổ `512` token của mô hình E5 nên phần cuối chunk bị cắt lúc embed. Các phát hiện này là đầu vào trực tiếp cho bước kết hợp **BM25 + RRF + Reranker + ablation `max_tokens ∈ {300, 500, 800}`** tại Task 9.
