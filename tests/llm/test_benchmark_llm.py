@@ -1,9 +1,11 @@
 from pathlib import Path
 
 from ctut_rag.ingest.models import Chunk
+from scripts import benchmark_llm
 from scripts.benchmark_llm import (
     build_rag_messages,
     load_default_question,
+    parse_args,
     parse_tasklist_ollama_ram_mb,
     summarize_ollama_response,
 )
@@ -81,3 +83,34 @@ def test_parse_tasklist_ram_and_load_default_question(tmp_path: Path) -> None:
     seed = tmp_path / "seed.txt"
     seed.write_text("\n1: Hỏi về học bổng?\n2: Câu sau\n", encoding="utf-8")
     assert load_default_question(seed) == "Hỏi về học bổng?"
+
+
+def test_build_rag_messages_budget_includes_prompt_wrapper_words(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(benchmark_llm, "SYSTEM_PROMPT", "sys")
+    chunks = [
+        Chunk(
+            id=f"doc-a-{idx}",
+            doc_id="doc-a",
+            text=" ".join(f"w{idx}_{i}" for i in range(10)),
+            title="T",
+            effective=True,
+        )
+        for idx in (1, 2)
+    ]
+
+    # Wrapper costs 9 words (5 + 4) + system 1 + question 1 = 11; a block costs 12.
+    # Budget 30 fits only one block with wrapper accounting (11 + 12 = 23, next = 35).
+    messages, count, total_words = build_rag_messages(
+        "q", chunks, doc_id="doc-a", target_words=30
+    )
+
+    assert count == 1
+    assert total_words == 23
+    assert total_words <= 30
+    assert "[2]" not in messages[1].content
+
+
+def test_parse_args_defaults_to_2000_token_prompt_target() -> None:
+    assert parse_args([]).target_words == 1500

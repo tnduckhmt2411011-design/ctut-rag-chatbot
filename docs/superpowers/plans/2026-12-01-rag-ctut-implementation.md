@@ -190,7 +190,7 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
 - Produces:
   - `Message(role: Literal["system","user","assistant","tool"], content: str, name: str | None = None)`
   - `ToolSpec(name: str, description: str, parameters: dict)`; `ToolCall(name: str, arguments: dict)`
-  - `LLMResponse(text: str, tool_calls: list[ToolCall], latency_s: float, input_tokens: int | None, output_tokens: int | None, model: str)`
+  - `LLMResponse(text: str, tool_calls: list[ToolCall], latency_s: float, input_tokens: int | None, output_tokens: int | None, model: str, thinking_tokens: int | None = None)`
   - `LLMClient` (Protocol): `generate(messages: list[Message], tools: list[ToolSpec] | None = None) -> LLMResponse`; `stream(messages: list[Message]) -> Iterator[str]`; thuộc tính `model_id: str`
   - `LLMError(Exception)`
   - `make_client(settings: Settings, backend: str | None = None) -> LLMClient`
@@ -201,6 +201,7 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
 - [x] **Step 4:** `pytest tests/llm -v` → PASS.
 - [x] **Step 5:** Cài Ollama trên Windows (`winget install Ollama.Ollama` hoặc bộ cài chính thức, vì máy hiện chưa có `ollama`), sau đó chạy `ollama pull qwen2.5:7b-instruct` (*tên model gợi ý cần kiểm chứng*) và đo trên máy của bạn: RAM đỉnh, thời gian nạp, token/giây, với một câu hỏi có ngữ cảnh ~2000 token. **Quyết định (ghi vào `docs/report.md`):** nếu <3 token/giây (*ngưỡng gợi ý cần kiểm chứng*) hoặc thiếu RAM, dùng `qwen2.5:3b-instruct` cho bản local và nói rõ trong báo cáo. Đo Gemini với cùng prompt. *(Đã đo cả 2: Ollama `v0.40.19` `qwen2.5:7b-instruct` đạt `6.40 tok/s`, `4,934.4 MB` peak RAM tại `2,408` token → giữ `7b-instruct`; Gemini API đo trên cùng prompt với `gemini-3-flash-preview` đạt `21.21s`, `8.34 e2e tok/s` khi `gemini-flash-latest` cao tải 503, và pass smoke `generate`/`stream`/`functionCall` 2 lượt.)*
 - [x] **Step 6: Commit** `feat: llm client abstraction with gemini and ollama`.
+- [x] **Step 7: Gia cố sau kiểm toán độc lập (2026-12-05):** gộp parallel `functionResponse` vào một `user` turn, khai báo tool bằng `parametersJsonSchema`, cap `Retry-After` `30s` + hỗ trợ HTTP-date, che API key ở mọi nhánh lỗi Gemini, xử lý `blockReason`/`finishReason`, `arguments: null`, `thinking_tokens`, stream validate eager + phát hiện thiếu `done=true`; `tests/llm` → `30 passed`, toàn bộ `167 passed`, `ruff check .` sạch, live smoke 2 tool call song song PASS.
 
 ### Task 7: Pipeline RAG + API (Tuần 5)
 

@@ -1,4 +1,6 @@
 import json
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import httpx
 import pytest
@@ -15,6 +17,26 @@ from ctut_rag.llm import (
     ToolSpec,
     make_client,
 )
+
+SHARED_TOOL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "courses": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "credits": {"type": "integer"},
+                    "score10": {"type": "number"},
+                },
+                "required": ["credits", "score10"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["courses"],
+    "additionalProperties": False,
+}
 
 
 def test_gemini_maps_messages_and_returns_text() -> None:
@@ -41,8 +63,10 @@ def test_gemini_maps_messages_and_returns_text() -> None:
                 "usageMetadata": {
                     "promptTokenCount": 120,
                     "candidatesTokenCount": 18,
-                    "totalTokenCount": 138,
+                    "thoughtsTokenCount": 7,
+                    "totalTokenCount": 145,
                 },
+                "modelVersion": "gemini-2.5-flash-001",
             },
         )
 
@@ -67,7 +91,8 @@ def test_gemini_maps_messages_and_returns_text() -> None:
     assert resp.tool_calls == []
     assert resp.input_tokens == 120
     assert resp.output_tokens == 18
-    assert resp.model == "gemini-2.5-flash"
+    assert resp.thinking_tokens == 7
+    assert resp.model == "gemini-2.5-flash-001"
     assert resp.latency_s >= 0.0
 
     req, body = captured[0]
@@ -130,11 +155,7 @@ def test_gemini_parses_tool_call() -> None:
     tool = ToolSpec(
         name="compute_gpa",
         description="Tính GPA hệ 4",
-        parameters={
-            "type": "OBJECT",
-            "properties": {"courses": {"type": "ARRAY"}},
-            "required": ["courses"],
-        },
+        parameters=SHARED_TOOL_SCHEMA,
     )
 
     with GeminiClient(api_key="test-key", transport=httpx.MockTransport(handler)) as client:
@@ -168,7 +189,7 @@ def test_gemini_parses_tool_call() -> None:
                 {
                     "name": "compute_gpa",
                     "description": "Tính GPA hệ 4",
-                    "parameters": tool.parameters,
+                    "parametersJsonSchema": SHARED_TOOL_SCHEMA,
                 }
             ]
         }
@@ -187,20 +208,18 @@ def test_gemini_parses_tool_call() -> None:
         ],
     }
     assert second_contents[2] == {
-        "role": "function",
-        "parts": [{"functionResponse": {"name": "compute_gpa", "response": {"gpa4": 3.5}}}],
-    }
-    assert second_contents[3] == {
-        "role": "function",
+        "role": "user",
         "parts": [
+            {"functionResponse": {"name": "compute_gpa", "response": {"gpa4": 3.5}}},
             {
                 "functionResponse": {
                     "name": "compute_gpa",
                     "response": {"result": "raw text result"},
                 }
-            }
+            },
         ],
     }
+    assert len(second_contents) == 3
 
 
 def test_ollama_maps_messages_and_returns_text() -> None:
@@ -294,7 +313,7 @@ def test_ollama_parses_tool_calls_from_chat_response() -> None:
     tool = ToolSpec(
         name="compute_gpa",
         description="Tính GPA",
-        parameters={"type": "object", "properties": {"courses": {"type": "array"}}},
+        parameters=SHARED_TOOL_SCHEMA,
     )
 
     with OllamaClient(transport=httpx.MockTransport(handler)) as client:
@@ -323,7 +342,7 @@ def test_ollama_parses_tool_calls_from_chat_response() -> None:
             "function": {
                 "name": "compute_gpa",
                 "description": "Tính GPA",
-                "parameters": {"type": "object", "properties": {"courses": {"type": "array"}}},
+                "parameters": SHARED_TOOL_SCHEMA,
             },
         }
     ]
@@ -389,7 +408,12 @@ def test_client_raises_llm_error_on_http_500(backend: str) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
-        return httpx.Response(500, text="internal server failure")
+        body = (
+            f"internal server failure key={secret_key}"
+            if backend == "gemini"
+            else "internal server failure"
+        )
+        return httpx.Response(500, text=body)
 
     transport = httpx.MockTransport(handler)
     client: LLMClient
@@ -404,6 +428,9 @@ def test_client_raises_llm_error_on_http_500(backend: str) -> None:
     assert attempts == 1
     assert exc_info.value.status_code == 500
     assert secret_key not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    if backend == "gemini":
+        assert "[REDACTED]" in str(exc_info.value)
 
 
 def test_gemini_429_retries_then_raises_llm_error() -> None:
@@ -645,3 +672,421 @@ def test_validation_and_close_guards() -> None:
         o_client.generate([Message(role="user", content="hi")])
     with pytest.raises(RuntimeError):
         list(o_client.stream([Message(role="user", content="hi")]))
+
+
+def test_gemini_parallel_tool_calls_round_trip_in_one_user_turn() -> None:
+    captured_bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        if len(captured_bodies) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {
+                                        "functionCall": {
+                                            "name": "compute_gpa",
+                                            "args": {"courses": [{"credits": 3, "score10": 9.0}]},
+                                        },
+                                        "thoughtSignature": "sig-1",
+                                    },
+                                    {
+                                        "functionCall": {
+                                            "name": "check_scholarship",
+                                            "args": {"gpa4": 3.8, "conduct_score": 90},
+                                        }
+                                    },
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Đã xử lý xong."}]}}]},
+        )
+
+    tools = [
+        ToolSpec(name="compute_gpa", description="Tính GPA", parameters=SHARED_TOOL_SCHEMA),
+        ToolSpec(
+            name="check_scholarship",
+            description="Xét học bổng",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "gpa4": {"type": "number"},
+                    "conduct_score": {"type": "number"},
+                },
+                "required": ["gpa4", "conduct_score"],
+                "additionalProperties": False,
+            },
+        ),
+    ]
+
+    with GeminiClient(
+        api_key="secret-key", transport=httpx.MockTransport(handler)
+    ) as client:
+        first = client.generate([Message(role="user", content="Tính GPA và học bổng")], tools)
+        assert [tc.name for tc in first.tool_calls] == ["compute_gpa", "check_scholarship"]
+        assert first.tool_calls[0].thought_signature == "sig-1"
+
+        second = client.generate(
+            [
+                Message(role="user", content="Tính GPA và học bổng"),
+                Message(role="assistant", content="", tool_calls=first.tool_calls),
+                Message(role="tool", content='{"gpa4": 3.8}', name="compute_gpa"),
+                Message(role="tool", content='{"eligible": true}', name="check_scholarship"),
+            ],
+            tools,
+        )
+
+    assert second.text == "Đã xử lý xong."
+    contents = captured_bodies[1]["contents"]
+    assert len(contents) == 3
+    assert contents[1]["role"] == "model"
+    assert len(contents[1]["parts"]) == 2
+    assert contents[2]["role"] == "user"
+    assert [part["functionResponse"]["name"] for part in contents[2]["parts"]] == [
+        "compute_gpa",
+        "check_scholarship",
+    ]
+    declarations = captured_bodies[1]["tools"][0]["functionDeclarations"]
+    assert all("parametersJsonSchema" in decl for decl in declarations)
+    assert all("parameters" not in decl for decl in declarations)
+
+
+def test_gemini_retry_after_accepts_http_date_and_caps_excessive_delay() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def handler_date(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            past = format_datetime(
+                datetime.now(UTC) - timedelta(seconds=5), usegmt=True
+            )
+            return httpx.Response(503, headers={"Retry-After": past}, text="busy")
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "OK"}]}}]},
+        )
+
+    with GeminiClient(
+        api_key="secret-key",
+        sleep_fn=sleeps.append,
+        transport=httpx.MockTransport(handler_date),
+    ) as client:
+        resp = client.generate([Message(role="user", content="Hi")])
+
+    assert resp.text == "OK"
+    assert attempts == 2
+    assert sleeps == [0.0]
+
+    cap_attempts = 0
+    cap_sleeps: list[float] = []
+
+    def handler_cap(request: httpx.Request) -> httpx.Response:
+        nonlocal cap_attempts
+        cap_attempts += 1
+        return httpx.Response(429, headers={"Retry-After": "3600"}, text="quota")
+
+    with GeminiClient(
+        api_key="secret-key",
+        max_retry_delay_s=10.0,
+        sleep_fn=cap_sleeps.append,
+        transport=httpx.MockTransport(handler_cap),
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            client.generate([Message(role="user", content="Hi")])
+
+    assert exc_info.value.status_code == 429
+    assert cap_attempts == 1
+    assert cap_sleeps == []
+
+
+def test_gemini_stream_retries_503_and_raises_after_exhaustion() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def handler_ok(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(503, headers={"Retry-After": "0.5"}, text="busy")
+        return httpx.Response(
+            200,
+            content=b'data: {"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}\n\n',
+        )
+
+    with GeminiClient(
+        api_key="secret-key",
+        sleep_fn=sleeps.append,
+        transport=httpx.MockTransport(handler_ok),
+    ) as client:
+        assert list(client.stream([Message(role="user", content="Hi")])) == ["OK"]
+    assert attempts == 2
+    assert sleeps == [0.5]
+
+    exhausted = 0
+
+    def handler_exhausted(request: httpx.Request) -> httpx.Response:
+        nonlocal exhausted
+        exhausted += 1
+        return httpx.Response(503, text="still busy")
+
+    with GeminiClient(
+        api_key="secret-key",
+        sleep_fn=lambda _: None,
+        transport=httpx.MockTransport(handler_exhausted),
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            list(client.stream([Message(role="user", content="Hi")]))
+    assert exc_info.value.status_code == 503
+    assert exhausted == 3
+
+
+def test_gemini_safety_blocks_and_blocking_finish_reasons_raise() -> None:
+    blocked = GeminiClient(
+        api_key="secret-key",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                200, json={"promptFeedback": {"blockReason": "SAFETY"}}
+            )
+        ),
+    )
+    with blocked:
+        with pytest.raises(LLMError, match="SAFETY"):
+            blocked.generate([Message(role="user", content="Hi")])
+
+    blocked_sse = b'data: {"promptFeedback":{"blockReason":"SAFETY"}}\n\n'
+    with GeminiClient(
+        api_key="secret-key",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=blocked_sse)
+        ),
+    ) as blocked_stream:
+        with pytest.raises(LLMError, match="SAFETY"):
+            list(blocked_stream.stream([Message(role="user", content="Hi")]))
+
+    finished = GeminiClient(
+        api_key="secret-key",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                200, json={"candidates": [{"finishReason": "PROHIBITED_CONTENT"}]}
+            )
+        ),
+    )
+    with finished:
+        with pytest.raises(LLMError, match="PROHIBITED_CONTENT"):
+            finished.generate([Message(role="user", content="Hi")])
+
+    sse = b'data: {"candidates":[{"finishReason":"SAFETY"}]}\n\n'
+    with GeminiClient(
+        api_key="secret-key",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=sse)),
+    ) as streamed:
+        with pytest.raises(LLMError, match="SAFETY"):
+            list(streamed.stream([Message(role="user", content="Hi")]))
+
+    with GeminiClient(
+        api_key="secret-key",
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {"parts": [{"text": "một phần"}]},
+                            "finishReason": "MAX_TOKENS",
+                        }
+                    ]
+                },
+            )
+        ),
+    ) as truncated:
+        assert (
+            truncated.generate([Message(role="user", content="Hi")]).text == "một phần"
+        )
+
+
+def test_gemini_redacts_api_key_in_transport_and_sse_errors() -> None:
+    secret = "AIza-SUPER-SECRET-KEY"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"connection failed for key={secret}", request=request)
+
+    with GeminiClient(api_key=secret, transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(LLMError) as exc_info:
+            client.generate([Message(role="user", content="Hi")])
+
+    assert secret not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+    sse = f'data: {{"error":{{"message":"invalid key {secret}"}}}}\n\n'.encode()
+    with GeminiClient(
+        api_key=secret,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=sse)),
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            list(client.stream([Message(role="user", content="Hi")]))
+
+    assert secret not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
+
+
+def test_clients_stream_validate_eagerly() -> None:
+    g_client = GeminiClient(
+        api_key="secret-key",
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+    )
+    with pytest.raises(LLMError):
+        g_client.stream([])
+    g_client.close()
+    with pytest.raises(RuntimeError):
+        g_client.stream([Message(role="user", content="hi")])
+
+    o_client = OllamaClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})),
+    )
+    with pytest.raises(LLMError):
+        o_client.stream([])
+    o_client.close()
+    with pytest.raises(RuntimeError):
+        o_client.stream([Message(role="user", content="hi")])
+
+
+def test_ollama_null_arguments_options_and_tool_name_handling() -> None:
+    captured_bodies: list[dict] = []
+    call_num = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal call_num
+        call_num += 1
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        if call_num == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "model": "qwen2.5:7b-instruct",
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": " compute_gpa ",
+                                    "arguments": None,
+                                }
+                            }
+                        ],
+                    },
+                    "done": True,
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": "qwen2.5:7b-instruct",
+                "message": {"role": "assistant", "content": "Đã xong."},
+                "done": True,
+            },
+        )
+
+    tool = ToolSpec(name="compute_gpa", description="Tính GPA", parameters=SHARED_TOOL_SCHEMA)
+    with OllamaClient(
+        keep_alive="30m",
+        options={"num_ctx": 4096, "num_predict": 64},
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        first = client.generate([Message(role="user", content="Tính GPA")], [tool])
+        assert first.tool_calls == [ToolCall(name="compute_gpa", arguments={})]
+
+        second = client.generate(
+            [
+                Message(role="user", content="Tính GPA"),
+                Message(role="assistant", content="", tool_calls=first.tool_calls),
+                Message(role="tool", content="{}", name="  compute_gpa  "),
+            ],
+            [tool],
+        )
+        assert second.text == "Đã xong."
+
+        with pytest.raises(LLMError):
+            client.generate([Message(role="tool", content="{}", name="   ")])
+
+    assert captured_bodies[0]["keep_alive"] == "30m"
+    assert captured_bodies[0]["options"] == {"num_ctx": 4096, "num_predict": 64}
+    assert captured_bodies[1]["messages"][2]["tool_name"] == "compute_gpa"
+
+
+def test_ollama_stream_errors_and_incomplete_streams() -> None:
+    with OllamaClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(500, text="boom"))
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            list(client.stream([Message(role="user", content="Hi")]))
+    assert exc_info.value.status_code == 500
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    with OllamaClient(transport=httpx.MockTransport(timeout_handler)) as client:
+        with pytest.raises(LLMError):
+            list(client.stream([Message(role="user", content="Hi")]))
+
+    with OllamaClient(
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=b"{not-json}\n")
+        )
+    ) as client:
+        with pytest.raises(LLMError, match="NDJSON"):
+            list(client.stream([Message(role="user", content="Hi")]))
+
+    incomplete = b'{"message":{"content":"hi"},"done":false}\n'
+    with OllamaClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=incomplete))
+    ) as client:
+        with pytest.raises(LLMError, match="done=true"):
+            list(client.stream([Message(role="user", content="Hi")]))
+
+    non_string = b'{"message":{"content":123},"done":false}\n'
+    with OllamaClient(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, content=non_string))
+    ) as client:
+        with pytest.raises(LLMError, match="chuỗi"):
+            list(client.stream([Message(role="user", content="Hi")]))
+
+
+def test_close_does_not_close_caller_owned_http_client() -> None:
+    shared = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json={}))
+    )
+    gemini = GeminiClient(api_key="secret-key", client=shared)
+    gemini.close()
+    assert shared.is_closed is False
+
+    ollama = OllamaClient(client=shared)
+    ollama.close()
+    assert shared.is_closed is False
+    shared.close()
+
+
+def test_numeric_guards_reject_nan_and_infinity() -> None:
+    with pytest.raises(ValueError):
+        GeminiClient(api_key="k", timeout=float("nan"))
+    with pytest.raises(ValueError):
+        GeminiClient(api_key="k", backoff_base_s=float("nan"))
+    with pytest.raises(ValueError):
+        GeminiClient(api_key="k", backoff_base_s=float("inf"))
+    with pytest.raises(ValueError):
+        GeminiClient(api_key="k", max_retry_delay_s=float("nan"))
+    with pytest.raises(ValueError):
+        OllamaClient(timeout=float("inf"))

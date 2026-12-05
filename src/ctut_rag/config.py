@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     # Tên model và tham số đã kiểm chứng / ghi chú từ Task 5 & 6:
     # - embed_model: kiểm chứng trên dev ở Task 5 (e5-small đạt Recall@5 76.7%, 8.03 c/s)
     # - gemini_model: gemini-2.5-flash trả 404 với tài khoản mới → mặc định gemini-flash-latest
-    #   (có thể chuyển sang gemini-3-flash-preview khi gemini-flash-latest quá tải 503)
+    #   (alias động; khi chạy eval Task 8/15/17 nên pin model cụ thể, ví dụ gemini-3-flash-preview,
+    #   để cache key và báo cáo tái lập được)
     gemini_model: str = "gemini-flash-latest"
     qdrant_url: str = "data/index/qdrant"
     index_dir: Path = Path("data/index")

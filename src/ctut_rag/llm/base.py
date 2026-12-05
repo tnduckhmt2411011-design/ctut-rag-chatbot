@@ -1,3 +1,4 @@
+import math
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -61,6 +62,7 @@ class LLMResponse:
     input_tokens: int | None
     output_tokens: int | None
     model: str
+    thinking_tokens: int | None = None
 
 
 @runtime_checkable
@@ -112,8 +114,8 @@ def build_http_client(
     client: httpx.Client | None,
 ) -> tuple[httpx.Client, bool]:
     """Build or wrap an ``httpx.Client`` and report ownership for ``close()``."""
-    if timeout <= 0:
-        raise ValueError("timeout phải lớn hơn 0.")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("timeout phải là số hữu hạn lớn hơn 0.")
     if client is not None:
         return client, False
     return httpx.Client(timeout=timeout, transport=transport), True

@@ -19,6 +19,8 @@ from ctut_rag.llm import GeminiClient, LLMError, Message, OllamaClient
 from ctut_rag.retrieval.index_io import load_chunks
 
 DEFAULT_DOC_ID = "qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin"
+CONTEXT_PREFIX = "Ngữ cảnh tài liệu CTUT:"
+QUESTION_PREFIX = "Câu hỏi sinh viên:"
 SYSTEM_PROMPT = (
     "Bạn là trợ lý hỏi đáp quy chế đào tạo CTUT. Chỉ trả lời dựa trên các đoạn ngữ cảnh được "
     "cung cấp, luôn kèm trích dẫn dạng [n] và nêu rõ tên văn bản/điều khoản. Nếu ngữ cảnh "
@@ -42,7 +44,7 @@ def build_rag_messages(
     chunks: list[Chunk],
     *,
     doc_id: str = DEFAULT_DOC_ID,
-    target_words: int = 1350,
+    target_words: int = 1500,
 ) -> tuple[list[Message], int, int]:
     """Assemble a Vietnamese RAG prompt capped near ``target_words`` words."""
     effective = [chunk for chunk in chunks if chunk.effective]
@@ -52,7 +54,12 @@ def build_rag_messages(
         raise ValueError("Không có chunk hợp lệ nào để tạo prompt benchmark.")
 
     selected_blocks: list[str] = []
-    running_words = len(SYSTEM_PROMPT.split()) + len(question.split())
+    running_words = (
+        len(SYSTEM_PROMPT.split())
+        + len(CONTEXT_PREFIX.split())
+        + len(QUESTION_PREFIX.split())
+        + len(question.split())
+    )
     for idx, chunk in enumerate(pool, start=1):
         header = f"[{idx}] {chunk.title}"
         if chunk.article:
@@ -69,7 +76,7 @@ def build_rag_messages(
             break
 
     context_text = "\n\n".join(selected_blocks)
-    user_prompt = f"Ngữ cảnh tài liệu CTUT:\n{context_text}\n\nCâu hỏi sinh viên: {question}"
+    user_prompt = f"{CONTEXT_PREFIX}\n{context_text}\n\n{QUESTION_PREFIX} {question}"
     messages = [
         Message(role="system", content=SYSTEM_PROMPT),
         Message(role="user", content=user_prompt),
@@ -185,7 +192,7 @@ def benchmark_ollama(
             data = resp.json()
     finally:
         stop_event.set()
-        monitor.join(timeout=2.0)
+        monitor.join(timeout=6.0)
     wall_s = time.perf_counter() - t0
     final_sample = _sample_ollama_ram_mb()
     if final_sample > peak_ram_mb:
@@ -221,7 +228,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--seed-path", type=Path, default=Path("eval/questions_seed.txt"))
     parser.add_argument("--doc-id", default=DEFAULT_DOC_ID)
     parser.add_argument("--question", default=None)
-    parser.add_argument("--target-words", type=int, default=1350)
+    parser.add_argument("--target-words", type=int, default=1500)
     parser.add_argument("--num-ctx", type=int, default=4096)
     parser.add_argument("--num-predict", type=int, default=256)
     parser.add_argument("--keep-alive", default="0")
@@ -246,16 +253,20 @@ def main(argv: list[str] | None = None) -> int:
         keep_alive: str | int = 0 if args.keep_alive == "0" else args.keep_alive
         model = args.model or settings.ollama_model
         base_url = args.ollama_url or settings.ollama_url
-        metrics = benchmark_ollama(
-            messages,
-            base_url=base_url,
-            model=model,
-            num_ctx=args.num_ctx,
-            num_predict=args.num_predict,
-            keep_alive=keep_alive,
-            chunk_count=chunk_count,
-            total_words=total_words,
-        )
+        try:
+            metrics = benchmark_ollama(
+                messages,
+                base_url=base_url,
+                model=model,
+                num_ctx=args.num_ctx,
+                num_predict=args.num_predict,
+                keep_alive=keep_alive,
+                chunk_count=chunk_count,
+                total_words=total_words,
+            )
+        except (httpx.HTTPError, ValueError) as exc:
+            print(f"Lỗi khi gọi Ollama: {exc}", file=sys.stderr)
+            return 1
         print(
             f"[OLLAMA BENCHMARK] model={model} | chunks={metrics['chunks']} | "
             f"words={metrics['words']} | prompt_tokens={metrics['prompt_eval_count']} | "
@@ -292,8 +303,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"[GEMINI BENCHMARK] model={client.model_id} | chunks={chunk_count} | "
         f"words={total_words} | input_tokens={resp.input_tokens} | "
-        f"output_tokens={resp.output_tokens} | wall_s={resp.latency_s:.2f}s | "
-        f"e2e_tok_s={tok_s:.2f}"
+        f"output_tokens={resp.output_tokens} | thinking_tokens={resp.thinking_tokens} | "
+        f"wall_s={resp.latency_s:.2f}s | e2e_tok_s={tok_s:.2f}"
     )
     return 0
 

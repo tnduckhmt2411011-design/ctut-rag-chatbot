@@ -2,6 +2,8 @@ import json
 import math
 import time
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -20,6 +22,17 @@ from ctut_rag.llm.base import (
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 _RETRYABLE_STATUS_CODES = frozenset({429, 503})
+_BLOCKING_FINISH_REASONS = frozenset(
+    {
+        "SAFETY",
+        "RECITATION",
+        "PROHIBITED_CONTENT",
+        "MALFORMED_FUNCTION_CALL",
+        "BLOCKLIST",
+        "SPII",
+        "IMAGE_SAFETY",
+    }
+)
 
 
 class GeminiClient:
@@ -34,6 +47,7 @@ class GeminiClient:
         timeout: float = 60.0,
         max_retries: int = 2,
         backoff_base_s: float = 1.0,
+        max_retry_delay_s: float = 30.0,
         sleep_fn: Callable[[float], None] = time.sleep,
         transport: httpx.BaseTransport | None = None,
         client: httpx.Client | None = None,
@@ -46,14 +60,17 @@ class GeminiClient:
             raise ValueError("model cho GeminiClient không được rỗng.")
         if max_retries < 0:
             raise ValueError("max_retries phải >= 0.")
-        if backoff_base_s < 0:
-            raise ValueError("backoff_base_s phải >= 0.")
+        if not math.isfinite(backoff_base_s) or backoff_base_s < 0:
+            raise ValueError("backoff_base_s phải là số hữu hạn >= 0.")
+        if not math.isfinite(max_retry_delay_s) or max_retry_delay_s <= 0:
+            raise ValueError("max_retry_delay_s phải là số hữu hạn lớn hơn 0.")
 
         self._api_key = cleaned_key
         self._model = cleaned_model
         self._base_url = validate_http_url(base_url, name="base_url")
         self._max_retries = max_retries
         self._backoff_base_s = backoff_base_s
+        self._max_retry_delay_s = max_retry_delay_s
         self._sleep_fn = sleep_fn
         self._client, self._owns_client = build_http_client(
             timeout=timeout,
@@ -93,14 +110,28 @@ class GeminiClient:
     def _endpoint(self, action: str) -> str:
         return f"{self._base_url}/models/{self._model}:{action}"
 
-    def _retry_delay(self, response: httpx.Response, attempt: int) -> float:
+    def _retry_delay(self, response: httpx.Response, attempt: int) -> float | None:
+        """Return the retry delay, or ``None`` when the server asks for too long a wait."""
         retry_after = response.headers.get("Retry-After")
         if retry_after is not None:
+            raw = retry_after.strip()
+            seconds: float | None = None
             try:
-                seconds = float(retry_after.strip())
+                seconds = float(raw)
             except ValueError:
-                seconds = -1.0
-            if math.isfinite(seconds) and seconds >= 0:
+                try:
+                    when = parsedate_to_datetime(raw)
+                except (TypeError, ValueError):
+                    when = None
+                if when is not None:
+                    if when.tzinfo is None:
+                        when = when.replace(tzinfo=UTC)
+                    seconds = (when - datetime.now(UTC)).total_seconds()
+            if seconds is not None and math.isfinite(seconds):
+                if seconds < 0:
+                    seconds = 0.0
+                if seconds > self._max_retry_delay_s:
+                    return None
                 return seconds
         return self._backoff_base_s * (2**attempt)
 
@@ -142,8 +173,32 @@ class GeminiClient:
 
         system_texts: list[str] = []
         contents: list[dict[str, Any]] = []
+        tool_parts: list[dict[str, Any]] = []
+
+        def flush_tool_parts() -> None:
+            # Gemini requires all functionResponse parts for one model turn to share
+            # a single "user" content entry, matching the functionCall parts 1:1.
+            if tool_parts:
+                contents.append({"role": "user", "parts": list(tool_parts)})
+                tool_parts.clear()
 
         for msg in messages:
+            if msg.role == "tool":
+                tool_name = msg.name.strip() if isinstance(msg.name, str) else ""
+                if not tool_name:
+                    raise LLMError("Message với role='tool' cho Gemini bắt buộc phải có name.")
+                tool_parts.append(
+                    {
+                        "functionResponse": {
+                            "name": tool_name,
+                            "response": self._tool_response_dict(msg.content),
+                        }
+                    }
+                )
+                continue
+
+            flush_tool_parts()
+
             if msg.role == "system":
                 if msg.content:
                     system_texts.append(msg.content)
@@ -165,24 +220,8 @@ class GeminiClient:
                 if not parts:
                     parts.append({"text": ""})
                 contents.append({"role": "model", "parts": parts})
-                continue
-            if msg.role == "tool":
-                tool_name = msg.name.strip() if isinstance(msg.name, str) else ""
-                if not tool_name:
-                    raise LLMError("Message với role='tool' cho Gemini bắt buộc phải có name.")
-                contents.append(
-                    {
-                        "role": "function",
-                        "parts": [
-                            {
-                                "functionResponse": {
-                                    "name": tool_name,
-                                    "response": self._tool_response_dict(msg.content),
-                                }
-                            }
-                        ],
-                    }
-                )
+
+        flush_tool_parts()
 
         if not contents:
             raise LLMError("Yêu cầu Gemini phải có ít nhất một lượt ngoài system.")
@@ -200,14 +239,16 @@ class GeminiClient:
                     "description": spec.description,
                 }
                 if spec.parameters:
-                    decl["parameters"] = spec.parameters
+                    # Standard JSON Schema (lowercase types, additionalProperties, $defs)
+                    # is portable to Ollama's OpenAI-compatible tool format.
+                    decl["parametersJsonSchema"] = spec.parameters
                 declarations.append(decl)
             payload["tools"] = [{"functionDeclarations": declarations}]
 
         return payload
 
-    @staticmethod
     def _extract_parts(
+        self,
         payload: Any,
         *,
         require_candidate: bool,
@@ -216,7 +257,18 @@ class GeminiClient:
             raise LLMError("Phản hồi Gemini không phải JSON object hợp lệ.")
         if isinstance(payload.get("error"), dict):
             msg = payload["error"].get("message") or "Gemini API error"
-            raise LLMError(f"Lỗi từ Gemini API: {sanitize_error_detail(str(msg))}")
+            detail = sanitize_error_detail(str(msg), secret=self._api_key)
+            raise LLMError(f"Lỗi từ Gemini API: {detail}")
+
+        feedback = payload.get("promptFeedback")
+        if isinstance(feedback, dict):
+            block_reason = feedback.get("blockReason")
+            if (
+                isinstance(block_reason, str)
+                and block_reason.strip()
+                and block_reason != "BLOCK_REASON_UNSPECIFIED"
+            ):
+                raise LLMError(f"Gemini đã chặn yêu cầu (blockReason={block_reason.strip()}).")
 
         candidates = payload.get("candidates")
         if not isinstance(candidates, list) or not candidates:
@@ -227,11 +279,20 @@ class GeminiClient:
         first = candidates[0]
         if not isinstance(first, dict):
             raise LLMError("Định dạng candidate từ Gemini không hợp lệ.")
+        raw_finish = first.get("finishReason")
+        finish_reason = raw_finish.strip().upper() if isinstance(raw_finish, str) else ""
+        if finish_reason in _BLOCKING_FINISH_REASONS:
+            raise LLMError(
+                "Gemini đã dừng phản hồi vì lý do an toàn "
+                f"(finishReason={finish_reason})."
+            )
+        finish_suffix = f" (finishReason={finish_reason})" if finish_reason else ""
+
         content = first.get("content")
         if content is None:
             if not require_candidate:
                 return [], []
-            raise LLMError("Candidate từ Gemini thiếu trường content.")
+            raise LLMError(f"Candidate từ Gemini thiếu trường content{finish_suffix}.")
         if not isinstance(content, dict):
             raise LLMError("Trường content từ Gemini không hợp lệ.")
 
@@ -239,7 +300,7 @@ class GeminiClient:
         if parts is None:
             if not require_candidate:
                 return [], []
-            raise LLMError("Content từ Gemini thiếu danh sách parts.")
+            raise LLMError(f"Content từ Gemini thiếu danh sách parts{finish_suffix}.")
         if not isinstance(parts, list):
             raise LLMError("Trường parts từ Gemini không phải list.")
 
@@ -264,7 +325,7 @@ class GeminiClient:
                 sig = part.get("thoughtSignature")
                 tool_calls.append(
                     ToolCall(
-                        name=name,
+                        name=name.strip(),
                         arguments=args,
                         thought_signature=sig if isinstance(sig, str) else None,
                     )
@@ -289,13 +350,17 @@ class GeminiClient:
                 response = self._client.post(url, headers=self._headers(), json=payload)
             except httpx.HTTPError as exc:
                 safe_msg = sanitize_error_detail(str(exc), secret=self._api_key)
-                raise LLMError(f"Lỗi kết nối tới Gemini API: {safe_msg}") from exc
+                # Do not chain the raw httpx error: its request headers contain the API key.
+                raise LLMError(f"Lỗi kết nối tới Gemini API: {safe_msg}") from None
 
             if (
                 response.status_code in _RETRYABLE_STATUS_CODES
                 and attempt < self._max_retries
             ):
-                self._sleep_fn(self._retry_delay(response, attempt))
+                delay = self._retry_delay(response, attempt)
+                if delay is None:
+                    raise self._http_error(response)
+                self._sleep_fn(delay)
                 continue
             if response.is_error:
                 raise self._http_error(response)
@@ -309,13 +374,18 @@ class GeminiClient:
 
         text_chunks, tool_calls = self._extract_parts(data, require_candidate=True)
         usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
+        raw_model = data.get("modelVersion")
+        model_name = (
+            raw_model if isinstance(raw_model, str) and raw_model.strip() else self._model
+        )
         return LLMResponse(
             text="".join(text_chunks),
             tool_calls=tool_calls,
             latency_s=time.perf_counter() - t0,
             input_tokens=optional_int(usage.get("promptTokenCount")),
             output_tokens=optional_int(usage.get("candidatesTokenCount")),
-            model=self._model,
+            model=model_name,
+            thinking_tokens=optional_int(usage.get("thoughtsTokenCount")),
         )
 
     def _flush_sse_event(self, data_lines: list[str]) -> tuple[bool, list[str]]:
@@ -336,11 +406,16 @@ class GeminiClient:
 
     def stream(self, messages: list[Message]) -> Iterator[str]:
         """Yield generated text deltas over Gemini ``streamGenerateContent?alt=sse``."""
+        # Validate eagerly so HTTP 200 is not sent before obvious caller errors surface.
         self._ensure_open()
         payload = self._build_payload(messages, tools=None)
+        return self._iter_stream(payload)
+
+    def _iter_stream(self, payload: dict[str, Any]) -> Iterator[str]:
         url = self._endpoint("streamGenerateContent")
 
         for attempt in range(self._max_retries + 1):
+            delay: float | None = None
             try:
                 with self._client.stream(
                     "POST",
@@ -354,29 +429,36 @@ class GeminiClient:
                         and attempt < self._max_retries
                     ):
                         response.read()
-                        self._sleep_fn(self._retry_delay(response, attempt))
-                        continue
-                    if response.is_error:
+                        delay = self._retry_delay(response, attempt)
+                        if delay is None:
+                            raise self._http_error(response)
+                    elif response.is_error:
                         response.read()
                         raise self._http_error(response)
+                    else:
+                        data_lines: list[str] = []
+                        for line in response.iter_lines():
+                            if not line.strip():
+                                done, chunks = self._flush_sse_event(data_lines)
+                                yield from chunks
+                                if done:
+                                    return
+                                continue
+                            if line.startswith("data: "):
+                                data_lines.append(line[6:])
+                            elif line.startswith("data:"):
+                                data_lines.append(line[5:])
 
-                    data_lines: list[str] = []
-                    for line in response.iter_lines():
-                        if not line.strip():
-                            done, chunks = self._flush_sse_event(data_lines)
+                        done, chunks = self._flush_sse_event(data_lines)
+                        if not done:
                             yield from chunks
-                            if done:
-                                return
-                            continue
-                        if line.startswith("data: "):
-                            data_lines.append(line[6:])
-                        elif line.startswith("data:"):
-                            data_lines.append(line[5:])
-
-                    done, chunks = self._flush_sse_event(data_lines)
-                    if not done:
-                        yield from chunks
-                    return
+                        return
             except httpx.HTTPError as exc:
                 safe_msg = sanitize_error_detail(str(exc), secret=self._api_key)
-                raise LLMError(f"Lỗi stream từ Gemini API: {safe_msg}") from exc
+                # Do not chain the raw httpx error: its request headers contain the API key.
+                raise LLMError(f"Lỗi stream từ Gemini API: {safe_msg}") from None
+
+            if delay is None:
+                raise LLMError("Không thể xác định thời gian chờ retry cho Gemini.")
+            # Sleep only after the streaming response context has been released.
+            self._sleep_fn(delay)

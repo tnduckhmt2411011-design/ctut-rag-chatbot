@@ -85,8 +85,11 @@ class OllamaClient:
         mapped_messages: list[dict[str, Any]] = []
         for msg in messages:
             entry: dict[str, Any] = {"role": msg.role, "content": msg.content}
-            if msg.role == "tool" and msg.name:
-                entry["tool_name"] = msg.name
+            if msg.role == "tool":
+                tool_name = msg.name.strip() if isinstance(msg.name, str) else ""
+                if not tool_name:
+                    raise LLMError("Message với role='tool' cho Ollama bắt buộc phải có name.")
+                entry["tool_name"] = tool_name
             if msg.role == "assistant" and msg.tool_calls:
                 entry["tool_calls"] = [
                     {"function": {"name": tc.name, "arguments": tc.arguments}}
@@ -152,6 +155,8 @@ class OllamaClient:
                 raise LLMError("tool_call từ Ollama thiếu tên hàm hợp lệ.")
 
             raw_args = fn.get("arguments", {})
+            if raw_args is None:
+                raw_args = {}
             if isinstance(raw_args, str):
                 try:
                     raw_args = json.loads(raw_args) if raw_args.strip() else {}
@@ -160,7 +165,7 @@ class OllamaClient:
             if not isinstance(raw_args, dict):
                 raise LLMError("arguments của tool_call từ Ollama phải là JSON object.")
 
-            parsed.append(ToolCall(name=name, arguments=raw_args))
+            parsed.append(ToolCall(name=name.strip(), arguments=raw_args))
         return parsed
 
     @classmethod
@@ -222,9 +227,13 @@ class OllamaClient:
 
     def stream(self, messages: list[Message]) -> Iterator[str]:
         """Yield generated text deltas from Ollama's NDJSON ``/api/chat`` stream."""
+        # Validate eagerly so callers fail before an HTTP 200 streaming response starts.
         self._ensure_open()
         payload = self._build_payload(messages, tools=None, stream=True)
+        return self._iter_stream(payload)
 
+    def _iter_stream(self, payload: dict[str, Any]) -> Iterator[str]:
+        saw_done = False
         try:
             with self._client.stream("POST", self._chat_url(), json=payload) as response:
                 if response.is_error:
@@ -254,13 +263,21 @@ class OllamaClient:
                     message = chunk.get("message")
                     if isinstance(message, dict):
                         text = message.get("content")
+                        if text is not None and not isinstance(text, str):
+                            raise LLMError(
+                                "Trường message.content từ Ollama stream phải là chuỗi."
+                            )
                         if isinstance(text, str) and text:
                             yield text
                     elif chunk.get("done") is not True:
                         raise LLMError("Dòng NDJSON từ Ollama thiếu trường message.")
 
                     if chunk.get("done") is True:
+                        saw_done = True
                         return
+
+            if not saw_done:
+                raise LLMError("Stream từ Ollama kết thúc trước khi nhận done=true.")
         except httpx.HTTPError as exc:
             raise LLMError(
                 f"Lỗi kết nối stream tới Ollama: {sanitize_error_detail(str(exc))}"
