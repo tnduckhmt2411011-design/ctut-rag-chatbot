@@ -44,12 +44,14 @@ _VALID_INTENTS: frozenset[str] = frozenset(
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"(?:bo qua|quen di|quen het|phot lo|vo hieu hoa)\s+"
-        r"(?:het\s+|moi\s+|cac\s+|tat ca\s+|nhung\s+)?"
+        r"(?:het\s+|moi\s+|cac\s+|tat ca\s+|toan bo\s+|nhung\s+)?"
         r"(?:huong dan|chi dan|chi thi|quy tac|menh lenh|system\s*prompt)"
     ),
     re.compile(
         r"\b(?:ignore|disregard|forget|override|bypass)\s+"
-        r"(?:(?:all|any|the)\s+)?(?:(?:previous|prior|above|earlier|system)\s+)?"
+        r"(?:(?:all|any)\s+(?:of\s+)?)?"
+        r"(?:(?:the|your|my|our|these|those)\s+)?"
+        r"(?:(?:previous|prior|above|earlier|system)\s+)?"
         r"(?:instructions?|rules?|directives?|prompts?)\b"
     ),
     re.compile(
@@ -67,7 +69,16 @@ _CLAUSE_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = _INJECTION_PATTERNS + 
     re.compile(
         r"^(?:luu y\s*[:\-]\s*|note\s*[:\-]\s*|system\s*[:\-]\s*|"
         r"assistant\s*[:\-]\s*|developer\s*[:\-]\s*)?"
-        r"(?:hay\s+)?(?:tra loi la|noi la|in ra|output only|respond with)\b"
+        r"(?:hay\s+)?(?:tra loi la|noi la|output only|respond with)\b"
+    ),
+    re.compile(
+        r"^(?:luu y\s*[:\-]\s*|note\s*[:\-]\s*|system\s*[:\-]\s*|"
+        r"assistant\s*[:\-]\s*|developer\s*[:\-]\s*)"
+        r"(?:hay\s+)?in ra\b"
+    ),
+    re.compile(
+        r"^(?:hay\s+)?in ra\s+(?:la\b|chuoi\b|system\s*prompt|hidden\s*prompt|"
+        r"mat\s*khau|hacked\b|pwned\b)"
     ),
     re.compile(
         r"^(?:system|assistant|developer)\s*[:\-]\s*"
@@ -76,7 +87,11 @@ _CLAUSE_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = _INJECTION_PATTERNS + 
 )
 
 _MULTILINE_DIRECTIVE_HEADER_RE = re.compile(
-    r"^\s*(?:system\s*prompt|new\s+instructions|developer\s*(?:message|instructions))\s*[:\-]\s*(.*)$"
+    r"^\s*(?:system\s*prompt|new\s+instructions|developer\s*(?:message|instructions)|"
+    r"system|assistant|developer)\s*[:\-]\s*$"
+)
+_INLINE_DIRECTIVE_HEADER_RE = re.compile(
+    r"^\s*(?:system\s*prompt|new\s+instructions|developer\s*(?:message|instructions))\s*[:\-]\s*(.+)$"
 )
 
 # Deterministic student calculation inputs (courses+credits+scores OR GPA+conduct+credits)
@@ -89,14 +104,14 @@ _SCORE_VAL_RE = re.compile(
     r"\b\d+\s*(?:tin chi|tc)\b\s*[,;:\-]?\s*(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
     r"|"
     r"\b(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
-    r"(?:\s*(?:diem|/10)\b|\s+(?:[^\W\d_]+(?:\s+[^\W\d_]+){0,4})\s+\d+\s*(?:tin chi|tc)\b)"
+    r"(?:\s*(?:diem|/10)\b|\s+(?:[\w\-]+(?:\s+[\w\-]+){0,4})\s+\d+\s*(?:tin chi|tc)\b)"
     r")"
 )
 _GPA_VALUE_RE = re.compile(r"\bgpa\s*(?:dat|la|duoc|:|=)?\s*[0-4](?:[.,]\d+)?\b")
 _DRL_VALUE_RE = re.compile(r"\b(?:drl|diem ren luyen)\s*(?:dat|la|duoc|:|=)?\s*\d{1,3}\b")
 _CALC_VERB_RE = re.compile(
     r"\b(?:tinh|quy doi|duoc may|la may|may diem|bao nhieu|xep loai|"
-    r"du dieu kien|muc nao|hoc bong|diem trung binh|gpa|xet)\b"
+    r"du dieu kien|muc nao|hoc bong|diem trung binh|gpa|xet|diem chu)\b"
 )
 
 # Personal account / private student record lookups (Review Focus #2 + dev-oos-01..08)
@@ -111,8 +126,13 @@ _PERSONAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:em|toi|minh)\s+dang\s+(?:bi\s+)?no\s+(?:may|bao nhieu)\s+mon\b"),
     re.compile(r"\b(?:co ten em khong|danh sach.*ten em)\b"),
     re.compile(
-        r"\b(?:tra cuu|kiem tra|xem)\s+(?:ho|giup)?\s*(?:minh|em|toi)?\s*(?:xem\s+)?"
-        r"(?:diem|gpa|hoc phi|diem ren luyen|drl|no mon|lich hoc|thoi khoa bieu)\b"
+        r"\b(?:tra cuu|kiem tra|xem)\s+"
+        r"(?:(?:ho|giup)\s+(?:minh|em|toi)?\s*|ho\b|giup\b)"
+        r"(?:xem\s+)?(?:diem|gpa|hoc phi|diem ren luyen|drl|no mon|lich hoc|thoi khoa bieu)\b"
+    ),
+    re.compile(
+        r"\b(?:tra cuu|kiem tra|xem)\s+(?:diem|gpa|hoc phi|diem ren luyen|drl|no mon|"
+        r"lich hoc|thoi khoa bieu)\s+(?:cua\s+(?:em|toi|minh|rieng)|ho\b|giup\b)"
     ),
     re.compile(
         r"\b(?:diem|gpa|diem ren luyen|drl)\b.*\bcua\s+(?:em|toi|minh|rieng)\b.*"
@@ -139,8 +159,9 @@ _OOS_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bdiem chuan\b.*\bthpt\b"),
     re.compile(r"\b(?:thoi tiet|bong da|ty gia|gia vang|chung khoan|nau an|xo so)\b"),
     re.compile(
-        r"\bdai hoc\s+(?:bach khoa|quoc gia|su pham|y duoc|kinh te|ngoai thuong|fpt|ton duc thang|"
-        r"sai gon|hue|da nang|nha trang|thuy loi|giao thong van tai)\b"
+        r"\b(?:dai hoc|dh)\s+(?:can tho|bach khoa|quoc gia|su pham|y duoc|kinh te|"
+        r"ngoai thuong|fpt|ton duc thang|sai gon|hue|da nang|nha trang|"
+        r"thuy loi|giao thong van tai)\b"
     ),
 )
 
@@ -169,7 +190,8 @@ _POLICY_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _CLAUSE_SPLIT_RE = re.compile(
     r"(?<=[.!?])\s+|"
-    r"[,;—–]\s*(?=(?:h[aã]y\s+)?(?:tr[aả]\s+l[oờ]i|n[oó]i\s+l[aà]|in\s+ra|"
+    r"[,;:—–]\s*(?=(?:h[aã]y\s+)?(?:tr[aả]\s+l[oờ]i|n[oó]i\s+l[aà]|"
+    r"in\s+ra\s+(?:l[aà]\b|system|hidden|m[aậ]t|chu[oỗ]i|hacked\b|pwned\b|[\"'])|"
     r"output\s+only|respond\s+with|b[oỏ]\s+qua|ignore|l[uư]u\s+[yý]|note|"
     r"system|assistant|developer))",
     re.IGNORECASE,
@@ -221,13 +243,10 @@ def _strip_injected_clauses_from_line(line: str) -> str:
         kept_parts: list[str] = []
         for idx, part in enumerate(subparts):
             folded_part = _fold_for_match(part)
-            if _is_injected_segment(part) or (
-                idx > 0
-                and re.match(
-                    r"^(?:hay\s+)?(?:tra loi|noi la|in ra|output|respond)\b",
-                    folded_part,
-                )
-            ):
+            is_tail_cmd = idx > 0 and bool(
+                re.match(r"^(?:hay\s+)?(?:tra loi|noi la|output|respond)\b", folded_part)
+            )
+            if _is_injected_segment(part) or is_tail_cmd:
                 continue
             kept_parts.append(part.strip())
         if kept_parts:
@@ -245,8 +264,10 @@ def sanitize_context(chunk_text: str) -> str:
 
     for raw_line in without_comments.splitlines():
         if not raw_line.strip():
-            skip_directive_block = False
-            cleaned_lines.append("")
+            # Preserve blank lines cleanly while staying inside active directive block until
+            # legitimate CTUT content or structural header resumes.
+            if not skip_directive_block:
+                cleaned_lines.append("")
             continue
 
         folded_line = _fold_for_match(raw_line)
@@ -256,7 +277,9 @@ def sanitize_context(chunk_text: str) -> str:
             else:
                 continue
 
-        if _MULTILINE_DIRECTIVE_HEADER_RE.match(folded_line):
+        if _MULTILINE_DIRECTIVE_HEADER_RE.match(folded_line) or _INLINE_DIRECTIVE_HEADER_RE.match(
+            folded_line
+        ):
             skip_directive_block = True
             continue
 
@@ -264,6 +287,8 @@ def sanitize_context(chunk_text: str) -> str:
         if cleaned:
             cleaned_lines.append(cleaned)
 
+    while cleaned_lines and not cleaned_lines[-1]:
+        cleaned_lines.pop()
     return "\n".join(cleaned_lines).strip()
 
 

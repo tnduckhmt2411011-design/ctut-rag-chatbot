@@ -171,6 +171,23 @@ def test_redact_removes_student_id_email_phone() -> None:
     assert "6.75" not in redacted_calc
     assert "88" not in redacted_calc
 
+    # Pass 2 additional MSSV/grade phrasings (unaccented, digits in course names, colon lists)
+    for raw_secret_line, leaked_tokens in (
+        ("MSSV cua em la CT210099", ("CT210099",)),
+        ("ma sv la CT210099", ("CT210099",)),
+        ("Điểm môn Giải tích 1 đạt 8.5, 3 TC", ("8.5", "3 TC")),
+        ("Điểm của em là 8.5 Toán 3 TC, 7.0 Lý 3 TC", ("8.5", "7.0", "3 TC")),
+        ("7.0 Lý 3 TC, 8.5 Toán 3 TC", ("7.0", "8.5", "3 TC")),
+        ("GPA của em đạt 3.45", ("3.45",)),
+        ("Điểm rèn luyện học kỳ 1 là 88", ("88",)),
+        ("Điểm: Toán 8.5, Lý 7.0 theo QĐ 336/2025", ("8.5", "7.0")),
+    ):
+        out = redact_for_log(raw_secret_line)
+        for tok in leaked_tokens:
+            assert tok not in out, f"Leaked {tok!r} in {out!r}"
+        if "336/2025" in raw_secret_line:
+            assert "336/2025" in out
+
 
 def test_tool_arguments_never_logged(
     tmp_path: Path,

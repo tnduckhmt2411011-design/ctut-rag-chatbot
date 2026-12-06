@@ -250,23 +250,29 @@ class RagPipeline:
         if not history or not self.enable_guardrails:
             return history
         cleaned_history: list[Message] = []
-        skip_next_assistant = False
+        skip_assistant_run = False
         for msg in history:
             if msg.role not in ("user", "assistant"):
                 continue
             if msg.role == "user":
                 if is_prompt_injection(msg.content):
-                    skip_next_assistant = True
+                    skip_assistant_run = True
                     continue
-                skip_next_assistant = False
-                sanitized = sanitize_context(msg.content)
-                if sanitized:
-                    cleaned_history.append(Message(role="user", content=sanitized))
+                sanitized_u = sanitize_context(msg.content)
+                if not sanitized_u:
+                    skip_assistant_run = True
+                    continue
+                skip_assistant_run = False
+                cleaned_history.append(Message(role="user", content=sanitized_u))
             elif msg.role == "assistant":
-                if skip_next_assistant:
-                    skip_next_assistant = False
+                if skip_assistant_run:
                     continue
-                cleaned_history.append(msg)
+                if is_prompt_injection(msg.content):
+                    continue
+                sanitized_a = sanitize_context(msg.content)
+                if not sanitized_a:
+                    continue
+                cleaned_history.append(Message(role="assistant", content=sanitized_a))
         return cleaned_history
 
     def answer(
