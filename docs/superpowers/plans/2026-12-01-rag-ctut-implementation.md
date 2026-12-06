@@ -190,17 +190,18 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
 - Produces:
   - `Message(role: Literal["system","user","assistant","tool"], content: str, name: str | None = None)`
   - `ToolSpec(name: str, description: str, parameters: dict)`; `ToolCall(name: str, arguments: dict)`
-  - `LLMResponse(text: str, tool_calls: list[ToolCall], latency_s: float, input_tokens: int | None, output_tokens: int | None, model: str)`
+  - `LLMResponse(text: str, tool_calls: list[ToolCall], latency_s: float, input_tokens: int | None, output_tokens: int | None, model: str, thinking_tokens: int | None = None)`
   - `LLMClient` (Protocol): `generate(messages: list[Message], tools: list[ToolSpec] | None = None) -> LLMResponse`; `stream(messages: list[Message]) -> Iterator[str]`; thuộc tính `model_id: str`
   - `LLMError(Exception)`
   - `make_client(settings: Settings, backend: str | None = None) -> LLMClient`
 
-- [ ] **Step 1: Viết test lỗi** (`httpx.MockTransport`, không gọi mạng): `test_gemini_maps_messages_and_returns_text`, `test_gemini_parses_tool_call`, `test_ollama_maps_messages_and_returns_text`, `test_ollama_parses_tool_calls_from_chat_response`, `test_make_client_selects_backend`, `test_client_raises_llm_error_on_http_500`, `test_gemini_429_retries_then_raises_llm_error`.
-- [ ] **Step 2:** Chạy → FAIL.
-- [ ] **Step 3:** Implement hai client dùng chung kiểu `Message`/`ToolSpec`. Ollama gọi `/api/chat` có `tools`; Gemini retry 2 lần với backoff cho 429.
-- [ ] **Step 4:** `pytest tests/llm -v` → PASS.
-- [ ] **Step 5:** Cài Ollama trên Windows (`winget install Ollama.Ollama` hoặc bộ cài chính thức, vì máy hiện chưa có `ollama`), sau đó chạy `ollama pull qwen2.5:7b-instruct` (*tên model gợi ý cần kiểm chứng*) và đo trên máy của bạn: RAM đỉnh, thời gian nạp, token/giây, với một câu hỏi có ngữ cảnh ~2000 token. **Quyết định (ghi vào `docs/report.md`):** nếu <3 token/giây (*ngưỡng gợi ý cần kiểm chứng*) hoặc thiếu RAM, dùng `qwen2.5:3b-instruct` cho bản local và nói rõ trong báo cáo. Đo Gemini với cùng prompt.
-- [ ] **Step 6: Commit** `feat: llm client abstraction with gemini and ollama`.
+- [x] **Step 1: Viết test lỗi** (`httpx.MockTransport`, không gọi mạng): `test_gemini_maps_messages_and_returns_text`, `test_gemini_parses_tool_call`, `test_ollama_maps_messages_and_returns_text`, `test_ollama_parses_tool_calls_from_chat_response`, `test_make_client_selects_backend`, `test_client_raises_llm_error_on_http_500`, `test_gemini_429_retries_then_raises_llm_error`.
+- [x] **Step 2:** Chạy → FAIL.
+- [x] **Step 3:** Implement hai client dùng chung kiểu `Message`/`ToolSpec`. Ollama gọi `/api/chat` có `tools`; Gemini retry 2 lần với backoff cho 429.
+- [x] **Step 4:** `pytest tests/llm -v` → PASS.
+- [x] **Step 5:** Cài Ollama trên Windows (`winget install Ollama.Ollama` hoặc bộ cài chính thức, vì máy hiện chưa có `ollama`), sau đó chạy `ollama pull qwen2.5:7b-instruct` (*tên model gợi ý cần kiểm chứng*) và đo trên máy của bạn: RAM đỉnh, thời gian nạp, token/giây, với một câu hỏi có ngữ cảnh ~2000 token. **Quyết định (ghi vào `docs/report.md`):** nếu <3 token/giây (*ngưỡng gợi ý cần kiểm chứng*) hoặc thiếu RAM, dùng `qwen2.5:3b-instruct` cho bản local và nói rõ trong báo cáo. Đo Gemini với cùng prompt. *(Đã đo cả 2: Ollama `v0.40.19` `qwen2.5:7b-instruct` đạt `6.40 tok/s`, `4,934.4 MB` peak RAM tại `2,408` token → giữ `7b-instruct`; Gemini API đo trên cùng prompt với `gemini-3-flash-preview` đạt `21.21s`, `8.34 e2e tok/s` khi `gemini-flash-latest` cao tải 503, và pass smoke `generate`/`stream`/`functionCall` 2 lượt.)*
+- [x] **Step 6: Commit** `feat: llm client abstraction with gemini and ollama`.
+- [x] **Step 7: Gia cố sau kiểm toán độc lập (2026-12-05):** gộp parallel `functionResponse` vào một `user` turn, khai báo tool bằng `parametersJsonSchema`, cap `Retry-After` `30s` + hỗ trợ HTTP-date, che API key ở mọi nhánh lỗi Gemini, xử lý `blockReason`/`finishReason`, `arguments: null`, `thinking_tokens`, stream validate eager + phát hiện thiếu `done=true`; `tests/llm` → `30 passed`, toàn bộ `167 passed`, `ruff check .` sạch, live smoke 2 tool call song song PASS.
 
 ### Task 7: Pipeline RAG + API (Tuần 5)
 
