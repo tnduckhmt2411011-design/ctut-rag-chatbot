@@ -31,6 +31,7 @@ from ctut_rag.retrieval.hybrid import HybridRetriever
 from ctut_rag.retrieval.index_io import load_chunks, load_index_meta
 from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
+from ctut_rag.tools.rules import GradingRules, load_rules
 from eval.cache import CachingLLM
 from eval.judge import judge_faithfulness
 from eval.metrics import (
@@ -809,8 +810,12 @@ def run_generate_stage(
     cache_path: Path | None = None,
     max_rpm: int | None = None,
     limit: int | None = None,
+    category: str | None = None,
     min_score: float | None = None,
     top_k: int = 5,
+    enable_tools: bool = False,
+    rules: GradingRules | None = None,
+    rules_path: Path | None = None,
     allow_test_split: bool = False,
     llm: LLMClient | None = None,
     settings: Settings | None = None,
@@ -819,8 +824,23 @@ def run_generate_stage(
     selected_backend = backend.strip().lower()
     if selected_backend not in ("gemini", "ollama"):
         raise ValueError(f"backend không hợp lệ: {backend!r}")
+    selected_category: str | None = None
+    if category is not None:
+        cleaned_cat = category.strip()
+        if cleaned_cat not in _VALID_CATEGORIES:
+            raise ValueError(f"category không hợp lệ: {category!r}")
+        selected_category = cleaned_cat
     top_k = _validate_positive_int(top_k, "top_k")
     validated_limit = _validate_optional_limit(limit)
+
+    active_rules: GradingRules | None = None
+    if enable_tools:
+        if rules is not None:
+            active_rules = rules
+        elif rules_path is not None:
+            active_rules = load_rules(rules_path)
+        else:
+            active_rules = load_rules()
 
     cfg = settings or Settings()
     if min_score is not None:
@@ -835,6 +855,8 @@ def run_generate_stage(
         effective_min_score = cfg.min_score
 
     context_rows = _load_jsonl(contexts_path)
+    if selected_category is not None:
+        context_rows = [r for r in context_rows if r.get("category") == selected_category]
     if validated_limit is not None:
         context_rows = context_rows[:validated_limit]
     _ensure_no_test_split(context_rows, allow_test_split)
@@ -988,6 +1010,19 @@ def run_generate_stage(
                     f"({row_ah!r}) không khớp contexts."
                 )
             out_abbr_hash_seen.add(row_ah)
+            row_tools = _resolve_row_bool(row, "tools_enabled", False)
+            if row_tools != bool(enable_tools):
+                raise ValueError(
+                    f"Không thể resume {out_path}: tools_enabled hiện có "
+                    f"({row_tools!r}) khác {bool(enable_tools)!r}."
+                )
+            if selected_category is not None:
+                row_cat = row.get("category")
+                if row_cat is not None and str(row_cat) != selected_category:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: category hiện có "
+                        f"({row_cat!r}) khác {selected_category!r}."
+                    )
             row_min_score = row.get("min_score")
             if isinstance(row_min_score, (int, float)) and not isinstance(row_min_score, bool):
                 if abs(float(row_min_score) - effective_min_score) > 1e-9:
@@ -1046,6 +1081,7 @@ def run_generate_stage(
                     top_k=top_k,
                     rerank_candidates=row_rerank_cands,
                     enable_rewrite=False,
+                    rules=active_rules,
                 )
                 history = _parse_history_messages(row.get("history"))
                 cohort_raw = row.get("cohort")
@@ -1102,6 +1138,7 @@ def run_generate_stage(
                     "rewrite_enabled": _resolve_row_bool(row, "rewrite_enabled", False),
                     "rewrite_backend": _resolve_row_str(row, "rewrite_backend", "none"),
                     "abbreviations_hash": _resolve_row_str(row, "abbreviations_hash", "none"),
+                    "tools_enabled": bool(enable_tools),
                     "chunk_max_tokens": (
                         _validate_positive_int(row["chunk_max_tokens"], "chunk_max_tokens")
                         if row.get("chunk_max_tokens") is not None
@@ -1190,6 +1227,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         f"- **split:** `{header['split']}`",
         f"- **retriever_mode:** `{header.get('retriever_mode', 'dense')}`",
         f"- **rewrite_enabled:** `{header.get('rewrite_enabled', False)}`",
+        f"- **tools_enabled:** `{header.get('tools_enabled', False)}`",
         f"- **embed_model:** `{header['embed_model']}`",
         f"- **rerank_model:** `{header['rerank_model']}`",
         f"- **generator:** `{header['generator']}`",
@@ -1281,6 +1319,7 @@ def run_score_stage(
     rw_enabled_seen: set[bool] = set()
     rw_backend_seen: set[str] = set()
     abbr_hash_seen: set[str] = set()
+    tools_enabled_seen: set[bool] = set()
     for row in rows:
         if row.get("split") is not None:
             splits_seen.add(str(row["split"]))
@@ -1303,6 +1342,7 @@ def run_score_stage(
         rw_enabled_seen.add(_resolve_row_bool(row, "rewrite_enabled", False))
         rw_backend_seen.add(_resolve_row_str(row, "rewrite_backend", "none"))
         abbr_hash_seen.add(_resolve_row_str(row, "abbreviations_hash", "none"))
+        tools_enabled_seen.add(_resolve_row_bool(row, "tools_enabled", False))
         row_ms = row.get("min_score")
         if isinstance(row_ms, (int, float)) and not isinstance(row_ms, bool):
             min_score_seen.add(round(float(row_ms), 9))
@@ -1338,6 +1378,7 @@ def run_score_stage(
         or len(rw_enabled_seen) > 1
         or len(rw_backend_seen) > 1
         or len(abbr_hash_seen) > 1
+        or len(tools_enabled_seen) > 1
     ):
         raise ValueError(
             f"Dữ liệu {answers_path} bị trộn siêu dữ liệu sinh/truy xuất giữa các dòng."
@@ -1575,6 +1616,7 @@ def run_score_stage(
             "split": _resolve_row_str(first_row, "split", "dev"),
             "retriever_mode": _resolve_row_str(first_row, "retriever_mode", "dense"),
             "rewrite_enabled": _resolve_row_bool(first_row, "rewrite_enabled", False),
+            "tools_enabled": _resolve_row_bool(first_row, "tools_enabled", False),
             "embed_model": _resolve_row_str(first_row, "embed_model", cfg.embed_model),
             "rerank_model": effective_rerank_model,
             "generator": generator_label,
@@ -1626,6 +1668,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rewrite-backend", choices=("gemini", "ollama"), default="gemini")
     parser.add_argument("--rewrite-cache", type=Path)
     parser.add_argument("--abbreviations", type=Path)
+    parser.add_argument("--enable-tools", action="store_true")
+    parser.add_argument("--rules", type=Path)
     parser.add_argument("--scored-items-out", type=Path)
     return parser
 
@@ -1671,8 +1715,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             cache_path=cache,
             max_rpm=args.max_rpm,
             limit=args.limit,
+            category=args.category,
             min_score=args.min_score,
             top_k=args.top_k,
+            enable_tools=args.enable_tools,
+            rules_path=args.rules,
             allow_test_split=args.allow_test_split,
         )
         return 0

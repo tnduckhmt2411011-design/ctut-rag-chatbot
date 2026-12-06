@@ -1,3 +1,4 @@
+import json
 import math
 import re
 from collections.abc import Mapping
@@ -8,9 +9,11 @@ from ctut_rag._validation import require_int
 from ctut_rag.generation.prompts import REFUSAL_TEXT, build_messages
 from ctut_rag.generation.rewrite import expand_abbreviations, rewrite_query
 from ctut_rag.ingest.models import Chunk
-from ctut_rag.llm.base import LLMClient, LLMError, Message
+from ctut_rag.llm.base import LLMClient, LLMError, LLMResponse, Message
 from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
+from ctut_rag.tools.registry import TOOL_SPECS, run_tool
+from ctut_rag.tools.rules import GradingRules
 
 _CITATION_RE = re.compile(r"\[\s*(\d+(?:\s*(?:[,;]|[-–])\s*\d+)*)\s*\]")
 _MAX_INDEX_DIGITS = 9
@@ -205,6 +208,8 @@ class RagPipeline:
         *,
         abbreviations: Mapping[str, str] | None = None,
         enable_rewrite: bool = True,
+        rules: GradingRules | None = None,
+        max_tool_rounds: int = 3,
     ) -> None:
         if (
             isinstance(min_score, bool)
@@ -217,6 +222,8 @@ class RagPipeline:
             raise ValueError("top_k phải >= 1.")
         if require_int(rerank_candidates, name="rerank_candidates") < 1:
             raise ValueError("rerank_candidates phải >= 1.")
+        if require_int(max_tool_rounds, name="max_tool_rounds") < 1:
+            raise ValueError("max_tool_rounds phải >= 1.")
 
         self.retriever = retriever
         self.llm = llm
@@ -226,6 +233,8 @@ class RagPipeline:
         self.rerank_candidates = rerank_candidates
         self.abbreviations: dict[str, str] = dict(abbreviations) if abbreviations else {}
         self.enable_rewrite = bool(enable_rewrite)
+        self.rules = rules
+        self.max_tool_rounds = max_tool_rounds
 
     def answer(
         self,
@@ -276,7 +285,7 @@ class RagPipeline:
             return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
 
         messages = build_messages(cleaned, selected, history=history, cohort=cohort)
-        response = self.llm.generate(messages)
+        response = self._generate_with_tools(messages)
         answer_text = response.text.strip()
         if not answer_text:
             raise LLMError("LLM trả về phản hồi rỗng.")
@@ -287,3 +296,31 @@ class RagPipeline:
             for idx, item in enumerate(selected, start=1)
         ]
         return Answer(text=answer_text, sources=sources, refused=False)
+
+    def _generate_with_tools(self, messages: list[Message]) -> LLMResponse:
+        if self.rules is None:
+            return self.llm.generate(messages)
+
+        conversation = list(messages)
+        for _ in range(self.max_tool_rounds):
+            response = self.llm.generate(conversation, tools=TOOL_SPECS)
+            if not response.tool_calls:
+                return response
+            conversation.append(
+                Message(
+                    role="assistant",
+                    content=response.text,
+                    tool_calls=list(response.tool_calls),
+                )
+            )
+            for call in response.tool_calls:
+                tool_result = run_tool(call, self.rules)
+                conversation.append(
+                    Message(
+                        role="tool",
+                        content=json.dumps(tool_result, ensure_ascii=False),
+                        name=call.name,
+                    )
+                )
+        # Exhausted max_tool_rounds: request a final text-only synthesis with tools disabled.
+        return self.llm.generate(conversation, tools=None)

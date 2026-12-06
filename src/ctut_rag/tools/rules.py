@@ -27,6 +27,30 @@ class Band:
 
 
 @dataclass(frozen=True, slots=True)
+class ScholarshipTier:
+    """Minimum GPA (4-point) and conduct score (100-point) required for a scholarship tier."""
+
+    label: str
+    min_gpa: float
+    min_conduct: int
+
+
+@dataclass(frozen=True, slots=True)
+class ScholarshipRules:
+    """Verified (or explicitly unverified) CTUT scholarship eligibility & tier rules."""
+
+    source_doc_id: str
+    article: str
+    cohort_applicable: str
+    verified: bool
+    min_semester_credits: int
+    tiers: list[ScholarshipTier]
+    conduct_source_doc_id: str | None = None
+    min_course_score10: float | None = None
+    min_course_point4: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class GradingRules:
     """Verified (or explicitly unverified) CTUT grading rule table loaded from YAML."""
 
@@ -38,6 +62,7 @@ class GradingRules:
     classification: list[tuple[float, str]]
     excluded_categories: list[str]
     retake_policy: Literal["highest", "latest"]
+    scholarship: ScholarshipRules | None = None
 
 
 def _require_real(value: object, *, name: str, lo: float, hi: float) -> float:
@@ -47,6 +72,15 @@ def _require_real(value: object, *, name: str, lo: float, hi: float) -> float:
     if num < lo or num > hi:
         raise ValueError(f"{name} phải nằm trong [{lo}, {hi}], nhận {num!r}.")
     return 0.0 if num == 0.0 else num
+
+
+def _require_int_range(value: object, *, name: str, lo: int, hi: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} phải là số nguyên, nhận {value!r}.")
+    if value < lo or (hi is not None and value > hi):
+        upper = str(hi) if hi is not None else "+inf"
+        raise ValueError(f"{name} phải nằm trong [{lo}, {upper}], nhận {value!r}.")
+    return value
 
 
 def _normalize_text_key(text: str) -> str:
@@ -142,6 +176,171 @@ def _validate_excluded_categories(raw_excluded: object, *, context: str) -> list
     return [unicodedata.normalize("NFC", c.strip()) for c in raw_excluded if c.strip()]
 
 
+def _validate_scholarship_tiers(
+    raw_tiers: object,
+    *,
+    context: str,
+    require_non_empty: bool,
+    expect_mapping: bool,
+) -> list[ScholarshipTier]:
+    if isinstance(raw_tiers, (str, bytes)) or not isinstance(raw_tiers, Sequence):
+        raise ValueError(f"{context}: 'scholarship.tiers' phải là danh sách.")
+    tiers: list[ScholarshipTier] = []
+    seen_labels: set[str] = set()
+    for idx, entry in enumerate(raw_tiers, start=1):
+        if expect_mapping:
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"{context}: scholarship.tiers[{idx}] phải là đối tượng YAML.")
+            raw_label = entry.get("label")
+            raw_gpa = entry.get("min_gpa")
+            raw_conduct = entry.get("min_conduct")
+        else:
+            if not isinstance(entry, ScholarshipTier):
+                raise ValueError(
+                    f"{context}: scholarship.tiers[{idx}] phải là đối tượng ScholarshipTier."
+                )
+            raw_label, raw_gpa, raw_conduct = entry.label, entry.min_gpa, entry.min_conduct
+
+        if not isinstance(raw_label, str) or not raw_label.strip():
+            raise ValueError(f"{context}: scholarship.tiers[{idx}].label không hợp lệ.")
+        clean_label = unicodedata.normalize("NFC", raw_label.strip())
+        label_key = _normalize_text_key(clean_label)
+        if label_key in seen_labels:
+            raise ValueError(f"{context}: trùng mức học bổng '{clean_label}' trong tiers.")
+        seen_labels.add(label_key)
+
+        min_gpa = _require_real(raw_gpa, name=f"scholarship.tiers[{idx}].min_gpa", lo=0.0, hi=4.0)
+        min_conduct = _require_int_range(
+            raw_conduct,
+            name=f"scholarship.tiers[{idx}].min_conduct",
+            lo=0,
+            hi=100,
+        )
+        tiers.append(ScholarshipTier(label=clean_label, min_gpa=min_gpa, min_conduct=min_conduct))
+
+    tiers.sort(key=lambda t: (t.min_gpa, t.min_conduct), reverse=True)
+    for higher, lower in zip(tiers, tiers[1:], strict=False):
+        if lower.min_conduct > higher.min_conduct:
+            raise ValueError(
+                f"{context}: thứ tự ngưỡng điểm rèn luyện giữa '{higher.label}' và "
+                f"'{lower.label}' không đơn điệu."
+            )
+    if require_non_empty and not tiers:
+        raise ValueError(f"{context}: bảng 'scholarship.tiers' không được rỗng.")
+    return tiers
+
+
+def _parse_scholarship_section(
+    raw: Mapping[str, object],
+    *,
+    context: str,
+) -> ScholarshipRules | None:
+    raw_top_verified = raw.get("scholarship_verified")
+    if raw_top_verified is not None and not isinstance(raw_top_verified, bool):
+        raise ValueError(f"{context}: 'scholarship_verified' phải là boolean.")
+
+    raw_sch = raw.get("scholarship")
+    if raw_sch is None:
+        if raw_top_verified is None:
+            return None
+        if raw_top_verified is True:
+            raise ValueError(
+                f"{context}: 'scholarship_verified: true' nhưng thiếu mục 'scholarship'."
+            )
+        return ScholarshipRules(
+            source_doc_id=UNVERIFIED_SENTINEL,
+            article=UNVERIFIED_SENTINEL,
+            cohort_applicable=UNVERIFIED_SENTINEL,
+            verified=False,
+            min_semester_credits=0,
+            tiers=[],
+        )
+
+    if not isinstance(raw_sch, Mapping):
+        raise ValueError(f"{context}: mục 'scholarship' phải là đối tượng YAML.")
+
+    source_doc_id = raw_sch.get("source_doc_id")
+    article = raw_sch.get("article")
+    cohort_applicable = raw_sch.get("cohort_applicable")
+    raw_conduct_doc = raw_sch.get("conduct_source_doc_id")
+    raw_inner_verified = raw_sch.get("verified")
+
+    if not isinstance(source_doc_id, str) or not source_doc_id.strip():
+        raise ValueError(f"{context}: thiếu 'scholarship.source_doc_id' hợp lệ.")
+    if not isinstance(article, str) or not article.strip():
+        raise ValueError(f"{context}: thiếu 'scholarship.article' hợp lệ.")
+    if not isinstance(cohort_applicable, str) or not cohort_applicable.strip():
+        raise ValueError(f"{context}: thiếu 'scholarship.cohort_applicable' hợp lệ.")
+    if raw_conduct_doc is not None and (
+        not isinstance(raw_conduct_doc, str) or not raw_conduct_doc.strip()
+    ):
+        raise ValueError(f"{context}: 'scholarship.conduct_source_doc_id' phải là chuỗi khác rỗng.")
+
+    if raw_inner_verified is not None and not isinstance(raw_inner_verified, bool):
+        raise ValueError(f"{context}: 'scholarship.verified' phải là boolean.")
+    if (
+        raw_inner_verified is not None
+        and raw_top_verified is not None
+        and raw_inner_verified != raw_top_verified
+    ):
+        raise ValueError(
+            f"{context}: 'scholarship_verified' ({raw_top_verified}) mâu thuẫn với "
+            f"'scholarship.verified' ({raw_inner_verified})."
+        )
+    if raw_inner_verified is not None:
+        verified = raw_inner_verified
+    elif raw_top_verified is not None:
+        verified = raw_top_verified
+    else:
+        raise ValueError(f"{context}: thiếu 'scholarship.verified' (boolean).")
+
+    sentinel_values = [source_doc_id, article, cohort_applicable]
+    if raw_conduct_doc is not None:
+        sentinel_values.append(raw_conduct_doc)
+    has_sentinel = any(_is_sentinel(val) for val in sentinel_values)
+    require_complete = verified and not has_sentinel
+
+    min_credits = _require_int_range(
+        raw_sch.get("min_semester_credits"),
+        name="scholarship.min_semester_credits",
+        lo=1 if require_complete else 0,
+    )
+    raw_min_s10 = raw_sch.get("min_course_score10")
+    min_course_score10 = (
+        _require_real(raw_min_s10, name="scholarship.min_course_score10", lo=0.0, hi=10.0)
+        if raw_min_s10 is not None
+        else None
+    )
+    raw_min_p4 = raw_sch.get("min_course_point4")
+    min_course_point4 = (
+        _require_real(raw_min_p4, name="scholarship.min_course_point4", lo=0.0, hi=4.0)
+        if raw_min_p4 is not None
+        else None
+    )
+    tiers = _validate_scholarship_tiers(
+        raw_sch.get("tiers"),
+        context=context,
+        require_non_empty=require_complete,
+        expect_mapping=True,
+    )
+
+    return ScholarshipRules(
+        source_doc_id=unicodedata.normalize("NFC", source_doc_id.strip()),
+        conduct_source_doc_id=(
+            unicodedata.normalize("NFC", raw_conduct_doc.strip())
+            if raw_conduct_doc is not None
+            else None
+        ),
+        article=unicodedata.normalize("NFC", article.strip()),
+        cohort_applicable=unicodedata.normalize("NFC", cohort_applicable.strip()),
+        verified=verified,
+        min_semester_credits=min_credits,
+        min_course_score10=min_course_score10,
+        min_course_point4=min_course_point4,
+        tiers=tiers,
+    )
+
+
 def ensure_rules_verified(rules: GradingRules) -> None:
     """Ensure ``rules`` is verified, backed by concrete metadata, and structurally valid."""
     if not isinstance(rules, GradingRules):
@@ -181,8 +380,61 @@ def ensure_rules_verified(rules: GradingRules) -> None:
     _validate_excluded_categories(rules.excluded_categories, context="GradingRules")
 
 
+def ensure_scholarship_verified(rules: GradingRules) -> ScholarshipRules:
+    """Ensure ``rules.scholarship`` is present, verified, backed by sources, and valid."""
+    if not isinstance(rules, GradingRules):
+        raise ValueError("rules phải là đối tượng GradingRules hợp lệ.")
+    sch = rules.scholarship
+    if sch is None:
+        raise RuleNotVerifiedError(
+            "Chưa có quy định học bổng được xác minh trong tài liệu đã đối chiếu."
+        )
+    if not isinstance(sch, ScholarshipRules):
+        raise ValueError("rules.scholarship phải là đối tượng ScholarshipRules hợp lệ.")
+    if not isinstance(sch.verified, bool) or not sch.verified:
+        raise RuleNotVerifiedError(
+            "Chưa có quy định học bổng được xác minh trong tài liệu đã đối chiếu."
+        )
+    for field_name, value in (
+        ("source_doc_id", sch.source_doc_id),
+        ("article", sch.article),
+        ("cohort_applicable", sch.cohort_applicable),
+    ):
+        if not isinstance(value, str) or not value.strip() or _is_sentinel(value):
+            raise RuleNotVerifiedError(
+                f"Quy tắc học bổng chưa có nguồn xác minh hợp lệ cho trường '{field_name}'."
+            )
+    if sch.conduct_source_doc_id is not None:
+        if (
+            not isinstance(sch.conduct_source_doc_id, str)
+            or not sch.conduct_source_doc_id.strip()
+            or _is_sentinel(sch.conduct_source_doc_id)
+        ):
+            raise RuleNotVerifiedError(
+                "Quy tắc học bổng chưa có nguồn xác minh hợp lệ cho trường "
+                "'conduct_source_doc_id'."
+            )
+    if not sch.tiers:
+        raise RuleNotVerifiedError("Quy tắc học bổng không có bảng mức xếp loại.")
+
+    _require_int_range(sch.min_semester_credits, name="scholarship.min_semester_credits", lo=1)
+    if sch.min_course_score10 is not None:
+        _require_real(
+            sch.min_course_score10, name="scholarship.min_course_score10", lo=0.0, hi=10.0
+        )
+    if sch.min_course_point4 is not None:
+        _require_real(sch.min_course_point4, name="scholarship.min_course_point4", lo=0.0, hi=4.0)
+    _validate_scholarship_tiers(
+        sch.tiers,
+        context="ScholarshipRules",
+        require_non_empty=True,
+        expect_mapping=False,
+    )
+    return sch
+
+
 def load_rules(path: Path | str | None = None) -> GradingRules:
-    """Load and validate ``GradingRules`` from a YAML file without fabricating defaults."""
+    """Load and validate ``GradingRules`` (including optional scholarship rules) from YAML."""
     target = Path(path) if path is not None else DEFAULT_GRADING_RULES_PATH
     try:
         raw = yaml.safe_load(target.read_text(encoding="utf-8"))
@@ -231,6 +483,7 @@ def load_rules(path: Path | str | None = None) -> GradingRules:
         raw.get("excluded_categories"),
         context=str(target),
     )
+    scholarship = _parse_scholarship_section(raw, context=str(target))
 
     return GradingRules(
         source_doc_id=unicodedata.normalize("NFC", source_doc_id.strip()),
@@ -241,4 +494,5 @@ def load_rules(path: Path | str | None = None) -> GradingRules:
         classification=classification,
         excluded_categories=excluded_categories,
         retake_policy=retake_policy,
+        scholarship=scholarship,
     )

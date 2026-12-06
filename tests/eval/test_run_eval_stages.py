@@ -1794,3 +1794,131 @@ def test_retrieve_stage_closes_internal_rewrite_llm_and_skips_unusable_history(
         settings=cfg,
     )
     assert events == ["created:gemini", "closed"]
+
+
+def test_generate_stage_enable_tools_and_category_filter_and_resume_guard(tmp_path: Path) -> None:
+    from ctut_rag.llm.base import ToolCall
+    from ctut_rag.tools.rules import load_rules
+
+    contexts_path = tmp_path / "contexts_mixed.jsonl"
+    chunk_dict = {
+        "id": "doc-1:0",
+        "doc_id": "doc-1",
+        "text": "Điều 9: Quy đổi thang điểm 4 theo QĐ 336/2025.",
+        "title": "Quy chế 2025",
+        "article": "Điều 9",
+        "page": 10,
+        "effective": True,
+        "issued_date": "2025-04-03",
+        "cohort_from": 2025,
+        "cohort_to": None,
+        "score": 0.90,
+    }
+    _write_jsonl(
+        contexts_path,
+        [
+            {
+                "id": "pol-1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Quy chế?",
+                "history": [],
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 9"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "top_k": 5,
+                "retrieved_chunks": [chunk_dict],
+            },
+            {
+                "id": "calc-1",
+                "split": "dev",
+                "category": "calc",
+                "question": "Tính GPA 3 môn: 8.6 (3 TC), 7.5 (4 TC), 6.8 (3 TC).",
+                "history": [],
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 9"}],
+                "should_refuse": False,
+                "expected_tool": "compute_gpa",
+                "expected_value": 3.09,
+                "top_k": 5,
+                "retrieved_chunks": [chunk_dict],
+            },
+        ],
+    )
+
+    class _ToolScriptedLLM(FakeLLM):
+        def generate(
+            self,
+            messages: list[Message],
+            tools: list[ToolSpec] | None = None,
+        ) -> LLMResponse:
+            self.calls.append(list(messages))
+            if len(self.calls) == 1:
+                assert tools is not None and any(t.name == "compute_gpa" for t in tools)
+                return LLMResponse(
+                    text="",
+                    tool_calls=[
+                        ToolCall(
+                            name="compute_gpa",
+                            arguments={
+                                "courses": [
+                                    {"name": "M1", "credits": 3, "score10": 8.6},
+                                    {"name": "M2", "credits": 4, "score10": 7.5},
+                                    {"name": "M3", "credits": 3, "score10": 6.8},
+                                ]
+                            },
+                        )
+                    ],
+                    latency_s=0.1,
+                    input_tokens=20,
+                    output_tokens=15,
+                    model=self._model_name,
+                )
+            return LLMResponse(
+                text="Theo quy chế [1], GPA của bạn là 3.09 (loại Khá).",
+                tool_calls=[],
+                latency_s=0.1,
+                input_tokens=40,
+                output_tokens=15,
+                model=self._model_name,
+            )
+
+    out_answers = tmp_path / "answers_calc.jsonl"
+    summary = run_generate_stage(
+        contexts_path,
+        out_answers,
+        backend="gemini",
+        category="calc",
+        enable_tools=True,
+        rules=load_rules(),
+        llm=_ToolScriptedLLM("gemini/gemini-3.5-flash-lite"),
+    )
+    assert summary["total_contexts"] == 1
+    assert summary["generated"] == 1
+    rows = [json.loads(line) for line in out_answers.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["id"] == "calc-1"
+    assert rows[0]["tools_enabled"] is True
+    assert rows[0]["tool_calls"][0]["name"] == "compute_gpa"
+
+    # Resume guard: switching enable_tools=False on an existing tools_enabled=True file raises
+    with pytest.raises(ValueError, match="tools_enabled"):
+        run_generate_stage(
+            contexts_path,
+            out_answers,
+            backend="gemini",
+            category="calc",
+            enable_tools=False,
+            llm=FakeLLM("gemini/gemini-3.5-flash-lite"),
+        )
+
+    # Score stage computes tool_call_correct=1.0 and writes tools_enabled header
+    report_path = tmp_path / "calc_report.md"
+    scored = run_score_stage(
+        out_answers,
+        report_path,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+    )
+    assert scored["tool_call_correct"] == pytest.approx(1.0)
+    assert "tools_enabled" in report_path.read_text(encoding="utf-8")

@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.api.session import SessionStore
+from ctut_rag.api.tools_router import router as tools_router
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
 from ctut_rag.generation.rewrite import load_abbreviations
@@ -19,6 +20,7 @@ from ctut_rag.retrieval.hybrid import HybridRetriever
 from ctut_rag.retrieval.index_io import load_chunks
 from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import VectorStore
+from ctut_rag.tools.rules import GradingRules, load_rules
 
 LLM_OVERLOAD_MESSAGE = "Hệ thống đang quá tải, vui lòng thử lại sau."
 
@@ -43,6 +45,7 @@ def create_app(
     pipeline: RagPipeline | None = None,
     settings: Settings | None = None,
     session_store: SessionStore | None = None,
+    rules: GradingRules | None = None,
 ) -> FastAPI:
     """Create the FastAPI application, wiring lazy lifespan initialization when needed."""
 
@@ -50,6 +53,12 @@ def create_app(
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         if pipeline is not None:
             app_instance.state.pipeline = pipeline
+            if rules is not None:
+                app_instance.state.rules = rules
+            elif pipeline.rules is not None:
+                app_instance.state.rules = pipeline.rules
+            elif getattr(app_instance.state, "rules", None) is None:
+                app_instance.state.rules = load_rules()
             yield
             return
 
@@ -60,6 +69,7 @@ def create_app(
             if callable(close_fn):
                 stack.callback(close_fn)
             abbreviations = load_abbreviations()
+            active_rules = rules if rules is not None else load_rules()
             embedder = stack.enter_context(
                 Embedder(
                     model_name=cfg.embed_model,
@@ -102,6 +112,7 @@ def create_app(
                         f"({max_rrf:.6f}) khi tắt reranker (RERANK_MODEL=none); "
                         f"hãy đặt MIN_SCORE=0.0 (hoặc <= {safe_max:.4f}) hay bật RERANK_MODEL."
                     )
+            app_instance.state.rules = active_rules
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
                 llm=llm,
@@ -109,11 +120,14 @@ def create_app(
                 min_score=effective_min_score,
                 rerank_candidates=cfg.rerank_candidates,
                 abbreviations=abbreviations,
+                rules=active_rules,
             )
             try:
                 yield
             finally:
                 app_instance.state.pipeline = None
+                if rules is None:
+                    app_instance.state.rules = None
 
     app_instance = FastAPI(
         title="CTUT RAG Chatbot API",
@@ -125,6 +139,12 @@ def create_app(
     )
     if pipeline is not None:
         app_instance.state.pipeline = pipeline
+    if rules is not None:
+        app_instance.state.rules = rules
+    elif pipeline is not None and pipeline.rules is not None:
+        app_instance.state.rules = pipeline.rules
+
+    app_instance.include_router(tools_router)
 
     @app_instance.exception_handler(LLMError)
     async def handle_llm_error(request: Request, exc: LLMError) -> JSONResponse:

@@ -337,3 +337,29 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - Toàn bộ số học dùng `decimal.Decimal` với `ROUND_HALF_UP` (không sai số dấu phẩy động nhị phân), không gọi LLM, không I/O ngoài `load_rules()`.
   - `ensure_rules_verified()` chặn cứng (`RuleNotVerifiedError`) mọi quy tắc có `verified: false` hoặc chứa `"chưa có trong tài liệu"`.
   - `compute_gpa()` loại học phần điều kiện khỏi `gpa4`/`total_credits` nhưng vẫn giữ trong `breakdown` (`counted: false`, `reason: "excluded_category"`), hỗ trợ cả hai chính sách học lại `"highest"` và `"latest"`, kiểm tra nhất quán tín chỉ/loại môn/trùng `attempt` giữa các lần học và trả `InvalidInputError` tiếng Việt nêu rõ tên môn sai (không lặp lại điểm/tín chỉ thô).
+
+---
+
+# Báo cáo Xét Học bổng, Function Calling & Endpoint `/tools/*` (`PBI-12` / Task 12)
+
+## 13. Quy định học bổng CTUT xác minh, vòng gọi công cụ & đối chiếu Gemini vs Ollama trên nhóm `calc` (Task 12)
+
+- **Đối chiếu trực tiếp bản PDF chính thức trong `data/raw/`:**
+  - **QĐ 447/QĐ-ĐHKTCN ngày 19/05/2025** (`hb-quy-dinh-cap-hoc-bong-khuyen-khich-hoc-tap-khen`, trang 2–3): áp dụng cho sinh viên đại học chính quy CTUT (không áp dụng văn bằng 2 hoặc vừa làm vừa học); Điều 2 quy định tiêu chuẩn xét học bổng KKHT (GPA học kỳ chính đạt loại Khá `≥ 2.50`, lấy điểm thi lần 1 không có môn nào dưới `5.0` thang 10 hoặc dưới `1.5` thang 4, điểm rèn luyện đạt loại Khá trở lên, không bị kỷ luật từ mức khiển trách trở lên, đăng ký tối thiểu `12` tín chỉ học kỳ chính); Điều 3 quy định bảng xếp loại 3 mức `Xuất sắc`, `Giỏi`, `Khá` theo tổ hợp `(Điểm học tập, Điểm rèn luyện)`.
+  - **QĐ 342/QĐ-ĐHKTCN ngày 08/04/2025** (`qc-huong-dan-thuc-hien-quy-trinh-danh-gia-ket-qua-r`, trang 1 và trang 5): Điều 9 khoản 2 quy định thang 100 điểm rèn luyện (`Xuất sắc ≥ 90`, `Tốt: 80–<90`, `Khá: 65–<80`, `Trung bình: 50–<65`, `Yếu: 35–<50`, `Kém < 35`).
+- **Triển khai (`rules/grading.yaml`, `src/ctut_rag/tools/{rules.py,scholarship.py,registry.py}`, `src/ctut_rag/generation/{prompts.py,pipeline.py}`, `src/ctut_rag/api/{tools_router.py,main.py}`):**
+  - Mở rộng `rules/grading.yaml` với mục `scholarship` (`verified: true`, truy vết cả `source_doc_id` lẫn `conduct_source_doc_id` về `data/manifest.csv`, `min_semester_credits: 12`, `min_course_score10: 5.0`, `min_course_point4: 1.5`, 3 bậc `Xuất sắc/Giỏi/Khá`).
+  - `check_scholarship(gpa4, conduct_score, semester_credits, rules, *, min_course_score10=None, min_course_point4=None, has_disciplinary_action=False)` thuần Python `Decimal` (`ROUND_HALF_UP`), liệt kê đầy đủ mọi lý do không đạt, kiểm chứng `ensure_scholarship_verified()`, không bao giờ lặp lại điểm/tín chỉ thô trong lỗi hay lý do.
+  - `TOOL_SPECS` (`compute_gpa`, `check_scholarship`) dùng JSON Schema chuẩn tương thích cả Gemini (`parametersJsonSchema`) và Ollama (`/api/chat`); `run_tool()` trả `{"error": ...}` cho đầu vào sai/quy chế chưa xác minh và `{"error": "unknown_tool"}` cho tên hàm lạ.
+  - `RagPipeline` tích hợp vòng function calling tối đa `3` vòng (sau đó ép một lượt cuối `tools=None` để tổng hợp câu trả lời, tuyệt đối không lặp vô hạn); cập nhật `SYSTEM_PROMPT` yêu cầu bắt buộc gọi tool cho câu tính toán, không sửa kết quả tool và hỏi lại sinh viên khi thiếu dữ liệu.
+  - Gắn router trực tiếp `POST /tools/gpa` và `POST /tools/scholarship` (tuyệt đối không gọi LLM, nạp `load_rules()` fail-fast trong `lifespan`, trả `422` tiếng Việt cho `InvalidInputError` không rò điểm thô, `501` `"Chưa có quy định trong tài liệu đã đối chiếu"` cho `RuleNotVerifiedError`, giữ nguyên handler `RequestValidationError` loại bỏ hoàn toàn `input`/`ctx`).
+- **Đánh giá thực nghiệm nhóm `calc` trên `split="dev"` (`n=12` câu, cùng `contexts_calc_dev.jsonl` với `max_tokens=300` + Hybrid + `mmarco-mMiniLMv2` `k=15` + mở rộng viết tắt, `Recall@5=75.00%`, `min_score=0.05`, tách riêng từng tiến trình):**
+
+| Model (`backend`) | `tool_call_correct` (tự động) | Gọi đúng tên tool (câu không bị từ chối) | Kết luận học bổng đúng (`dev-calc-09..12`) | Latency TB (`n=12`) | Ghi chú lỗi chính |
+|---|---:|---:|---:|---:|---|
+| **`gemini/gemini-3.5-flash-lite`** | **91.67%** (`11/12`) | **100%** (`11/11`) | **100%** (`4/4`) | **`2.10s`** *(non-refused `2.29s`)* | Chỉ trượt `1/12` (`dev-calc-05`) do cổng retrieval `max_score=0.0404 < 0.05` từ chối trước khi gọi LLM. |
+| **`ollama/qwen2.5:7b-instruct`** *(Q4_K_M, CPU-only)* | **58.33%** (`7/12`) | 81.8% (`9/11`) | 50.0% (`2/4`) | **`132.15s`** *(non-refused `144.17s`)* | Thiếu tag `category="gdtc"` (`dev-calc-02`), ảo giác thiếu tín chỉ không gọi tool (`dev-calc-03`), truyền sai điểm `5.2` thay `3.5` (`dev-calc-04`), bỏ qua `min_course_score10=4.2` (`dev-calc-10` kết luận sai "Giỏi"), không gọi tool (`dev-calc-11`), trả lời tiếng Anh (`dev-calc-12`), cùng lỗi retrieval `dev-calc-05`. |
+
+- **Nhận xét kỹ thuật:**
+  - Lần chạy nháp đầu với Gemini ghi nhận `10/12` (`83.33%`) vì `dev-calc-08` gắn hậu tố `"Pháp luật đại cương (lần 1 cũ)"` cho lần học đầu; sau khi bổ sung 1 câu làm rõ trong mô tả trường `name` của `TOOL_SPECS` (giữ nguyên tên giống hệt nhau giữa các lần học), Gemini tăng lên **`11/12` (`91.67%`)** và đúng `100%` trên mọi câu lọt qua cổng truy xuất.
+  - Kết quả `qwen2.5:7b-instruct` (`58.33%`, `132.15s/câu` trên CPU) xác nhận trực tiếp nhận định thiết kế: model 7B cục bộ dễ bỏ sót tham số tùy chọn (`category`, `min_course_score10`) và hay sai số khi ánh xạ tự do từ văn bản tự nhiên → biểu mẫu trực tiếp gọi `/tools/gpa` và `/tools/scholarship` (0 LLM, <10 ms, 100% tất định, không gửi điểm ra ngoài) là tuyến tính toán chính đáng tin cậy cho sinh viên.
