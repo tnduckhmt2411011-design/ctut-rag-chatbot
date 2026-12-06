@@ -1,0 +1,72 @@
+# Quy chế đánh giá học phần & tính điểm trung bình (GPA) của Trường Đại học Kỹ thuật - Công nghệ Cần Thơ (CTUT).
+# Đối chiếu trực tiếp trên bản PDF chính thức trong `data/raw/quy_che_dao_tao/`:
+# - QĐ 336/QĐ-ĐHKTCN ngày 03/04/2025 (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin`, khóa 2025 trở đi):
+#   Điều 2 khoản 4 điểm g (học phần điều kiện), Điều 8 khoản 3-4 (thang điểm chữ, học lại/cải thiện),
+#   Điều 9 khoản 1-4 (quy đổi thang điểm 4, làm tròn 2 chữ số thập phân, xếp loại học lực).
+# - QĐ 400/QĐ-ĐHKTCN ngày 01/09/2021 (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin-2`, khóa 2021-2024):
+#   Điều 3 khoản 2 điểm h, Điều 9 khoản 3-4, Điều 10 khoản 1-4 có cùng thang điểm quy đổi (A = 3.8) và xếp loại.
+
+source_doc_id: "qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin"
+article: "Điều 2 (khoản 4 điểm g), Điều 8 (khoản 3, 4), Điều 9 (khoản 1, 2, 3, 4)"
+cohort_applicable: "Đại học chính quy CTUT — khóa 2025 trở đi theo QĐ 336/2025 (cùng thang điểm và xếp loại với khóa 2021–2024 theo QĐ 400/2021)"
+verified: true
+
+# Thang điểm 10 (làm tròn 1 chữ số thập phân, Điều 8 khoản 3) -> điểm chữ -> điểm hệ 4 (Điều 9 khoản 2)
+bands:
+  - min_score: 9.5
+    letter: "A+"
+    point4: 4.0
+  - min_score: 8.5
+    letter: "A"
+    point4: 3.8
+  - min_score: 8.0
+    letter: "B+"
+    point4: 3.5
+  - min_score: 7.0
+    letter: "B"
+    point4: 3.0
+  - min_score: 6.5
+    letter: "C+"
+    point4: 2.5
+  - min_score: 5.5
+    letter: "C"
+    point4: 2.0
+  - min_score: 5.0
+    letter: "D+"
+    point4: 1.5
+  - min_score: 4.0
+    letter: "D"
+    point4: 1.0
+  - min_score: 0.0
+    letter: "F"
+    point4: 0.0
+
+# Xếp loại học lực theo điểm trung bình thang 4 làm tròn 2 chữ số thập phân (Điều 9 khoản 4)
+classification:
+  - min_gpa: 3.60
+    label: "Xuất sắc"
+  - min_gpa: 3.20
+    label: "Giỏi"
+  - min_gpa: 2.50
+    label: "Khá"
+  - min_gpa: 2.00
+    label: "Trung bình"
+  - min_gpa: 1.00
+    label: "Yếu"
+  - min_gpa: 0.00
+    label: "Kém"
+
+# Học phần điều kiện / chỉ yêu cầu đạt (P) / miễn công nhận (R) không tính vào ĐTBHK & ĐTBTL
+# (Điều 2 khoản 4 điểm g: Giáo dục thể chất, Giáo dục Quốc phòng - An ninh; Điều 8 khoản 3 điểm b, d)
+excluded_categories:
+  - "condition"
+  - "gdtc"
+  - "gdqp"
+  - "gdqp_an"
+  - "pass_only"
+  - "exempt"
+
+# Điều 8 khoản 4 điểm c: học phần đã tích lũy học cải thiện lấy điểm cao nhất ("highest")
+# tính vào điểm trung bình tích lũy. (Ghi chú: riêng học phần bắt buộc bị điểm F học lại
+# theo Điều 8 khoản 4 điểm a lấy điểm lần học cuối — "latest".)
+retake_policy: "highest"
