@@ -1511,3 +1511,286 @@ def test_retrieve_stage_propagates_torch_threads_to_embedder_and_reranker(
         settings=cfg,
     )
     assert seen_threads == {"embedder": 2, "reranker": 2}
+
+
+def test_retrieve_stage_supports_rewrite_abbreviations_and_category_filter(
+    tmp_path: Path,
+) -> None:
+    from ctut_rag.config import Settings
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "p1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Thủ tục ĐKHP là gì?",
+                "history": [],
+                "answer": "A.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+            {
+                "id": "mt1",
+                "split": "dev",
+                "category": "multi_turn",
+                "question": "Còn ĐRL tối thiểu thì bao nhiêu?",
+                "history": [
+                    {"role": "user", "content": "Điều kiện học bổng KKHT?"},
+                    {"role": "assistant", "content": "Cần GPA từ loại Khá trở lên."},
+                ],
+                "answer": "B.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+        ],
+    )
+    chunk = _sample_retrieved_chunk("doc-1", "Điều 8")
+    ret = FakeRetriever(
+        {
+            "điểm rèn luyện tối thiểu để xét học bổng khuyến khích học tập là bao nhiêu?": [chunk],
+        }
+    )
+    rw_llm = FakeLLM(
+        "gemini/fake-rw",
+        replies=["ĐRL tối thiểu để xét học bổng KKHT là bao nhiêu?"],
+    )
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    ctx_path = tmp_path / "ctx_mt.jsonl"
+
+    summary = run_retrieve_stage(
+        goldset,
+        ctx_path,
+        split="dev",
+        top_k=5,
+        category="multi_turn",
+        enable_rewrite=True,
+        abbreviations={"ĐRL": "điểm rèn luyện", "KKHT": "khuyến khích học tập"},
+        rewrite_llm=rw_llm,
+        retriever=ret,
+        settings=cfg,
+    )
+    assert summary["total_items"] == 1
+    assert len(rw_llm.calls) == 1
+    assert ret.calls[0][0] == (
+        "điểm rèn luyện tối thiểu để xét học bổng khuyến khích học tập là bao nhiêu?"
+    )
+    saved = json.loads(ctx_path.read_text(encoding="utf-8").splitlines()[0])
+    assert saved["id"] == "mt1"
+    assert saved["rewrite_enabled"] is True
+    assert saved["rewritten_query"] == (
+        "điểm rèn luyện tối thiểu để xét học bổng khuyến khích học tập là bao nhiêu?"
+    )
+
+    # Generate stage must NOT invoke an extra rewrite LLM call on precomputed contexts
+    gen_llm = FakeLLM("gemini/fake-gen", replies=["Điểm rèn luyện tối thiểu là loại Khá [1]."])
+    ans_mt = tmp_path / "ans_mt.jsonl"
+    run_generate_stage(
+        ctx_path,
+        ans_mt,
+        backend="gemini",
+        top_k=5,
+        min_score=0.05,
+        llm=gen_llm,
+        settings=cfg,
+    )
+    assert len(gen_llm.calls) == 1
+    ans_saved = json.loads(ans_mt.read_text(encoding="utf-8").splitlines()[0])
+    assert ans_saved["rewrite_enabled"] is True
+    assert ans_saved["abbreviations_hash"] == saved["abbreviations_hash"]
+
+    # Score header displays rewrite_enabled
+    rep_mt = tmp_path / "rep_mt.md"
+    run_score_stage(
+        ans_mt,
+        rep_mt,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg,
+    )
+    assert "**rewrite_enabled:** `True`" in rep_mt.read_text(encoding="utf-8")
+
+    # Resume guards: mismatched abbreviations, rewrite_backend, category, non-bool rewrite_enabled
+    with pytest.raises(ValueError, match="abbreviations_hash"):
+        run_retrieve_stage(
+            goldset,
+            ctx_path,
+            split="dev",
+            top_k=5,
+            category="multi_turn",
+            enable_rewrite=True,
+            abbreviations={},
+            rewrite_llm=rw_llm,
+            retriever=ret,
+            settings=cfg,
+        )
+    with pytest.raises(ValueError, match="rewrite_backend"):
+        run_retrieve_stage(
+            goldset,
+            ctx_path,
+            split="dev",
+            top_k=5,
+            category="multi_turn",
+            enable_rewrite=True,
+            rewrite_backend="ollama",
+            abbreviations={"ĐRL": "điểm rèn luyện", "KKHT": "khuyến khích học tập"},
+            rewrite_llm=rw_llm,
+            retriever=ret,
+            settings=cfg,
+        )
+    with pytest.raises(ValueError, match="category"):
+        run_retrieve_stage(
+            goldset,
+            ctx_path,
+            split="dev",
+            top_k=5,
+            category="policy",
+            enable_rewrite=True,
+            abbreviations={"ĐRL": "điểm rèn luyện", "KKHT": "khuyến khích học tập"},
+            rewrite_llm=rw_llm,
+            retriever=ret,
+            settings=cfg,
+        )
+    bad_rw_ctx = tmp_path / "bad_rw.jsonl"
+    _write_jsonl(bad_rw_ctx, [dict(saved, rewrite_enabled="false")])
+    with pytest.raises(ValueError, match="rewrite_enabled"):
+        run_retrieve_stage(
+            goldset,
+            bad_rw_ctx,
+            split="dev",
+            top_k=5,
+            category="multi_turn",
+            enable_rewrite=False,
+            retriever=ret,
+            settings=cfg,
+        )
+
+    # Generate rejects resuming rewrite=True answers with rewrite=False contexts
+    ctx_no_rw = tmp_path / "ctx_no_rw.jsonl"
+    _write_jsonl(
+        ctx_no_rw,
+        [
+            dict(
+                saved,
+                id="mt2",
+                rewrite_enabled=False,
+                rewrite_backend="none",
+                abbreviations_hash="none",
+            )
+        ],
+    )
+    with pytest.raises(ValueError, match="rewrite_enabled"):
+        run_generate_stage(
+            ctx_no_rw,
+            ans_mt,
+            backend="gemini",
+            top_k=5,
+            min_score=0.05,
+            llm=FakeLLM("gemini/fake-gen", replies=["Không gọi [1]."]),
+            settings=cfg,
+        )
+
+
+def test_retrieve_stage_closes_internal_rewrite_llm_and_skips_unusable_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ctut_rag.config import Settings
+
+    events: list[str] = []
+
+    class _ClosableFakeLLM(FakeLLM):
+        def close(self) -> None:
+            events.append("closed")
+
+    def _make_client_spy(cfg: object, *, backend: str) -> _ClosableFakeLLM:
+        del cfg
+        events.append(f"created:{backend}")
+        return _ClosableFakeLLM("gemini/fake", replies=["Câu hỏi viết lại?"])
+
+    monkeypatch.setattr("eval.run_eval.make_client", _make_client_spy)
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    ret = FakeRetriever(
+        {
+            "Hỏi đơn?": [_sample_retrieved_chunk()],
+            "Câu hỏi viết lại?": [_sample_retrieved_chunk()],
+        }
+    )
+
+    # 1. History with only whitespace/assistant greeting must NOT instantiate rewrite LLM
+    gs_unusable = tmp_path / "gs_unusable.jsonl"
+    _write_jsonl(
+        gs_unusable,
+        [
+            {
+                "id": "u1",
+                "split": "dev",
+                "category": "multi_turn",
+                "question": "Hỏi đơn?",
+                "history": [
+                    {"role": "assistant", "content": "Chào bạn!"},
+                    {"role": "user", "content": "   "},
+                ],
+                "answer": "A.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            }
+        ],
+    )
+    run_retrieve_stage(
+        gs_unusable,
+        tmp_path / "ctx_unusable.jsonl",
+        split="dev",
+        top_k=5,
+        enable_rewrite=True,
+        abbreviations={},
+        retriever=ret,
+        settings=cfg,
+    )
+    assert events == []
+
+    # 2. Usable history instantiates internal rewrite LLM and closes it on exit
+    gs_usable = tmp_path / "gs_usable.jsonl"
+    _write_jsonl(
+        gs_usable,
+        [
+            {
+                "id": "u2",
+                "split": "dev",
+                "category": "multi_turn",
+                "question": "Còn trường hợp đó?",
+                "history": [
+                    {"role": "user", "content": "Hỏi trước"},
+                    {"role": "assistant", "content": "Đáp"},
+                ],
+                "answer": "A.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            }
+        ],
+    )
+    run_retrieve_stage(
+        gs_usable,
+        tmp_path / "ctx_usable.jsonl",
+        split="dev",
+        top_k=5,
+        enable_rewrite=True,
+        abbreviations={},
+        retriever=ret,
+        settings=cfg,
+    )
+    assert events == ["created:gemini", "closed"]

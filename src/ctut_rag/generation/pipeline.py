@@ -1,10 +1,12 @@
 import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from ctut_rag._validation import require_int
 from ctut_rag.generation.prompts import REFUSAL_TEXT, build_messages
+from ctut_rag.generation.rewrite import expand_abbreviations, rewrite_query
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import LLMClient, LLMError, Message
 from ctut_rag.retrieval.embedder import Embedder
@@ -200,6 +202,9 @@ class RagPipeline:
         min_score: float = 0.05,
         top_k: int = 5,
         rerank_candidates: int = 15,
+        *,
+        abbreviations: Mapping[str, str] | None = None,
+        enable_rewrite: bool = True,
     ) -> None:
         if (
             isinstance(min_score, bool)
@@ -219,6 +224,8 @@ class RagPipeline:
         self.min_score = float(min_score)
         self.top_k = top_k
         self.rerank_candidates = rerank_candidates
+        self.abbreviations: dict[str, str] = dict(abbreviations) if abbreviations else {}
+        self.enable_rewrite = bool(enable_rewrite)
 
     def answer(
         self,
@@ -234,16 +241,26 @@ class RagPipeline:
         if not cleaned:
             raise ValueError("Câu hỏi không được rỗng.")
 
+        expanded = (
+            expand_abbreviations(cleaned, self.abbreviations) if self.abbreviations else cleaned
+        )
+        if self.enable_rewrite and history:
+            retrieval_query = rewrite_query(expanded, history, self.llm)
+            if self.abbreviations and retrieval_query != expanded:
+                retrieval_query = expand_abbreviations(retrieval_query, self.abbreviations)
+        else:
+            retrieval_query = expanded
+
         if self.reranker is not None:
             fetch_k = max(self.rerank_candidates, self.top_k)
         else:
             fetch_k = self.top_k
-        retrieved = self.retriever.retrieve(cleaned, k=fetch_k, cohort=cohort)
+        retrieved = self.retriever.retrieve(retrieval_query, k=fetch_k, cohort=cohort)
         if not retrieved:
             return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
 
         if self.reranker is not None:
-            reranked = self.reranker.rerank(cleaned, retrieved, top_n=self.top_k)
+            reranked = self.reranker.rerank(retrieval_query, retrieved, top_n=self.top_k)
             selected = list(reranked)[: self.top_k]
         else:
             selected = list(retrieved[: self.top_k])

@@ -396,7 +396,8 @@ def test_pipeline_forwards_user_assistant_history_and_skips_system_role() -> Non
     ]
     pipeline.answer("Câu hỏi tiếp theo", history=history)
 
-    sent = llm.calls[0]
+    assert len(llm.calls) == 2  # call 0: query rewrite, call 1: final answer
+    sent = llm.calls[-1]
     assert [m.role for m in sent] == ["system", "user", "assistant", "user"]
     assert sent[1].content == "Câu hỏi trước"
     assert sent[2].content == "Câu trả lời trước"

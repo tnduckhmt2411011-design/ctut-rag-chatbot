@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import math
 import subprocess
@@ -11,7 +12,8 @@ from typing import Any
 
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Reranker, Retriever
-from ctut_rag.generation.prompts import format_chunk_block
+from ctut_rag.generation.prompts import _normalize_history, format_chunk_block
+from ctut_rag.generation.rewrite import expand_abbreviations, load_abbreviations, rewrite_query
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import (
     LLMClient,
@@ -53,6 +55,35 @@ def _normalize_rerank_label(value: str | None) -> str:
     if not cleaned or cleaned.lower() == "none":
         return "none"
     return cleaned
+
+
+def _abbreviations_hash(mapping: Mapping[str, str]) -> str:
+    if not mapping:
+        return "none"
+    canonical = sorted((k.strip().casefold(), v.strip()) for k, v in mapping.items() if k.strip())
+    if not canonical:
+        return "none"
+    payload = json.dumps(canonical, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:12]
+
+
+def _resolve_row_bool(row: Mapping[str, Any], key: str, default: bool) -> bool:
+    value = row.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ValueError(f"{key} không hợp lệ ở dòng {row.get('id')}: {value!r}")
+    return value
+
+
+def _parse_history_messages(raw_history: Any) -> list[Message]:
+    return [
+        Message(role=m["role"], content=m["content"])
+        for m in (raw_history or [])
+        if isinstance(m, Mapping)
+        and m.get("role") in ("user", "assistant")
+        and isinstance(m.get("content"), str)
+    ]
 
 
 def _validate_positive_int(value: Any, name: str) -> int:
@@ -441,24 +472,41 @@ def run_retrieve_stage(
     top_k: int = 5,
     limit: int | None = None,
     allow_test_split: bool = False,
+    category: str | None = None,
     retriever_mode: str = "dense",
     index_dir: Path | None = None,
     rerank_model: str | None = None,
     rerank_candidates: int | None = None,
+    enable_rewrite: bool = False,
+    rewrite_backend: str = "gemini",
+    rewrite_cache_path: Path | None = None,
+    rewrite_max_rpm: int | None = None,
+    abbreviations: Mapping[str, str] | None = None,
+    abbreviations_path: Path | None = None,
+    rewrite_llm: LLMClient | None = None,
     retriever: Retriever | None = None,
     reranker: Reranker | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
-    """Run retrieval stage only (no LLM generate/judge), write ``contexts.jsonl`` & Recall/MRR."""
+    """Run retrieval stage only (optional rewrite LLM for multi-turn), write ``contexts.jsonl``."""
     if split not in _VALID_SPLITS:
         raise ValueError(f"split không hợp lệ: {split!r}")
     if split == "test" and not allow_test_split:
         raise ValueError(
             "Không được phép chạy --split test trước Task 17 (trừ khi truyền --allow-test-split)."
         )
+    selected_category: str | None = None
+    if category is not None:
+        cleaned_cat = category.strip()
+        if cleaned_cat not in _VALID_CATEGORIES:
+            raise ValueError(f"category không hợp lệ: {category!r}")
+        selected_category = cleaned_cat
     selected_mode = retriever_mode.strip().lower()
     if selected_mode not in ("dense", "hybrid"):
         raise ValueError(f"retriever_mode không hợp lệ: {retriever_mode!r}")
+    selected_rw_backend = rewrite_backend.strip().lower()
+    if selected_rw_backend not in ("gemini", "ollama"):
+        raise ValueError(f"rewrite_backend không hợp lệ: {rewrite_backend!r}")
     top_k = _validate_positive_int(top_k, "top_k")
     validated_limit = _validate_optional_limit(limit)
 
@@ -479,6 +527,16 @@ def run_retrieve_stage(
         cleaned_rerank = str(getattr(reranker, "model_name", "custom")).strip()
     rerank_label = _normalize_rerank_label(cleaned_rerank)
 
+    active_abbreviations: dict[str, str]
+    if abbreviations is not None:
+        active_abbreviations = dict(abbreviations)
+    elif abbreviations_path is not None:
+        active_abbreviations = load_abbreviations(abbreviations_path)
+    elif enable_rewrite:
+        active_abbreviations = load_abbreviations()
+    else:
+        active_abbreviations = {}
+
     index_meta = load_index_meta(active_index_dir)
     raw_meta_tokens = index_meta.get("max_tokens") if isinstance(index_meta, Mapping) else None
     meta_chunk_tokens = (
@@ -487,7 +545,12 @@ def run_retrieve_stage(
         else None
     )
 
+    abbr_hash = _abbreviations_hash(active_abbreviations)
+    rw_backend_label = selected_rw_backend if enable_rewrite else "none"
+
     gold_items = [row for row in _load_jsonl(goldset_path) if row.get("split") == split]
+    if selected_category is not None:
+        gold_items = [row for row in gold_items if row.get("category") == selected_category]
     if validated_limit is not None:
         gold_items = gold_items[:validated_limit]
 
@@ -501,6 +564,13 @@ def run_retrieve_stage(
                     f"Không thể resume {out_path}: cấu hình split hiện có "
                     f"({row_split!r}) khác {split!r}."
                 )
+            if selected_category is not None:
+                row_cat = row.get("category")
+                if row_cat is not None and str(row_cat) != selected_category:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: category hiện có "
+                        f"({row_cat!r}) khác {selected_category!r}."
+                    )
             row_top_k = row.get("top_k")
             if row_top_k is not None and row_top_k != top_k:
                 raise ValueError(
@@ -543,6 +613,24 @@ def run_retrieve_stage(
                         f"({ct_val!r}) khác {meta_chunk_tokens!r}."
                     )
                 existing_chunk_tokens.add(ct_val)
+            row_rw_enabled = _resolve_row_bool(row, "rewrite_enabled", False)
+            if row_rw_enabled != bool(enable_rewrite):
+                raise ValueError(
+                    f"Không thể resume {out_path}: rewrite_enabled hiện có "
+                    f"({row_rw_enabled!r}) khác {bool(enable_rewrite)!r}."
+                )
+            row_rw_backend = _resolve_row_str(row, "rewrite_backend", "none")
+            if row_rw_backend != rw_backend_label:
+                raise ValueError(
+                    f"Không thể resume {out_path}: rewrite_backend hiện có "
+                    f"({row_rw_backend!r}) khác {rw_backend_label!r}."
+                )
+            row_abbr_hash = _resolve_row_str(row, "abbreviations_hash", "none")
+            if row_abbr_hash != abbr_hash:
+                raise ValueError(
+                    f"Không thể resume {out_path}: abbreviations_hash hiện có "
+                    f"({row_abbr_hash!r}) khác {abbr_hash!r}."
+                )
             rid = row.get("id")
             if isinstance(rid, str):
                 existing_by_id[rid] = row
@@ -585,6 +673,30 @@ def run_retrieve_stage(
                     )
                 )
 
+            active_rewrite_llm: LLMClient | None = None
+            has_pending_history = any(
+                bool(_normalize_history(_parse_history_messages(item.get("history"))))
+                for item in pending
+            )
+            if enable_rewrite and has_pending_history:
+                base_rw = rewrite_llm
+                if base_rw is None:
+                    base_rw = make_client(cfg, backend=selected_rw_backend)
+                    close_fn = getattr(base_rw, "close", None)
+                    if callable(close_fn):
+                        stack.callback(close_fn)
+                if rewrite_cache_path is not None:
+                    active_rewrite_llm = stack.enter_context(
+                        CachingLLM(
+                            base_rw,
+                            rewrite_cache_path,
+                            max_rpm=rewrite_max_rpm,
+                            owns_inner=False,
+                        )
+                    )
+                else:
+                    active_rewrite_llm = base_rw
+
             fetch_k = max(effective_rerank_cands, top_k) if active_reranker is not None else top_k
             for item in pending:
                 cohort_raw = item.get("cohort")
@@ -593,12 +705,34 @@ def run_retrieve_stage(
                     if isinstance(cohort_raw, int) and not isinstance(cohort_raw, bool)
                     else None
                 )
+                raw_question = str(item["question"])
+                expanded = (
+                    expand_abbreviations(raw_question, active_abbreviations)
+                    if active_abbreviations
+                    else raw_question
+                )
+                retrieval_query = expanded
+                if enable_rewrite and active_rewrite_llm is not None:
+                    item_history = _parse_history_messages(item.get("history"))
+                    if _normalize_history(item_history):
+                        rewritten = rewrite_query(
+                            expanded,
+                            item_history,
+                            active_rewrite_llm,
+                        )
+                        if active_abbreviations and rewritten != expanded:
+                            retrieval_query = expand_abbreviations(
+                                rewritten, active_abbreviations
+                            )
+                        else:
+                            retrieval_query = rewritten
+
                 retrieved = active_retriever.retrieve(
-                    str(item["question"]), k=fetch_k, cohort=cohort
+                    retrieval_query, k=fetch_k, cohort=cohort
                 )
                 if active_reranker is not None:
                     retrieved = active_reranker.rerank(
-                        str(item["question"]), retrieved, top_n=top_k
+                        retrieval_query, retrieved, top_n=top_k
                     )
                 else:
                     retrieved = list(retrieved[:top_k])
@@ -607,6 +741,10 @@ def run_retrieve_stage(
                     "split": item["split"],
                     "category": item["category"],
                     "question": item["question"],
+                    "rewritten_query": retrieval_query,
+                    "rewrite_enabled": bool(enable_rewrite),
+                    "rewrite_backend": rw_backend_label,
+                    "abbreviations_hash": abbr_hash,
                     "history": item.get("history") or [],
                     "gold_answer": item.get("answer", ""),
                     "gold_refs": item.get("gold_refs") or [],
@@ -719,16 +857,25 @@ def run_generate_stage(
         for r in context_rows
         if r.get("chunk_max_tokens") is not None
     }
+    expected_rw_enabled = {_resolve_row_bool(r, "rewrite_enabled", False) for r in context_rows}
+    expected_rw_backends = {_resolve_row_str(r, "rewrite_backend", "none") for r in context_rows}
+    expected_abbr_hashes = {
+        _resolve_row_str(r, "abbreviations_hash", "none") for r in context_rows
+    }
     if (
         len(expected_embeds) > 1
         or len(expected_rerank_cands) > 1
         or len(expected_modes) > 1
         or len(expected_rerank_models) > 1
         or len(expected_chunk_tokens) > 1
+        or len(expected_rw_enabled) > 1
+        or len(expected_rw_backends) > 1
+        or len(expected_abbr_hashes) > 1
     ):
         raise ValueError(
             f"Dữ liệu {contexts_path} bị trộn siêu dữ liệu truy xuất "
-            f"(embed_model/retriever_mode/rerank_model/rerank_candidates/chunk_max_tokens)."
+            "(embed_model/retriever_mode/rerank_model/rerank_candidates/"
+            "chunk_max_tokens/rewrite_enabled/rewrite_backend/abbreviations_hash)."
         )
     if (
         expected_modes == {"hybrid"}
@@ -758,6 +905,9 @@ def run_generate_stage(
         out_modes_seen: set[str] = set()
         out_rm_seen: set[str] = set()
         out_chunk_tokens_seen: set[int] = set()
+        out_rw_enabled_seen: set[bool] = set()
+        out_rw_backend_seen: set[str] = set()
+        out_abbr_hash_seen: set[str] = set()
         for row in existing_rows:
             row_backend = row.get("generator_backend")
             if isinstance(row_backend, str) and row_backend != selected_backend:
@@ -817,6 +967,27 @@ def run_generate_stage(
                         f"({ct_val!r}) không khớp contexts."
                     )
                 out_chunk_tokens_seen.add(ct_val)
+            row_rw_flag = _resolve_row_bool(row, "rewrite_enabled", False)
+            if expected_rw_enabled and row_rw_flag not in expected_rw_enabled:
+                raise ValueError(
+                    f"Không thể resume {out_path}: rewrite_enabled hiện có "
+                    f"({row_rw_flag!r}) không khớp contexts."
+                )
+            out_rw_enabled_seen.add(row_rw_flag)
+            row_rw_b = _resolve_row_str(row, "rewrite_backend", "none")
+            if expected_rw_backends and row_rw_b not in expected_rw_backends:
+                raise ValueError(
+                    f"Không thể resume {out_path}: rewrite_backend hiện có "
+                    f"({row_rw_b!r}) không khớp contexts."
+                )
+            out_rw_backend_seen.add(row_rw_b)
+            row_ah = _resolve_row_str(row, "abbreviations_hash", "none")
+            if expected_abbr_hashes and row_ah not in expected_abbr_hashes:
+                raise ValueError(
+                    f"Không thể resume {out_path}: abbreviations_hash hiện có "
+                    f"({row_ah!r}) không khớp contexts."
+                )
+            out_abbr_hash_seen.add(row_ah)
             row_min_score = row.get("min_score")
             if isinstance(row_min_score, (int, float)) and not isinstance(row_min_score, bool):
                 if abs(float(row_min_score) - effective_min_score) > 1e-9:
@@ -833,10 +1004,13 @@ def run_generate_stage(
             or len(out_modes_seen) > 1
             or len(out_rm_seen) > 1
             or len(out_chunk_tokens_seen) > 1
+            or len(out_rw_enabled_seen) > 1
+            or len(out_rw_backend_seen) > 1
+            or len(out_abbr_hash_seen) > 1
         ):
             raise ValueError(
                 f"Không thể resume {out_path}: trộn embed_model, retriever_mode, "
-                "rerank_model, rerank_candidates hoặc chunk_max_tokens."
+                "rerank_model, rerank_candidates, chunk_max_tokens hoặc cấu hình rewrite."
             )
 
     pending = [row for row in context_rows if str(row["id"]) not in done_ids]
@@ -871,14 +1045,9 @@ def run_generate_stage(
                     min_score=effective_min_score,
                     top_k=top_k,
                     rerank_candidates=row_rerank_cands,
+                    enable_rewrite=False,
                 )
-                history = [
-                    Message(role=m["role"], content=m["content"])
-                    for m in (row.get("history") or [])
-                    if isinstance(m, Mapping)
-                    and m.get("role") in ("user", "assistant")
-                    and isinstance(m.get("content"), str)
-                ]
+                history = _parse_history_messages(row.get("history"))
                 cohort_raw = row.get("cohort")
                 cohort = (
                     cohort_raw
@@ -930,6 +1099,9 @@ def run_generate_stage(
                     "rerank_model": _normalize_rerank_label(
                         _resolve_row_str(row, "rerank_model", "none")
                     ),
+                    "rewrite_enabled": _resolve_row_bool(row, "rewrite_enabled", False),
+                    "rewrite_backend": _resolve_row_str(row, "rewrite_backend", "none"),
+                    "abbreviations_hash": _resolve_row_str(row, "abbreviations_hash", "none"),
                     "chunk_max_tokens": (
                         _validate_positive_int(row["chunk_max_tokens"], "chunk_max_tokens")
                         if row.get("chunk_max_tokens") is not None
@@ -1017,6 +1189,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         f"- **git_sha:** `{header['git_sha']}`",
         f"- **split:** `{header['split']}`",
         f"- **retriever_mode:** `{header.get('retriever_mode', 'dense')}`",
+        f"- **rewrite_enabled:** `{header.get('rewrite_enabled', False)}`",
         f"- **embed_model:** `{header['embed_model']}`",
         f"- **rerank_model:** `{header['rerank_model']}`",
         f"- **generator:** `{header['generator']}`",
@@ -1105,6 +1278,9 @@ def run_score_stage(
     chunk_tokens_seen: set[int] = set()
     rerank_cand_seen: set[int] = set()
     min_score_seen: set[float] = set()
+    rw_enabled_seen: set[bool] = set()
+    rw_backend_seen: set[str] = set()
+    abbr_hash_seen: set[str] = set()
     for row in rows:
         if row.get("split") is not None:
             splits_seen.add(str(row["split"]))
@@ -1124,6 +1300,9 @@ def run_score_stage(
             rerank_cand_seen.add(
                 _validate_positive_int(row["rerank_candidates"], "rerank_candidates")
             )
+        rw_enabled_seen.add(_resolve_row_bool(row, "rewrite_enabled", False))
+        rw_backend_seen.add(_resolve_row_str(row, "rewrite_backend", "none"))
+        abbr_hash_seen.add(_resolve_row_str(row, "abbreviations_hash", "none"))
         row_ms = row.get("min_score")
         if isinstance(row_ms, (int, float)) and not isinstance(row_ms, bool):
             min_score_seen.add(round(float(row_ms), 9))
@@ -1156,6 +1335,9 @@ def run_score_stage(
         or len(rerank_cand_seen) > 1
         or len(min_score_seen) > 1
         or len(chunk_tokens_seen) > 1
+        or len(rw_enabled_seen) > 1
+        or len(rw_backend_seen) > 1
+        or len(abbr_hash_seen) > 1
     ):
         raise ValueError(
             f"Dữ liệu {answers_path} bị trộn siêu dữ liệu sinh/truy xuất giữa các dòng."
@@ -1392,6 +1574,7 @@ def run_score_stage(
             "git_sha": _git_short_sha(),
             "split": _resolve_row_str(first_row, "split", "dev"),
             "retriever_mode": _resolve_row_str(first_row, "retriever_mode", "dense"),
+            "rewrite_enabled": _resolve_row_bool(first_row, "rewrite_enabled", False),
             "embed_model": _resolve_row_str(first_row, "embed_model", cfg.embed_model),
             "rerank_model": effective_rerank_model,
             "generator": generator_label,
@@ -1438,6 +1621,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--index-dir", type=Path)
     parser.add_argument("--rerank-model", default="none")
     parser.add_argument("--rerank-candidates", type=int)
+    parser.add_argument("--category", choices=sorted(_VALID_CATEGORIES))
+    parser.add_argument("--enable-rewrite", action="store_true")
+    parser.add_argument("--rewrite-backend", choices=("gemini", "ollama"), default="gemini")
+    parser.add_argument("--rewrite-cache", type=Path)
+    parser.add_argument("--abbreviations", type=Path)
     parser.add_argument("--scored-items-out", type=Path)
     return parser
 
@@ -1446,6 +1634,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     if args.stage == "retrieve":
+        rw_cache = (
+            args.rewrite_cache
+            if args.rewrite_cache is not None
+            else (
+                Path(f"eval/cache_rewrite_{args.rewrite_backend}.jsonl")
+                if args.enable_rewrite
+                else None
+            )
+        )
         run_retrieve_stage(
             args.goldset,
             args.out,
@@ -1453,10 +1650,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             top_k=args.top_k,
             limit=args.limit,
             allow_test_split=args.allow_test_split,
+            category=args.category,
             retriever_mode=args.retriever_mode,
             index_dir=args.index_dir,
             rerank_model=args.rerank_model,
             rerank_candidates=args.rerank_candidates,
+            enable_rewrite=args.enable_rewrite,
+            rewrite_backend=args.rewrite_backend,
+            rewrite_cache_path=rw_cache,
+            rewrite_max_rpm=args.max_rpm,
+            abbreviations_path=args.abbreviations,
         )
         return 0
     if args.stage == "generate":
