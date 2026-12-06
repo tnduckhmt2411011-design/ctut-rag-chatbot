@@ -1,0 +1,80 @@
+:root {
+  /* === Semantic Palette (WCAG AA verified) === */
+  --color-bg: #f7f5f0;
+  --color-surface: #fcfbf8;
+  --color-surface-alt: #efece4;
+  --color-surface-hover: #e6e1d5;
+
+  --color-ink: #0b1f3a;
+  --color-muted: #44546a;
+
+  --color-primary: #0052a3;
+  --color-primary-hover: #003e7d;
+  --color-primary-soft: #ebf3fc;
+  --color-primary-border: #9ec5f0;
+
+  --color-teal: #0b5d73;
+  --color-teal-hover: #074454;
+
+  --color-accent-ink: #924e06;
+  --color-accent-line: #b86b11;
+  --color-accent-soft: #fef3c7;
+
+  --color-disclaimer-bg: #08172e;
+  --color-disclaimer-ink: #e0f2fe;
+
+  --color-pass: #166534;
+  --color-pass-bg: #f0fdf4;
+  --color-pass-border: #86efac;
+
+  --color-danger: #991b1b;
+  --color-danger-bg: #fef2f2;
+  --color-danger-border: #fca5a5;
+
+  --color-border: #d8d1c3;
+  --color-border-strong: #b8b09e;
+
+  --color-warn-bg: #fef3c7;
+  --color-warn-border: #e5c16c;
+
+  --color-info-bg: #eff6ff;
+  --color-info-border: #93c5fd;
+
+  --color-ring: #0052a3;
+  --color-backdrop: rgba(8, 23, 46, 0.52);
+
+  /* === Typography === */
+  --font-family-display: var(--font-display), Georgia, "Times New Roman", serif;
+  --font-family-sans: var(--font-sans), "Segoe UI", Roboto, system-ui, -apple-system, sans-serif;
+  --font-family-mono: var(--font-mono), ui-monospace, Consolas, monospace;
+
+  /* === Spacing Scale (4px base) === */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* === Radius Scale === */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+
+  /* === Motion === */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-in: 150ms;
+  --motion-out: 120ms;
+  --motion-press: 90ms;
+  --motion-drawer: 240ms;
+
+  /* === Layout & Z-Index === */
+  --sidebar-w: 268px;
+  --drawer-w: 360px;
+  --reading-measure: 70ch;
+  --z-sticky: 10;
+  --z-drawer: 30;
+  --z-modal: 60;
+}
