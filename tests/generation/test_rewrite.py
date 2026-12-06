@@ -119,6 +119,40 @@ def test_abbreviation_whole_word_only() -> None:
         {"ĐRL": "điểm rèn luyện"},
     ) == "Quy định điểm rèn luyện (ĐRL) học kỳ 1"
 
+    # Preserve document codes, hyphenated tokens, and URLs/domains (Important #2)
+    code_map = {
+        "ĐHKTCN": "Đại học Kỹ thuật - Công nghệ Cần Thơ",
+        "DHKTCN": "Đại học Kỹ thuật - Công nghệ Cần Thơ",
+        "CTUT": "Trường Đại học Kỹ thuật - Công nghệ Cần Thơ",
+        "GDQP-AN": "Giáo dục quốc phòng và an ninh",
+        "GDQP": "Giáo dục quốc phòng và an ninh",
+        "TC": "tín chỉ",
+        "BHYT": "bảo hiểm y tế",
+        "ĐRL": "điểm rèn luyện",
+    }
+    assert expand_abbreviations("Thông báo 614/TB-ĐHKTCN và QĐ 425/QĐ-ĐHKTCN", code_map) == (
+        "Thông báo 614/TB-ĐHKTCN và QĐ 425/QĐ-ĐHKTCN"
+    )
+    assert expand_abbreviations("QD 425/QD-DHKTCN", code_map) == "QD 425/QD-DHKTCN"
+    assert expand_abbreviations("GDQP-AN1 X-GDQP-AN TC-01", code_map) == "GDQP-AN1 X-GDQP-AN TC-01"
+    assert expand_abbreviations("https://ctut.edu.vn/thong-bao www.ctut.edu.vn", code_map) == (
+        "https://ctut.edu.vn/thong-bao www.ctut.edu.vn"
+    )
+    # Standalone GDQP-AN, slash-separated BHYT, sentence-end CTUT still expand
+    assert expand_abbreviations("Học phần GDQP-AN và học phí/BHYT tại CTUT.", code_map) == (
+        "Học phần Giáo dục quốc phòng và an ninh và học phí/bảo hiểm y tế "
+        "tại Trường Đại học Kỹ thuật - Công nghệ Cần Thơ."
+    )
+    # En-dash and NFD duplicate-expansion prevention (Minor #2)
+    assert expand_abbreviations(
+        "Trường Đại học Kỹ thuật – Công nghệ Cần Thơ (CTUT)",
+        code_map,
+    ) == "Trường Đại học Kỹ thuật – Công nghệ Cần Thơ (CTUT)"
+    assert expand_abbreviations(
+        "Quy định điê\u0309m rèn luyện (ĐRL)",
+        code_map,
+    ) == "Quy định điểm rèn luyện (ĐRL)"
+
 
 def test_load_abbreviations_validates_yaml_and_manifest_sources(tmp_path: Path) -> None:
     import yaml
@@ -196,6 +230,22 @@ def test_rewrite_uses_history_for_followup() -> None:
     # Empty LLM output falls back safely to original question
     empty_llm = _FakeLLM(replies=["   "])
     assert rewrite_query(followup, history, empty_llm) == followup
+
+    # Markdown code fences, multi-line prefixes, quoted prefixes & punctuation-only fallback
+    fenced_llm = _FakeLLM(replies=["```text\nĐiều kiện học lại môn điểm F là gì?\n```"])
+    assert rewrite_query(followup, history, fenced_llm) == "Điều kiện học lại môn điểm F là gì?"
+
+    empty_fence_llm = _FakeLLM(replies=["```\n```"])
+    assert rewrite_query(followup, history, empty_fence_llm) == followup
+
+    triple_quote_llm = _FakeLLM(replies=['"""'])
+    assert rewrite_query(followup, history, triple_quote_llm) == followup
+
+    multiline_prefix_llm = _FakeLLM(replies=["Câu hỏi viết lại:\nĐiều kiện học lại điểm F?"])
+    assert rewrite_query(followup, history, multiline_prefix_llm) == "Điều kiện học lại điểm F?"
+
+    quoted_prefix_llm = _FakeLLM(replies=['"Câu hỏi viết lại: Học phí CNTT?"'])
+    assert rewrite_query(followup, history, quoted_prefix_llm) == "Học phí CNTT?"
 
 
 def test_pipeline_expands_abbreviations_and_rewrites_followup() -> None:

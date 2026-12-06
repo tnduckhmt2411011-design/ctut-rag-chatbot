@@ -3,7 +3,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from ctut_rag._validation import require_int
@@ -59,6 +59,16 @@ class SessionStore:
             del self._sessions[sid]
         return len(expired_ids)
 
+    @staticmethod
+    def _copy_messages(messages: Sequence[Message]) -> list[Message]:
+        return [Message(role=m.role, content=m.content) for m in messages]
+
+    def _allocate_session_id_locked(self) -> str:
+        session_id = secrets.token_urlsafe(16)
+        while session_id in self._sessions:
+            session_id = secrets.token_urlsafe(16)
+        return session_id
+
     @property
     def active_count(self) -> int:
         with self._lock:
@@ -77,9 +87,7 @@ class SessionStore:
             self._purge_expired_locked(current_time)
             while len(self._sessions) >= self.max_sessions:
                 self._sessions.popitem(last=False)
-            session_id = secrets.token_urlsafe(16)
-            while session_id in self._sessions:
-                session_id = secrets.token_urlsafe(16)
+            session_id = self._allocate_session_id_locked()
             self._sessions[session_id] = _SessionEntry(updated_at=current_time)
             return session_id
 
@@ -97,19 +105,75 @@ class SessionStore:
                 return False
             return True
 
-    def get(self, session_id: str, now: float | None = None) -> list[Message]:
-        """Return a shallow copy of stored messages for ``session_id``, or ``[]`` if missing."""
-        if not isinstance(session_id, str) or not session_id:
-            return []
+    def get_if_active(
+        self,
+        session_id: str,
+        *,
+        purge: bool = True,
+        now: float | None = None,
+    ) -> list[Message] | None:
+        """Atomically purge expired sessions and return a deep copy of messages if active."""
         current_time = self._resolve_now(now)
         with self._lock:
+            if purge:
+                self._purge_expired_locked(current_time)
+            if not isinstance(session_id, str) or not session_id:
+                return None
             entry = self._sessions.get(session_id)
             if entry is None:
-                return []
+                return None
             if self._is_expired(entry, current_time):
                 del self._sessions[session_id]
-                return []
-            return list(entry.messages)
+                return None
+            return self._copy_messages(entry.messages)
+
+    def get(self, session_id: str, now: float | None = None) -> list[Message]:
+        """Return a deep copy of stored messages for ``session_id``, or ``[]`` if missing."""
+        loaded = self.get_if_active(session_id, purge=False, now=now)
+        return loaded if loaded is not None else []
+
+    def record_turn(
+        self,
+        session_id: str | None,
+        messages: Sequence[Message],
+        now: float | None = None,
+    ) -> str:
+        """Atomically append a full turn; allocates a fresh ID if session is missing/expired."""
+        if not messages:
+            raise ValueError("Danh sách tin nhắn cần lưu không được rỗng.")
+        validated: list[Message] = []
+        for msg in messages:
+            if msg.role not in ("user", "assistant"):
+                raise ValueError(
+                    f"Chỉ lưu tin nhắn user/assistant trong session, nhận {msg.role!r}."
+                )
+            cleaned_content = msg.content.strip()
+            if not cleaned_content:
+                raise ValueError("Nội dung tin nhắn lưu vào session không được rỗng.")
+            validated.append(Message(role=msg.role, content=cleaned_content))
+
+        current_time = self._resolve_now(now)
+        with self._lock:
+            self._purge_expired_locked(current_time)
+            entry = (
+                self._sessions.get(session_id)
+                if isinstance(session_id, str) and session_id
+                else None
+            )
+            if entry is None:
+                while len(self._sessions) >= self.max_sessions:
+                    self._sessions.popitem(last=False)
+                active_id = self._allocate_session_id_locked()
+                entry = _SessionEntry(updated_at=current_time)
+                self._sessions[active_id] = entry
+            else:
+                active_id = session_id  # type: ignore[assignment]
+            entry.messages.extend(validated)
+            if len(entry.messages) > self.max_messages:
+                entry.messages = entry.messages[-self.max_messages :]
+            entry.updated_at = current_time
+            self._sessions.move_to_end(active_id)
+            return active_id
 
     def append(self, session_id: str, msg: Message, now: float | None = None) -> None:
         """Append a validated user/assistant message and keep only the last ``max_messages``."""

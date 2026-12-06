@@ -59,6 +59,7 @@ def create_app(
             close_fn = getattr(llm, "close", None)
             if callable(close_fn):
                 stack.callback(close_fn)
+            abbreviations = load_abbreviations()
             embedder = stack.enter_context(
                 Embedder(
                     model_name=cfg.embed_model,
@@ -101,7 +102,6 @@ def create_app(
                         f"({max_rrf:.6f}) khi tắt reranker (RERANK_MODEL=none); "
                         f"hãy đặt MIN_SCORE=0.0 (hoặc <= {safe_max:.4f}) hay bật RERANK_MODEL."
                     )
-            abbreviations = load_abbreviations()
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
                 llm=llm,
@@ -157,22 +157,27 @@ def create_app(
         rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
         store: Annotated[SessionStore, Depends(get_session_store)],
     ) -> ChatResponse:
-        store.purge_expired()
-        reused_sid = (
-            payload.session_id
-            if payload.session_id is not None and store.has_session(payload.session_id)
-            else None
-        )
-        history = store.get(reused_sid) if reused_sid is not None else []
+        if payload.session_id is not None:
+            loaded = store.get_if_active(payload.session_id, purge=True)
+            reused_sid = payload.session_id if loaded is not None else None
+            history = loaded if loaded is not None else []
+        else:
+            store.purge_expired()
+            reused_sid = None
+            history = []
 
         result = rag_pipeline.answer(
             payload.question,
             history=history,
             cohort=payload.cohort,
         )
-        active_session_id = reused_sid if reused_sid is not None else store.new_session()
-        store.append(active_session_id, Message(role="user", content=payload.question))
-        store.append(active_session_id, Message(role="assistant", content=result.text))
+        active_session_id = store.record_turn(
+            reused_sid,
+            [
+                Message(role="user", content=payload.question),
+                Message(role="assistant", content=result.text),
+            ],
+        )
         return ChatResponse(
             answer=result.text,
             sources=[

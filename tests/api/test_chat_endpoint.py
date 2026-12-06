@@ -347,6 +347,66 @@ def test_unknown_session_id_starts_fresh_history() -> None:
     assert [m.role for m in llm.calls[0]] == ["system", "user"]
 
 
+def test_chat_issues_new_session_if_ttl_expires_during_answer() -> None:
+    from ctut_rag.api.session import SessionStore
+
+    now = 1000.0
+    store = SessionStore(ttl_seconds=60, clock=lambda: now)
+    original_sid = store.new_session()
+    store.append(original_sid, Message(role="user", content="Hỏi trước"))
+    store.append(original_sid, Message(role="assistant", content="Đáp trước"))
+
+    class _ClockAdvancingLLM(FakeLLM):
+        def generate(
+            self,
+            messages: list[Message],
+            tools: list[ToolSpec] | None = None,
+        ) -> LLMResponse:
+            nonlocal now
+            now = 1065.0  # session expires while LLM is running
+            return super().generate(messages, tools=tools)
+
+    pipeline = RagPipeline(
+        retriever=FakeRetriever([_sample_chunk()]),
+        llm=_ClockAdvancingLLM(reply="Trả lời [1]."),
+        min_score=0.80,
+        top_k=5,
+    )
+    app = create_app(pipeline=pipeline, session_store=store)
+
+    with TestClient(app) as client:
+        resp = client.post("/chat", json={"question": "Hỏi nối tiếp?", "session_id": original_sid})
+
+    assert resp.status_code == 200
+    returned_sid = resp.json()["session_id"]
+    assert returned_sid != original_sid
+    assert store.has_session(original_sid) is False
+    assert len(store.get(returned_sid)) == 2
+
+
+def test_lifespan_fails_fast_without_disk_side_effects_when_abbreviations_invalid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _broken_abbr() -> dict[str, str]:
+        raise ValueError("abbreviations broken")
+
+    monkeypatch.setattr("ctut_rag.api.main.load_abbreviations", _broken_abbr)
+    qdrant_dir = tmp_path / "qdrant"
+    cfg = Settings(
+        _env_file=None,
+        qdrant_url=str(qdrant_dir),
+        index_dir=tmp_path,
+        llm_backend="ollama",
+        gemini_api_key=None,
+    )
+    with pytest.raises(ValueError, match="abbreviations broken"):
+        with TestClient(create_app(settings=cfg)):
+            pass
+    assert not qdrant_dir.exists()
+    assert not (tmp_path / "embed_cache").exists()
+
+
 def test_lifespan_initializes_and_releases_qdrant_lock_on_shutdown(tmp_path: Path) -> None:
     qdrant_dir = tmp_path / "qdrant"
     cfg = Settings(
@@ -479,6 +539,7 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
     with TestClient(app) as client:
         assert isinstance(app.state.pipeline.retriever, HybridRetriever)
         assert app.state.pipeline.reranker is not None
+        assert app.state.pipeline.abbreviations.get("ĐKHP") == "đăng ký học phần"
         assert (tmp_path / "bm25_tokens.json").is_file()
         resp = client.post("/chat", json={"question": "GPA Xuất sắc là bao nhiêu?", "cohort": 2025})
         assert resp.status_code == 200

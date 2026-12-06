@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -24,11 +25,25 @@ REWRITE_SYSTEM_PROMPT = (
 )
 
 _MAX_REWRITE_HISTORY_MESSAGES = 6
-_QUOTE_CHARS = "\"'`“”‘’"
+_MATCHING_QUOTES: tuple[tuple[str, str], ...] = (
+    ('"', '"'),
+    ("'", "'"),
+    ("`", "`"),
+    ("“", "”"),
+    ("‘", "’"),
+)
+_DASH_RE = re.compile(r"[–—−]")
+_SPACE_RE = re.compile(r"\s+")
 _PREFIX_RE = re.compile(
     r"^(?:câu hỏi viết lại|câu hỏi độc lập|rewritten query|query)\s*:\s*",
     flags=re.IGNORECASE,
 )
+
+
+def _norm_for_dup_check(text: str) -> str:
+    nfc = unicodedata.normalize("NFC", text)
+    unified_dashes = _DASH_RE.sub("-", nfc)
+    return _SPACE_RE.sub(" ", unified_dashes).casefold().strip()
 
 
 def load_abbreviations(path: Path | None = None) -> dict[str, str]:
@@ -92,45 +107,72 @@ def expand_abbreviations(text: str, mapping: Mapping[str, str]) -> str:
     if not text or not mapping:
         return text
 
+    normalized_text = unicodedata.normalize("NFC", text)
     lookup: dict[str, str] = {}
     ordered_keys: list[str] = []
     for key, value in mapping.items():
-        cleaned_key = key.strip()
+        cleaned_key = unicodedata.normalize("NFC", key.strip())
         if not cleaned_key:
             continue
         folded = cleaned_key.casefold()
         if folded not in lookup:
             ordered_keys.append(cleaned_key)
-        lookup[folded] = value
+        lookup[folded] = unicodedata.normalize("NFC", value)
 
     if not ordered_keys:
-        return text
+        return normalized_text
 
-    text_folded = text.casefold()
+    text_dup_norm = _norm_for_dup_check(normalized_text)
     ordered_keys.sort(key=len, reverse=True)
+    # Protect hyphenated document codes (614/TB-ĐHKTCN, GDQP-AN1, TC-01) and domains (ctut.edu.vn).
     pattern = re.compile(
-        r"(?<!\w)(?:" + "|".join(re.escape(k) for k in ordered_keys) + r")(?!\w)",
+        r"(?<![\w\-–—])(?<!\w\.)(?:"
+        + "|".join(re.escape(k) for k in ordered_keys)
+        + r")(?![\w\-–—])(?!\.\w)",
         flags=re.IGNORECASE,
     )
 
     def _replace(match: re.Match[str]) -> str:
         raw_token = match.group(0)
         expansion = lookup[raw_token.casefold()]
-        if expansion.casefold() in text_folded:
+        if _norm_for_dup_check(expansion) in text_dup_norm:
             return raw_token
         return expansion
 
-    return pattern.sub(_replace, text)
+    return pattern.sub(_replace, normalized_text)
+
+
+def _strip_matching_quotes(text: str) -> str:
+    candidate = text.strip()
+    changed = True
+    while changed and len(candidate) >= 2:
+        changed = False
+        for left, right in _MATCHING_QUOTES:
+            if candidate.startswith(left) and candidate.endswith(right):
+                candidate = candidate[len(left) : -len(right)].strip()
+                changed = True
+                break
+    return candidate
 
 
 def _clean_rewritten_output(raw_text: str) -> str:
-    lines = [line.strip() for line in raw_text.splitlines() if line.strip()]
-    if not lines:
-        return ""
-    candidate = _PREFIX_RE.sub("", lines[0]).strip()
-    while len(candidate) >= 2 and candidate[0] in _QUOTE_CHARS and candidate[-1] in _QUOTE_CHARS:
-        candidate = candidate[1:-1].strip()
-    return candidate
+    lines = [
+        line.strip()
+        for line in raw_text.splitlines()
+        if line.strip() and not line.strip().startswith("```")
+    ]
+    for raw_line in lines:
+        candidate = raw_line.lstrip("-*• \t").strip()
+        while True:
+            unquoted = _strip_matching_quotes(candidate)
+            stripped = _PREFIX_RE.sub("", unquoted).strip()
+            stripped = _strip_matching_quotes(stripped)
+            if stripped == candidate:
+                break
+            candidate = stripped
+        if candidate and any(ch.isalnum() for ch in candidate):
+            return candidate
+    return ""
 
 
 def rewrite_query(
