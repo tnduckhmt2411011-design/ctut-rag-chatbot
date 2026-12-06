@@ -1354,3 +1354,160 @@ def test_eval_stages_enforce_mode_rerank_chunk_meta_and_rrf_min_score_guards(
             judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
             settings=cfg,
         )
+
+    # 5. Generate rejects mismatched chunk_max_tokens on resume (without invoking LLM)
+    ctx_500 = tmp_path / "ctx_500.jsonl"
+    row_500 = dict(row_saved, id="q2", chunk_max_tokens=500)
+    _write_jsonl(ctx_500, [row_500])
+    spy_llm = FakeLLM("gemini/m", replies=["Không được gọi [1]."])
+    with pytest.raises(ValueError, match="chunk_max_tokens"):
+        run_generate_stage(
+            ctx_500,
+            ans_path,
+            backend="gemini",
+            top_k=5,
+            min_score=0.0,
+            llm=spy_llm,
+            settings=cfg,
+        )
+    assert spy_llm.calls == []
+
+    # 6. Retrieve rejects mixed chunk_max_tokens in existing file even without index_meta.json
+    mixed_ctx = tmp_path / "mixed_chunk_ctx.jsonl"
+    _write_jsonl(
+        mixed_ctx,
+        [
+            dict(row_saved, id="q1", chunk_max_tokens=300),
+            dict(row_saved, id="q2", chunk_max_tokens=500),
+        ],
+    )
+    with pytest.raises(ValueError, match="chunk_max_tokens"):
+        run_retrieve_stage(
+            goldset,
+            mixed_ctx,
+            split="dev",
+            top_k=5,
+            retriever_mode="hybrid",
+            index_dir=tmp_path / "no_meta_idx",
+            rerank_model="none",
+            retriever=ret,
+            settings=cfg,
+        )
+
+    # 7. RRF error hint uses floor bound <= 0.0327 (never self-contradictory <= 0.0328)
+    with pytest.raises(ValueError, match=r"<= 0\.0327"):
+        run_generate_stage(
+            ctx_hybrid_no_rerank,
+            tmp_path / "ans_fail_edge.jsonl",
+            backend="gemini",
+            top_k=5,
+            min_score=0.0328,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg,
+        )
+
+
+def test_retrieve_stage_propagates_torch_threads_to_embedder_and_reranker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ctut_rag.config import Settings
+
+    seen_threads: dict[str, int | None] = {}
+
+    class _StubEmbedder:
+        def __init__(
+            self,
+            model_name: str,
+            cache_dir: Path | None = None,
+            *,
+            torch_threads: int | None = None,
+        ) -> None:
+            del model_name, cache_dir
+            seen_threads["embedder"] = torch_threads
+
+        def __enter__(self) -> "_StubEmbedder":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def embed_query(self, query: str) -> list[float]:
+            del query
+            return [1.0, 0.0, 0.0]
+
+    class _StubStore:
+        def __init__(self, url: str) -> None:
+            del url
+
+        def __enter__(self) -> "_StubStore":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def search(
+            self,
+            vector: list[float],
+            k: int = 5,
+            only_effective: bool = True,
+            cohort: int | None = None,
+        ) -> list[RetrievedChunk]:
+            del vector, k, only_effective, cohort
+            return [_sample_retrieved_chunk()]
+
+    class _StubReranker:
+        def __init__(self, model_name: str, *, torch_threads: int | None = None) -> None:
+            self.model_name = model_name
+            seen_threads["reranker"] = torch_threads
+
+        def __enter__(self) -> "_StubReranker":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def rerank(
+            self,
+            query: str,
+            candidates: list[RetrievedChunk],
+            top_n: int = 5,
+        ) -> list[RetrievedChunk]:
+            del query
+            return candidates[:top_n]
+
+    monkeypatch.setattr("eval.run_eval.Embedder", _StubEmbedder)
+    monkeypatch.setattr("eval.run_eval.VectorStore", _StubStore)
+    monkeypatch.setattr("eval.run_eval.CrossEncoderReranker", _StubReranker)
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "history": [],
+                "answer": "A1.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            }
+        ],
+    )
+    cfg = Settings(_env_file=None, gemini_api_key=None, torch_threads=2)
+    run_retrieve_stage(
+        goldset,
+        tmp_path / "ctx_threads.jsonl",
+        split="dev",
+        top_k=5,
+        retriever_mode="dense",
+        index_dir=tmp_path,
+        rerank_model="cross-encoder/test",
+        settings=cfg,
+    )
+    assert seen_threads == {"embedder": 2, "reranker": 2}

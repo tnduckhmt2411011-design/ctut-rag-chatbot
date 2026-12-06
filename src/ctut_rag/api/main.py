@@ -1,3 +1,4 @@
+import math
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager
 from typing import Annotated
@@ -83,10 +84,11 @@ def create_app(
                 if "min_score" not in cfg.model_fields_set:
                     effective_min_score = 0.0
                 elif effective_min_score > max_rrf:
+                    safe_max = math.floor(max_rrf * 10000) / 10000
                     raise ValueError(
                         f"min_score={effective_min_score} vượt quá điểm RRF tối đa "
-                        f"({max_rrf:.4f}) khi tắt reranker (RERANK_MODEL=none); "
-                        f"hãy đặt MIN_SCORE=0.0 (hoặc <= {max_rrf:.4f}) hay bật RERANK_MODEL."
+                        f"({max_rrf:.6f}) khi tắt reranker (RERANK_MODEL=none); "
+                        f"hãy đặt MIN_SCORE=0.0 (hoặc <= {safe_max:.4f}) hay bật RERANK_MODEL."
                     )
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,

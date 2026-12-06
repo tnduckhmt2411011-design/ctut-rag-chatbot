@@ -493,6 +493,7 @@ def run_retrieve_stage(
 
     existing_by_id: dict[str, dict[str, Any]] = {}
     if out_path.is_file():
+        existing_chunk_tokens: set[int] = set()
         for row in _load_jsonl(out_path):
             row_split = row.get("split")
             if row_split is not None and row_split != split:
@@ -534,19 +535,22 @@ def run_retrieve_stage(
                     f"({row_rm!r}) khác {rerank_label!r}."
                 )
             row_chunk_tokens = row.get("chunk_max_tokens")
-            if (
-                row_chunk_tokens is not None
-                and meta_chunk_tokens is not None
-                and _validate_positive_int(row_chunk_tokens, "chunk_max_tokens")
-                != meta_chunk_tokens
-            ):
-                raise ValueError(
-                    f"Không thể resume {out_path}: chunk_max_tokens hiện có "
-                    f"({row_chunk_tokens!r}) khác {meta_chunk_tokens!r}."
-                )
+            if row_chunk_tokens is not None:
+                ct_val = _validate_positive_int(row_chunk_tokens, "chunk_max_tokens")
+                if meta_chunk_tokens is not None and ct_val != meta_chunk_tokens:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: chunk_max_tokens hiện có "
+                        f"({ct_val!r}) khác {meta_chunk_tokens!r}."
+                    )
+                existing_chunk_tokens.add(ct_val)
             rid = row.get("id")
             if isinstance(rid, str):
                 existing_by_id[rid] = row
+        if len(existing_chunk_tokens) > 1:
+            raise ValueError(
+                f"Không thể resume {out_path}: trộn chunk_max_tokens "
+                f"({sorted(existing_chunk_tokens)})."
+            )
 
     pending = [item for item in gold_items if str(item["id"]) not in existing_by_id]
 
@@ -558,6 +562,7 @@ def run_retrieve_stage(
                     Embedder(
                         model_name=cfg.embed_model,
                         cache_dir=active_index_dir / "embed_cache",
+                        torch_threads=cfg.torch_threads,
                     )
                 )
                 store = stack.enter_context(VectorStore(active_qdrant_url))
@@ -574,7 +579,10 @@ def run_retrieve_stage(
             active_reranker = reranker
             if active_reranker is None and cleaned_rerank:
                 active_reranker = stack.enter_context(
-                    CrossEncoderReranker(model_name=cleaned_rerank, torch_threads=4)
+                    CrossEncoderReranker(
+                        model_name=cleaned_rerank,
+                        torch_threads=cfg.torch_threads,
+                    )
                 )
 
             fetch_k = max(effective_rerank_cands, top_k) if active_reranker is not None else top_k
@@ -727,10 +735,11 @@ def run_generate_stage(
         and expected_rerank_models == {"none"}
         and effective_min_score > _MAX_HYBRID_RRF_SCORE
     ):
+        safe_max = math.floor(_MAX_HYBRID_RRF_SCORE * 10000) / 10000
         raise ValueError(
             f"min_score={effective_min_score} vượt quá điểm RRF tối đa "
-            f"({_MAX_HYBRID_RRF_SCORE:.4f}) cho contexts hybrid không có reranker; "
-            f"hãy truyền --min-score 0.0 (hoặc <= {_MAX_HYBRID_RRF_SCORE:.4f})."
+            f"({_MAX_HYBRID_RRF_SCORE:.6f}) cho contexts hybrid không có reranker; "
+            f"hãy truyền --min-score 0.0 (hoặc <= {safe_max:.4f})."
         )
     for row in context_rows:
         ctx_top_k = row.get("top_k")
@@ -748,6 +757,7 @@ def run_generate_stage(
         out_rc_seen: set[int] = set()
         out_modes_seen: set[str] = set()
         out_rm_seen: set[str] = set()
+        out_chunk_tokens_seen: set[int] = set()
         for row in existing_rows:
             row_backend = row.get("generator_backend")
             if isinstance(row_backend, str) and row_backend != selected_backend:
@@ -798,6 +808,15 @@ def run_generate_stage(
                     f"({row_rm!r}) không khớp contexts."
                 )
             out_rm_seen.add(row_rm)
+            row_ct = row.get("chunk_max_tokens")
+            if row_ct is not None:
+                ct_val = _validate_positive_int(row_ct, "chunk_max_tokens")
+                if expected_chunk_tokens and ct_val not in expected_chunk_tokens:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: chunk_max_tokens hiện có "
+                        f"({ct_val!r}) không khớp contexts."
+                    )
+                out_chunk_tokens_seen.add(ct_val)
             row_min_score = row.get("min_score")
             if isinstance(row_min_score, (int, float)) and not isinstance(row_min_score, bool):
                 if abs(float(row_min_score) - effective_min_score) > 1e-9:
@@ -813,10 +832,11 @@ def run_generate_stage(
             or len(out_rc_seen) > 1
             or len(out_modes_seen) > 1
             or len(out_rm_seen) > 1
+            or len(out_chunk_tokens_seen) > 1
         ):
             raise ValueError(
                 f"Không thể resume {out_path}: trộn embed_model, retriever_mode, "
-                "rerank_model hoặc rerank_candidates."
+                "rerank_model, rerank_candidates hoặc chunk_max_tokens."
             )
 
     pending = [row for row in context_rows if str(row["id"]) not in done_ids]

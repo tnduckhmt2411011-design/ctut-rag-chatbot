@@ -467,6 +467,7 @@ def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
         assert resp.json()["refused"] is False
 
     # Case 2: chunks.jsonl present + RERANK_MODEL=none + explicit min_score > 2/61 fails fast
+    # and suggests floor bound <= 0.0327 (never self-contradictory <= 0.0328)
     cfg_bad = Settings(
         _env_file=None,
         qdrant_url=str(qdrant_with),
@@ -474,9 +475,9 @@ def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
         llm_backend="ollama",
         gemini_api_key=None,
         rerank_model="none",
-        min_score=0.05,
+        min_score=0.0328,
     )
-    with pytest.raises(ValueError, match="RRF"):
+    with pytest.raises(ValueError, match=r"<= 0\.0327"):
         with TestClient(create_app(settings=cfg_bad)):
             pass
 
