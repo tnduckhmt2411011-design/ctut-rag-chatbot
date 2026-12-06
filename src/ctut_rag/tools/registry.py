@@ -1,0 +1,312 @@
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import asdict
+from typing import Any
+
+from ctut_rag.llm.base import ToolCall, ToolSpec
+from ctut_rag.tools.gpa import Course, InvalidInputError, compute_gpa
+from ctut_rag.tools.rules import GradingRules, RuleNotVerifiedError
+from ctut_rag.tools.scholarship import check_scholarship
+
+TOOL_SPECS: list[ToolSpec] = [
+    ToolSpec(
+        name="compute_gpa",
+        description=(
+            "Tính điểm trung bình (GPA thang 4), tổng tín chỉ tính điểm và xếp loại học lực "
+            "theo quy chế CTUT từ danh sách học phần (tên môn, số tín chỉ, điểm hệ 10, loại "
+            "học phần, lần học). Bắt buộc gọi công cụ này khi sinh viên cung cấp bảng điểm cần "
+            "tính GPA."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "courses": {
+                    "type": "array",
+                    "description": "Danh sách các học phần cần tính GPA.",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "description": (
+                                    "Tên học phần (nếu cùng một môn có học lại hoặc cải thiện, "
+                                    "phải giữ giống hệt nhau ở mọi lần học và chỉ khác 'attempt')."
+                                ),
+                            },
+                            "credits": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "Số tín chỉ của học phần (>= 1).",
+                            },
+                            "score10": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 10,
+                                "description": "Điểm tổng kết hệ 10 (từ 0 đến 10).",
+                            },
+                            "category": {
+                                "type": "string",
+                                "description": (
+                                    "Loại học phần: 'normal' (mặc định), hoặc "
+                                    "'condition'/'gdtc'/'gdqp' cho Giáo dục thể chất, "
+                                    "Giáo dục Quốc phòng - An ninh."
+                                ),
+                            },
+                            "attempt": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": (
+                                    "Lần học (mặc định 1; truyền lần 1 và lần 2 nếu môn có "
+                                    "học lại hoặc học cải thiện)."
+                                ),
+                            },
+                        },
+                        "required": ["name", "credits", "score10"],
+                        "additionalProperties": False,
+                    },
+                }
+            },
+            "required": ["courses"],
+            "additionalProperties": False,
+        },
+    ),
+    ToolSpec(
+        name="check_scholarship",
+        description=(
+            "Kiểm tra điều kiện và xếp loại học bổng khuyến khích học tập (KKHT) CTUT theo "
+            "QĐ 447/2025 từ GPA học kỳ thang 4, điểm rèn luyện thang 100 và số tín chỉ đăng ký "
+            "học kỳ chính. Bắt buộc gọi công cụ này khi sinh viên hỏi xét học bổng kèm số liệu."
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "gpa4": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 4,
+                    "description": "Điểm trung bình học kỳ thang 4 (từ 0 đến 4).",
+                },
+                "conduct_score": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Điểm rèn luyện thang 100 (từ 0 đến 100).",
+                },
+                "semester_credits": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Tổng số tín chỉ đăng ký trong học kỳ chính.",
+                },
+                "min_course_score10": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 10,
+                    "description": (
+                        "Điểm thi lần 1 thấp nhất thang 10 (chỉ truyền nếu sinh viên có nêu)."
+                    ),
+                },
+                "min_course_point4": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 4,
+                    "description": (
+                        "Điểm thi lần 1 thấp nhất thang 4 (chỉ truyền nếu sinh viên có nêu)."
+                    ),
+                },
+                "has_disciplinary_action": {
+                    "type": "boolean",
+                    "description": (
+                        "True nếu sinh viên bị kỷ luật từ mức khiển trách trở lên (mặc định false)."
+                    ),
+                },
+            },
+            "required": ["gpa4", "conduct_score", "semester_credits"],
+            "additionalProperties": False,
+        },
+    ),
+]
+
+
+_ALLOWED_COMPUTE_GPA_KEYS = frozenset({"courses"})
+_ALLOWED_COURSE_KEYS = frozenset({"name", "credits", "score10", "category", "attempt"})
+_ALLOWED_SCHOLARSHIP_KEYS = frozenset(
+    {
+        "gpa4",
+        "conduct_score",
+        "semester_credits",
+        "min_course_score10",
+        "min_course_point4",
+        "has_disciplinary_action",
+    }
+)
+
+
+def _reject_extra_keys(
+    mapping: Mapping[Any, Any],
+    allowed: frozenset[str],
+    *,
+    error_message: str,
+) -> None:
+    for key in mapping:
+        if not isinstance(key, str) or key not in allowed:
+            raise InvalidInputError(error_message)
+
+
+def _coerce_tool_int(value: object, *, error_message: str) -> int:
+    """Accept exact ints or whole-number JSON floats (e.g. ``3.0``); reject bools/fractions."""
+    if isinstance(value, bool):
+        raise InvalidInputError(error_message)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
+        return int(value)
+    raise InvalidInputError(error_message)
+
+
+def _coerce_tool_float(value: object, *, error_message: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise InvalidInputError(error_message)
+    return float(value)
+
+
+def _parse_courses(raw_courses: object) -> list[Course]:
+    if isinstance(raw_courses, (str, bytes)) or not isinstance(raw_courses, Sequence):
+        raise InvalidInputError("Tham số 'courses' phải là danh sách các học phần.")
+    if not raw_courses:
+        raise InvalidInputError("Danh sách học phần không được rỗng.")
+
+    parsed: list[Course] = []
+    for idx, item in enumerate(raw_courses, start=1):
+        if not isinstance(item, Mapping):
+            raise InvalidInputError(f"Mục học phần thứ {idx} phải là đối tượng JSON.")
+        _reject_extra_keys(
+            item,
+            _ALLOWED_COURSE_KEYS,
+            error_message=f"Mục học phần thứ {idx} chứa tham số không được hỗ trợ.",
+        )
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise InvalidInputError(f"Tên học phần thứ {idx} không được rỗng.")
+        clean_name = name.strip()
+        credits = _coerce_tool_int(
+            item.get("credits"),
+            error_message=f"Số tín chỉ của môn '{clean_name}' phải là số nguyên dương (>= 1).",
+        )
+        score10 = _coerce_tool_float(
+            item.get("score10"),
+            error_message=(
+                f"Điểm hệ 10 của môn '{clean_name}' phải là số thực trong khoảng [0, 10]."
+            ),
+        )
+        raw_category = item.get("category")
+        if raw_category is None:
+            category = "normal"
+        elif isinstance(raw_category, str):
+            category = raw_category
+        else:
+            raise InvalidInputError(
+                f"Loại học phần (category) của môn '{clean_name}' phải là chuỗi."
+            )
+        raw_attempt = item.get("attempt")
+        if raw_attempt is None:
+            attempt = 1
+        else:
+            attempt = _coerce_tool_int(
+                raw_attempt,
+                error_message=f"Lần học (attempt) của môn '{clean_name}' phải là số nguyên (>= 1).",
+            )
+        parsed.append(
+            Course(
+                name=clean_name,
+                credits=credits,
+                score10=score10,
+                category=category,
+                attempt=attempt,
+            )
+        )
+    return parsed
+
+
+def run_tool(call: ToolCall, rules: GradingRules) -> dict[str, Any]:
+    """Dispatch a structured LLM ``ToolCall`` to a deterministic Python tool."""
+    if not isinstance(call, ToolCall) or not isinstance(call.name, str):
+        return {"error": "unknown_tool"}
+
+    tool_name = call.name.strip()
+    if tool_name not in ("compute_gpa", "check_scholarship"):
+        return {"error": "unknown_tool"}
+
+    if not isinstance(call.arguments, Mapping):
+        return {"error": "Tham số công cụ phải là đối tượng JSON."}
+
+    try:
+        if tool_name == "compute_gpa":
+            _reject_extra_keys(
+                call.arguments,
+                _ALLOWED_COMPUTE_GPA_KEYS,
+                error_message="Tham số của công cụ compute_gpa chứa trường không được hỗ trợ.",
+            )
+            courses = _parse_courses(call.arguments.get("courses"))
+            return asdict(compute_gpa(courses, rules))
+
+        _reject_extra_keys(
+            call.arguments,
+            _ALLOWED_SCHOLARSHIP_KEYS,
+            error_message="Tham số của công cụ check_scholarship chứa trường không được hỗ trợ.",
+        )
+        gpa4 = _coerce_tool_float(
+            call.arguments.get("gpa4"),
+            error_message="Điểm trung bình học kỳ (GPA thang 4) phải là số thực trong [0, 4].",
+        )
+        conduct_score = _coerce_tool_int(
+            call.arguments.get("conduct_score"),
+            error_message="Điểm rèn luyện phải là số nguyên trong khoảng [0, 100].",
+        )
+        semester_credits = _coerce_tool_int(
+            call.arguments.get("semester_credits"),
+            error_message="Số tín chỉ đăng ký học kỳ phải là số nguyên không âm (>= 0).",
+        )
+        raw_min_s10 = call.arguments.get("min_course_score10")
+        min_course_score10 = (
+            _coerce_tool_float(
+                raw_min_s10,
+                error_message=(
+                    "Điểm thi lần 1 thấp nhất thang 10 phải là số thực trong khoảng [0, 10]."
+                ),
+            )
+            if raw_min_s10 is not None
+            else None
+        )
+        raw_min_p4 = call.arguments.get("min_course_point4")
+        min_course_point4 = (
+            _coerce_tool_float(
+                raw_min_p4,
+                error_message=(
+                    "Điểm thi lần 1 thấp nhất thang 4 phải là số thực trong khoảng [0, 4]."
+                ),
+            )
+            if raw_min_p4 is not None
+            else None
+        )
+        raw_disc = call.arguments.get("has_disciplinary_action", False)
+        if raw_disc is None:
+            has_disciplinary_action = False
+        elif isinstance(raw_disc, bool):
+            has_disciplinary_action = raw_disc
+        else:
+            raise InvalidInputError(
+                "Trạng thái kỷ luật (has_disciplinary_action) phải là boolean."
+            )
+        result = check_scholarship(
+            gpa4,
+            conduct_score,
+            semester_credits,
+            rules,
+            min_course_score10=min_course_score10,
+            min_course_point4=min_course_point4,
+            has_disciplinary_action=has_disciplinary_action,
+        )
+        return asdict(result)
+    except (InvalidInputError, RuleNotVerifiedError) as exc:
+        return {"error": str(exc)}

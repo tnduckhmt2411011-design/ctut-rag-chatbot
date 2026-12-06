@@ -174,6 +174,7 @@ class GeminiClient:
         system_texts: list[str] = []
         contents: list[dict[str, Any]] = []
         tool_parts: list[dict[str, Any]] = []
+        allow_function_parts = bool(tools)
 
         def flush_tool_parts() -> None:
             # Gemini requires all functionResponse parts for one model turn to share
@@ -187,14 +188,17 @@ class GeminiClient:
                 tool_name = msg.name.strip() if isinstance(msg.name, str) else ""
                 if not tool_name:
                     raise LLMError("Message với role='tool' cho Gemini bắt buộc phải có name.")
-                tool_parts.append(
-                    {
-                        "functionResponse": {
-                            "name": tool_name,
-                            "response": self._tool_response_dict(msg.content),
+                if allow_function_parts:
+                    tool_parts.append(
+                        {
+                            "functionResponse": {
+                                "name": tool_name,
+                                "response": self._tool_response_dict(msg.content),
+                            }
                         }
-                    }
-                )
+                    )
+                else:
+                    tool_parts.append({"text": f"[Kết quả công cụ {tool_name}]: {msg.content}"})
                 continue
 
             flush_tool_parts()
@@ -211,12 +215,16 @@ class GeminiClient:
                 if msg.content:
                     parts.append({"text": msg.content})
                 for tc in msg.tool_calls:
-                    fc_part: dict[str, Any] = {
-                        "functionCall": {"name": tc.name, "args": tc.arguments}
-                    }
-                    if tc.thought_signature:
-                        fc_part["thoughtSignature"] = tc.thought_signature
-                    parts.append(fc_part)
+                    if allow_function_parts:
+                        fc_part: dict[str, Any] = {
+                            "functionCall": {"name": tc.name, "args": tc.arguments}
+                        }
+                        if tc.thought_signature:
+                            fc_part["thoughtSignature"] = tc.thought_signature
+                        parts.append(fc_part)
+                    else:
+                        args_json = json.dumps(tc.arguments, ensure_ascii=False)
+                        parts.append({"text": f"[Đã gọi công cụ {tc.name}({args_json})]"})
                 if not parts:
                     parts.append({"text": ""})
                 contents.append({"role": "model", "parts": parts})

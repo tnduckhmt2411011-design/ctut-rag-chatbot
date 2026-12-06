@@ -1090,3 +1090,54 @@ def test_numeric_guards_reject_nan_and_infinity() -> None:
         GeminiClient(api_key="k", max_retry_delay_s=float("nan"))
     with pytest.raises(ValueError):
         OllamaClient(timeout=float("inf"))
+
+
+def test_gemini_payload_without_tools_flattens_historical_tool_turns() -> None:
+    captured_bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": [{"text": "Kết luận cuối cùng."}]},
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+        )
+
+    with GeminiClient(api_key="test-key", transport=httpx.MockTransport(handler)) as client:
+        resp = client.generate(
+            [
+                Message(role="user", content="Tính GPA"),
+                Message(
+                    role="assistant",
+                    content="",
+                    tool_calls=[
+                        ToolCall(
+                            name="compute_gpa",
+                            arguments={"courses": [{"name": "A", "credits": 3, "score10": 9.0}]},
+                            thought_signature="sig-1",
+                        )
+                    ],
+                ),
+                Message(role="tool", content='{"gpa4": 3.8}', name="compute_gpa"),
+            ],
+            tools=None,
+        )
+
+    assert resp.text == "Kết luận cuối cùng."
+    body = captured_bodies[0]
+    assert "tools" not in body
+    # No orphaned functionCall or functionResponse parts when tools is omitted
+    for turn in body["contents"]:
+        assert turn["role"] in ("user", "model")
+        for part in turn["parts"]:
+            assert "functionCall" not in part
+            assert "functionResponse" not in part
+            assert isinstance(part.get("text"), str)
+    joined_text = " ".join(p["text"] for t in body["contents"] for p in t["parts"])
+    assert "3.8" in joined_text
