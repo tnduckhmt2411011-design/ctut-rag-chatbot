@@ -84,6 +84,9 @@ export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindow
   }, [externalDraft]);
 
   useEffect(() => {
+    if (messages.length === 0) {
+      return;
+    }
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length]);
 
@@ -352,7 +355,7 @@ export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindow
             ref={textareaRef}
             id="chat-question-input"
             className="textarea-input"
-            rows={3}
+            rows={2}
             maxLength={1000}
             placeholder="Nhập câu hỏi về quy chế đào tạo, học phí, học bổng, thủ tục CTUT..."
             value={question}

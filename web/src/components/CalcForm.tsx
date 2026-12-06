@@ -200,7 +200,7 @@ export function CalcForm() {
               <h2>Danh sách học phần</h2>
               <button type="button" className="btn-secondary" onClick={addRow}>
                 <PlusIcon size={16} />
-                <span>+ Thêm học phần</span>
+                <span>Thêm học phần</span>
               </button>
             </div>
 
