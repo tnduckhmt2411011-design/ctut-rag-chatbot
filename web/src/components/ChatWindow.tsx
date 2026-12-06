@@ -100,6 +100,12 @@ export function ChatWindow() {
         controller.signal,
       );
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        return;
+      }
       const msg =
         err instanceof Error && err.message
           ? err.message
@@ -111,8 +117,10 @@ export function ChatWindow() {
         ),
       );
     } finally {
-      setIsStreaming(false);
-      abortRef.current = null;
+      if (abortRef.current === controller) {
+        setIsStreaming(false);
+        abortRef.current = null;
+      }
     }
   };
 
@@ -130,6 +138,7 @@ export function ChatWindow() {
 
   const handleReset = () => {
     abortRef.current?.abort();
+    abortRef.current = null;
     setMessages([]);
     setSessionId(null);
     setErrorBanner(null);

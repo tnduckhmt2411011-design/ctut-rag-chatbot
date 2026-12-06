@@ -414,4 +414,4 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - Luôn hiển thị dải nhắc *"Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường."* ở cả hai tab; modal nguồn kiểm tra giao thức `http:`/`https:` trước khi tạo liên kết mở tài liệu gốc và gán nhãn `"liên quan"` cho nguồn `cited=false`.
 - **Kiểm thử & Ảnh chụp màn hình:**
   - Backend TDD: `tests/api/test_stream.py` (`5` tests) + `tests/api/test_feedback.py` (`5` tests).
-  - Frontend TDD (`web/tests/chat.spec.ts`): `8/8` kịch bản Playwright Chromium PASSED (`0` `console.error`, `0` `pageerror`, `0` tràn ngang ở mobile `390x844`), `npx tsc --noEmit` & `npm run build` sạch; ảnh chụp sản phẩm production lưu tại `docs/screenshots/{chat-desktop,calc-desktop,chat-mobile}.png`.
+  - Frontend TDD (`web/tests/chat.spec.ts`): `11/11` kịch bản Playwright Chromium PASSED (`0` `console.error`, `0` `pageerror`, `0` tràn ngang ở mobile `390x844`, kiểm thử abort khi reset, chunk CRLF tách đôi và trạng thái loại trừ `CalcForm`), `npx tsc --noEmit` & `npm run build` sạch; ảnh chụp sản phẩm production lưu tại `docs/screenshots/{chat-desktop,calc-desktop,chat-mobile}.png`.

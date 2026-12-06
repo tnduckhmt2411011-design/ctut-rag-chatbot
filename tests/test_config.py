@@ -134,3 +134,13 @@ def test_rerank_model_none_and_blank_normalized(
     settings = Settings(_env_file=None)
     assert settings.rerank_model is None
     assert Settings(_env_file=None, rerank_model="").rerank_model is None
+
+
+def test_cors_origins_env_override_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_settings_env(monkeypatch)
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        " https://a.example/ , https://b.example , https://a.example , ",
+    )
+    settings = Settings(_env_file=None)
+    assert settings.cors_origin_list() == ["https://a.example", "https://b.example"]

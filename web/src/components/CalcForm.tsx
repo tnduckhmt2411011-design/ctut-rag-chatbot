@@ -332,7 +332,15 @@ export function CalcForm() {
                         <td>{item.name}</td>
                         <td>{item.credits}</td>
                         <td>{item.letter ?? "–"}</td>
-                        <td>{item.point4 !== null ? item.point4.toFixed(1) : "Loại trừ"}</td>
+                        <td>
+                          {!item.counted
+                            ? item.reason === "superseded_retake"
+                              ? "Học lại (bỏ qua)"
+                              : "Loại trừ"
+                            : item.point4 !== null
+                              ? item.point4.toFixed(1)
+                              : "Loại trừ"}
+                        </td>
                       </tr>
                     ))}
                   </tbody>

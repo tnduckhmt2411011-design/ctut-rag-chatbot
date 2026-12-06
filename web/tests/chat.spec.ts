@@ -263,3 +263,114 @@ test("responsive_mobile_layout_has_no_overflow", async ({ page }) => {
   );
   expect(hasHorizontalOverflow).toBe(false);
 });
+
+test("calc_form_displays_excluded_and_superseded_status", async ({ page }) => {
+  await page.route("**/tools/gpa", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        gpa4: 3.8,
+        total_credits: 3,
+        classification: "Xuất sắc",
+        breakdown: [
+          { name: "Giải tích 1", credits: 3, letter: "A", point4: 3.8, counted: true },
+          {
+            name: "Giáo dục thể chất 1",
+            credits: 1,
+            letter: "B",
+            point4: 3.0,
+            counted: false,
+            reason: "excluded_category",
+          },
+          {
+            name: "Toán rời rạc",
+            credits: 3,
+            letter: "C",
+            point4: 2.0,
+            counted: false,
+            reason: "superseded_retake",
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await page.getByLabel("Tên học phần 1").fill("Giải tích 1");
+  await page.getByLabel("Số tín chỉ 1").fill("3");
+  await page.getByLabel("Điểm hệ 10 1").fill("8.5");
+  await page.getByRole("button", { name: "Tính GPA" }).click();
+
+  await expect(page.getByRole("cell", { name: "Loại trừ" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Học lại (bỏ qua)" })).toBeVisible();
+});
+
+test("reset_during_stream_aborts_without_error_banner", async ({ page }) => {
+  await page.addInitScript(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/chat/stream")) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("signal is aborted without reason", "AbortError"));
+          });
+        });
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Hỏi quy chế đang stream?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByRole("button", { name: "Đang trả lời..." })).toBeVisible();
+
+  await page.getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
+  await page.waitForTimeout(150);
+  await expect(page.locator(".error-banner")).toHaveCount(0);
+  await expect(page.getByText(/aborted/i)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Gửi câu hỏi" })).toBeVisible();
+});
+
+test("handles_crlf_split_across_sse_chunks", async ({ page }) => {
+  await page.addInitScript(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/chat/stream")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode('event: token\r\ndata: {"text":"Xin "}\r\n\r'));
+            setTimeout(() => {
+              controller.enqueue(
+                encoder.encode(
+                  '\nevent: token\r\ndata: {"text":"chào!"}\r\n\r\n' +
+                    'event: done\r\ndata: {"session_id":"s1","message_id":"m1","refused":false}\r\n\r\n',
+                ),
+              );
+              controller.close();
+            }, 30);
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+          }),
+        );
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Test chunk CRLF?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByText("Xin chào!")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hữu ích" })).toBeVisible();
+});

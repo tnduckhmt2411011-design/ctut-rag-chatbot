@@ -130,14 +130,14 @@ export async function streamChat(
     if (done) {
       break;
     }
-    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+    buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, "\n");
     const frames = buffer.split("\n\n");
     buffer = frames.pop() ?? "";
     for (const frame of frames) {
       dispatchSseFrame(frame, callbacks);
     }
   }
-  const trailing = buffer + decoder.decode().replace(/\r\n/g, "\n");
+  const trailing = (buffer + decoder.decode()).replace(/\r\n/g, "\n");
   if (trailing.trim()) {
     for (const frame of trailing.split("\n\n")) {
       dispatchSseFrame(frame, callbacks);
