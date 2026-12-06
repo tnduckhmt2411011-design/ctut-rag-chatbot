@@ -115,7 +115,7 @@ def _parse_safe_int(token: str) -> int | None:
     significant = stripped.lstrip("0")
     if len(significant) > _MAX_INDEX_DIGITS:
         return None
-    return int(stripped)
+    return 0 if not significant else int(significant)
 
 
 def extract_cited_indices(text: str, max_index: int) -> list[int]:

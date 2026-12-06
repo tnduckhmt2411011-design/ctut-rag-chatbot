@@ -538,8 +538,15 @@ def test_pipeline_rejects_empty_question() -> None:
 
 def test_extract_cited_indices_handles_spaces_ranges_and_huge_numbers() -> None:
     huge = "9" * 5000
-    text = f"Theo [ 1 ], kết hợp [2-4], [4–5], bỏ [3-1], bỏ [2-9], bỏ [{huge}]."
+    many_zeros = "0" * 5000
+    padded_one = f"{'0' * 5000}1"
+    text = (
+        f"Theo [ 1 ], kết hợp [2-4], [4–5], bỏ [3-1], bỏ [2-9], "
+        f"bỏ [{huge}], bỏ [{many_zeros}], nhận [{padded_one}]."
+    )
     assert extract_cited_indices(text, max_index=5) == [1, 2, 3, 4, 5]
+
+    assert extract_cited_indices(f"Theo [{padded_one}] và [{many_zeros}].", max_index=3) == [1]
 
 
 def test_snippet_preserves_word_at_exact_boundary_and_strips_duplicate_title_header() -> None:
