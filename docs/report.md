@@ -220,3 +220,37 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - **Important `I1`–`I4`:** Ném `LLMError` khi LLM trả chuỗi rỗng (HTTP `503` thay vì nhầm sang `REFUSAL_TEXT`); gắn custom `RequestValidationError` handler lọc bỏ `"input"`/`"ctx"` trên HTTP `422`; đổi thứ tự `lifespan` gọi `make_client(cfg)` trước khi mở `Embedder`/`VectorStore` và đặt lại `app.state.pipeline = None` khi shutdown; bổ sung test offline cho nhánh `reranker`, `lifespan` thật, lỗi `422` và điểm `NaN`/`Inf`.
   - **Minor `m1`–`m4`:** Hỗ trợ trích dẫn `[ 1 ]`, dải `[a-b]`/`[a–b]` và bảo vệ số lớn trong `extract_cited_indices`; sửa ranh giới cắt từ và bỏ tiền tố lặp tiêu đề trong `_make_snippet`; từ chối tường minh `bool` cho `min_score`/`top_k`/`rerank_candidates`/`cohort`; bổ sung `Ban hành: YYYY-MM-DD` vào `format_context()` và tiêu đề H1 cho phần báo cáo Task 7.
   - **Kiểm chứng sau gia cố:** `tests/generation` + `tests/api` → **`30 passed`**, toàn bộ suite → **`197 passed`**, `ruff check .` → **`All checks passed!`**, `validate_manifest.py` OK.
+
+---
+
+# Báo cáo Gold Set, Bộ Đánh Giá & Baseline (`PBI-08` / Task 8)
+
+## 9. Gold set, bộ đánh giá 3 giai đoạn và kết quả Baseline (Task 8)
+
+- **Phạm vi triển khai bộ đánh giá (`eval/`):**
+  - `eval/{metrics.py,cache.py,judge.py,run_eval.py}`: Cài đặt đầy đủ `is_retrieval_eligible`, `ref_matches_chunk` (chuẩn hóa NFC, không phân biệt hoa/thường, bền vững khi rechunk ở `max_tokens ∈ {300, 500, 800}`), `recall_at_k`, `reciprocal_rank`, `refusal_accuracy` (kèm thống kê `true_refusals`/`false_refusals`), `tool_call_correct`, `judge_faithfulness`, `judge_agreement`, `CachingLLM` (JSONL cache theo `model_id` + `messages` + `tools` và rate limiter `--max-rpm`), cùng CLI 3 giai đoạn tách tiến trình (`--stage retrieve`, `--stage generate`, `--stage score`, khóa chéo backend giữa `generator` và `judge`, chỉ ném `LLMError` khi lỗi API/mạng thay vì nuốt lỗi).
+- **Tập chuẩn `eval/goldset.jsonl` (`160` câu, kiểm chứng sạch split & ref):**
+  - **Phân bố split & category:** `112 dev` + `48 test` (`30.0%` giữ kín cho Task 17); `54 policy`, `33 procedure`, `37 out_of_scope` (`23.1%`), `18 calc`, `18 multi_turn`, và `23` biến thể tiếng Việt không dấu (`variant_of != null`, luôn cùng split với câu gốc).
+  - **Nguồn câu hỏi & chống rò rỉ dữ liệu:** Toàn bộ **`45`** câu nguyên văn (plus **`5`** câu làm sạch phạm vi, tổng **`50`** câu nguồn hạt giống từ `eval/questions_seed.txt`) cùng **`19`** biến thể không dấu gắn `split="dev"` (`64/160 = 40.0%` strict, `69/160 = 43.1%` base); **`0`** câu rò rỉ vào `split="test"`; **`0`** lỗi `validate_goldset()` trên `data/index/chunks.jsonl` lẫn khi rechunk động ở `max_tokens = 300, 500, 800`. *(Ghi chú trung thực: bước rà soát chéo `30` câu bởi một người thứ hai được ghi nhận để người dùng/cộng tác viên xác nhận thủ công ngoài phạm vi thực thi tự động).*
+- **Chạy thực nghiệm Baseline tách 3 tiến trình trên `split="dev"` (`git_sha: 27f0082`, `n=112`):**
+  - **Tách tiến trình & RAM:** Chạy lần lượt `--stage retrieve` → `--stage generate` → `--stage score` thành 3 lệnh CLI riêng biệt, kiểm tra `0` tiến trình `uvicorn`/`ollama`/`llama-server` giữa các bước và sau khi hoàn tất.
+  - **Lựa chọn model generator thực chạy:** `gemini-3-flash-preview` chạm trần Free Tier `20 RPD` và `gemini-2.5-flash-lite` trả HTTP `404` trên tài khoản hiện tại → chốt **`gemini/gemini-3.5-flash-lite`** (`--max-rpm 10`), hoàn tất **`112/112`** câu với `0` lỗi API; judge local là `ollama/qwen2.5:7b-instruct`.
+
+| Nhóm đánh giá Baseline (`split=dev`, `e5-small`, `top_k=5`, `min_score=0.35`) | Số câu | Recall@5 | MRR | Ghi chú chi tiết |
+|---|---:|---:|---:|---|
+| **Toàn tập hợp lệ (`eligible`)** | **87** | **48.28%** | **0.3676** | Bỏ qua `25` câu `out_of_scope`; dưới mốc **60% Pivot Gate** |
+| `policy` (có dấu) | 26 | 73.1% | 0.562 | Nhiễu chính từ báo cáo CTĐT trên 7 câu trượt |
+| `procedure` (có dấu) | 18 | 72.2% | 0.520 | Nhiễu từ báo cáo CTĐT và khác biệt từ khóa |
+| `multi_turn` | 12 | 58.3% | 0.458 | Chưa có query rewrite ở Task 8 |
+| `calc` | 12 | 25.0% | 0.208 | `Tool Call Correct = 0.00%` (chưa có tool Task 11–12) |
+| `variant` (không dấu) | 19 | **0.0%** | **0.000** | `e5-small` không xử lý được truy vấn bỏ dấu |
+| `out_of_scope` | 25 | – | – | `Refusal Accuracy = 77.68%` toàn tập (`TP=0/25`, `FP=0`; LLM từ chối mềm `24/25` trong văn bản) |
+| **Độ trễ & Token (`gemini-3.5-flash-lite`)** | 112 | `avg=1.122s` | `p95=1.907s` | `p50=1.058s`; tổng `361,870 in / 19,936 out / 0 thinking` |
+
+- **Kiểm toán tay 40 mẫu Faithfulness & phân tích 20 lỗi đại diện:**
+  - Chấm tay `40` mẫu phân tầng (`seed=42`, quy tắc: mọi khẳng định phải có trong 5 chunk + metadata header; từ chối trung thực khi ngữ cảnh thiếu là `True`): **`manual_faithful = 92.5%` (`37/40`)** (`15/18 = 83.3%` trên nhóm trả lời có nội dung, với `3` lỗi thật là `dev-calc-09`, `dev-seed-45`, `dev-seed-24`). Trong khi đó judge tự động `qwen2.5:7b-instruct` chỉ cho `20.0%` (`8/40`) → **`judge_agreement = 27.5%` (`11/40`, `< 80%`)** (`TP=8, FP=0, FN=29, TN=3`). Ba lỗi cấu trúc ở judge (sẽ sửa ở Task 9 trước khi chấm `hybrid_rerank.md`): thiếu hướng dẫn chấm câu từ chối trong `FAITHFULNESS_SYSTEM_PROMPT`, cắt tại `max_context_chars=6000` làm mất chunk `[3]–[5]`, và `eval/run_eval.py` chưa đính metadata khóa/trang/ngày ban hành vào `row["contexts"]`.
+  - Phân tích `20` lỗi đại diện (`eval/reports/baseline.md`): `5` lỗi bỏ dấu (`dev-var-*`), `4` lỗi ngập báo cáo CTĐT (`37/45` câu miss có `ctdt-bao-cao-tu-danh-gia-*` trong top-5), `2` lỗi thiếu rewrite `multi_turn`, `2` lỗi `calc`, `4` lỗi khoảng trống ngưỡng từ chối `0.35` so với dải cosine OOS `0.8478–0.8912` (gồm `dev-seed-02` trả lời thiếu điều kiện nợ môn/CĐR), và `3` lỗi sinh câu trả lời (`dev-calc-09`, `dev-seed-45`, `dev-seed-24`).
+- **Quyết định chốt KPI & kích hoạt Sprint 3 Pivot Gate:**
+  - Đã cập nhật Bảng KPI Tuần 12 trong `docs/superpowers/specs/2026-12-01-rag-ctut-design.md` (Recall@5 `≥ 75%` toàn tập / `≥ 80%` câu có dấu / `≥ 65%` không dấu, Faithfulness `≥ 85%`, Refusal Accuracy `≥ 85%` với OOS `TP ≥ 80%` và `FP ≤ 10%`, Latency `avg < 6.0s` / `p95 < 10.0s`).
+  - Vì **`Recall@5 baseline (dev) = 48.28% < 60%`**, chính thức **tạm hoãn Task 11–12** và dồn ưu tiên Sprint 4 vào Task 9 (BM25 bỏ dấu + RRF + Cross-Encoder Reranker + hiệu chuẩn `min_score` + sửa 3 lỗi judge harness) và Task 10 (Query Rewrite + mở rộng viết tắt) cho đến khi `Recall@5 (dev) ≥ 60%`.
+
