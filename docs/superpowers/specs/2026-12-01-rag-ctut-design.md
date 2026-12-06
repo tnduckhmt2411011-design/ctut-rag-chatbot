@@ -56,18 +56,18 @@ Chọn **B**: lý do là mục đích học và CV. Hướng A vẫn dùng đư�
 - Host triển khai phải chạy được `bge-m3` + reranker cùng lúc; đo RAM/latency trước khi chọn host.
 
 ## 7. Tiêu chí thành công cuối tuần 12
-> Các con số dưới đây là **mục tiêu tạm *(gợi ý cần kiểm chứng)***, chốt lại sau khi có baseline (cuối tuần 6) trên tập `dev`. Dữ liệu quy chế có bảng và bản scan nên 85–90% có thể quá cao. Mốc tuần 6: nếu Recall@5 baseline (dev) <60% *(ngưỡng gợi ý cần kiểm chứng)* thì hoãn module GPA/học bổng.
+> Các chỉ số dưới đây được **chốt lại sau khi có baseline thực đo cuối tuần 6 trên tập `dev`** (`git_sha: 27f0082`, `n=112`, `Recall@5=47.13%`, chi tiết trong `eval/reports/baseline.md`). Mốc tuần 6 (`Recall@5 < 60%`) đã **kích hoạt Pivot Gate**: hoãn Task 11–12 và dồn ưu tiên Sprint 4 cho Task 9–10 đến khi re-eval `split="dev"` đạt `Recall@5 ≥ 60%`.
 
-| Chỉ số | Mục tiêu *(gợi ý cần kiểm chứng)* |
-|---|---|
-| Gold set | ≥150 câu, ≥20% câu ngoài phạm vi hoặc cần từ chối |
-| Recall@5 | ≥85% *(gợi ý cần kiểm chứng)* |
-| Faithfulness | ≥90% *(gợi ý cần kiểm chứng)* |
-| Từ chối đúng câu ngoài phạm vi | ≥90% *(gợi ý cần kiểm chứng)* |
-| Hàm tính GPA/học bổng | 100% test đúng với ví dụ đối chiếu quy chế (chỉ đối với mục đã có văn bản trong `data/raw/`) |
-| Độ trễ trung bình (bản API) | <6 giây *(gợi ý cần kiểm chứng)* |
-| Người dùng thử | ≥20 sinh viên, điểm hài lòng ≥4/5 *(gợi ý cần kiểm chứng)* |
-| Sản phẩm | URL công khai, README, báo cáo so sánh API vs local, video demo 3–5 phút |
+| Chỉ số | Mục tiêu chốt (đo trên `test` ở Task 17) | Cơ sở thực đo Baseline Tuần 6 (`dev`, `n=112`) |
+|---|---|---|
+| Gold set | **≥ 150 câu**, **≥ 20%** ngoài phạm vi/cần từ chối | **Đạt:** `160` câu (`112 dev` + `48 test`), `23.1%` (`37/160`) ngoài phạm vi |
+| Recall@5 | **≥ 75%** toàn tập hợp lệ (`≥ 80%` câu có dấu `policy`/`procedure`; `≥ 65%` biến thể không dấu) | Baseline: **`47.13%`** (`69.2%` policy, `72.2%` procedure, `58.3%` multi_turn, `25.0%` calc, `0.0%` không dấu) |
+| Faithfulness | **≥ 85%** (sau khi hiệu chuẩn judge đạt `judge_agreement ≥ 80%`, cộng hậu kiểm mẫu tay) | Chấm tay `n=40`: **`92.5%`** (`83.3%` câu có nội dung); auto judge cũ `27.68%` (`agreement=27.5%`) |
+| Từ chối đúng câu ngoài phạm vi | **Refusal Accuracy ≥ 85%** (`OOS hard-refusal TP ≥ 80%`, `FP ≤ 10%` trên điểm reranker) | Baseline cosine (`min_score=0.35`): `77.68%` (`TP=0/25`, `FP=0`; LLM từ chối mềm `24/25`) |
+| Hàm tính GPA/học bổng | **100% test đúng** với ví dụ đối chiếu quy chế (chỉ đối với mục đã có văn bản trong `data/raw/`) | Hoãn triển khai đến khi `Recall@5 (dev) ≥ 60%` theo Pivot Gate |
+| Độ trễ trung bình (bản API) | **avg < 6.0 giây**, **p95 < 10.0 giây** | Baseline API (`gemini-3.5-flash-lite`, chưa rerank): `avg=1.122s`, `p95=1.907s` |
+| Người dùng thử | **≥ 20 sinh viên, điểm hài lòng ≥ 4/5** *(mục tiêu Sprint 6 — cần kiểm chứng ở Task 16–17)* | Đánh giá ở Sprint 6 |
+| Sản phẩm | URL công khai, README, báo cáo so sánh API vs local, video demo 3–5 phút | Đánh giá ở Sprint 6 |
 
 ## 8. Việc để lại cho người xây
 Chi tiết prompt, ngưỡng retrieval, kích thước chunk (xuất phát 300–600 token *(gợi ý cần kiểm chứng)*), giao diện cụ thể, chọn host. Mọi giá trị chọn phải được đo trên tập `dev` của gold set, không chọn theo cảm tính.
