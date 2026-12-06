@@ -601,12 +601,11 @@ def run_generate_stage(
 
     expected_splits = {str(r.get("split")) for r in context_rows if r.get("split") is not None}
     expected_embeds = {
-        str(r.get("embed_model")) for r in context_rows if r.get("embed_model") is not None
+        _resolve_row_str(r, "embed_model", cfg.embed_model) for r in context_rows
     }
     expected_rerank_cands = {
-        _validate_positive_int(r["rerank_candidates"], "rerank_candidates")
+        _resolve_row_positive_int(r, "rerank_candidates", cfg.rerank_candidates)
         for r in context_rows
-        if r.get("rerank_candidates") is not None
     }
     if len(expected_embeds) > 1 or len(expected_rerank_cands) > 1:
         raise ValueError(
@@ -927,8 +926,7 @@ def run_score_stage(
     for row in rows:
         if row.get("split") is not None:
             splits_seen.add(str(row["split"]))
-        row_top_k = row.get("top_k", 5)
-        top_k_seen.add(_validate_positive_int(row_top_k, "top_k"))
+        top_k_seen.add(_resolve_row_positive_int(row, "top_k", 5))
         if row.get("embed_model") is not None:
             embed_seen.add(str(row["embed_model"]))
         if row.get("rerank_candidates") is not None:
@@ -988,7 +986,7 @@ def run_score_stage(
         scored_rows: list[dict[str, Any]] = []
 
         first_row = rows[0]
-        top_k = int(first_row.get("top_k", 5))
+        top_k = _resolve_row_positive_int(first_row, "top_k", 5)
 
         for row in rows:
             cat = str(row.get("category", "policy"))

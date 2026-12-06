@@ -1043,6 +1043,7 @@ def test_resume_checks_embed_rerank_and_handles_explicit_nulls(tmp_path: Path) -
         settings=cfg_a,
     )
     ans_obj = json.loads(null_ans.read_text(encoding="utf-8").splitlines()[0])
+    ans_obj["top_k"] = None
     ans_obj["rerank_candidates"] = None
     ans_obj["embed_model"] = None
     ans_obj["min_score"] = None
@@ -1055,3 +1056,15 @@ def test_resume_checks_embed_rerank_and_handles_explicit_nulls(tmp_path: Path) -
         settings=cfg_a,
     )
     assert score_res["faithfulness"] == pytest.approx(1.0)
+    assert score_res["top_k"] == 5
+
+    # Resuming ans_path (written under model-a) with null_ctx under cfg_b must reject
+    with pytest.raises(ValueError, match="embed_model"):
+        run_generate_stage(
+            null_ctx,
+            ans_path,
+            backend="gemini",
+            top_k=5,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg_b,
+        )
