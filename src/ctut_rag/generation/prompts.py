@@ -1,0 +1,77 @@
+from collections.abc import Sequence
+
+from ctut_rag.llm.base import Message
+from ctut_rag.retrieval.store import RetrievedChunk
+
+REFUSAL_TEXT = (
+    "Tôi không tìm thấy thông tin đủ tin cậy trong các tài liệu công khai của CTUT "
+    "để trả lời câu hỏi này. Bạn vui lòng kiểm tra lại câu hỏi (hoặc chọn đúng khóa học) "
+    "hay liên hệ trực tiếp Phòng Đào tạo / Phòng Công tác sinh viên CTUT để được xác nhận."
+)
+
+SYSTEM_PROMPT = (
+    "Bạn là trợ lý hỏi đáp quy chế, học vụ và chương trình đào tạo của Trường Đại học "
+    "Kỹ thuật – Công nghệ Cần Thơ (CTUT).\n"
+    "Quy tắc bắt buộc:\n"
+    "1. Chỉ sử dụng thông tin trong mục 'Ngữ cảnh tài liệu' được cung cấp; tuyệt đối không "
+    "tự suy đoán hay bịa thêm quy chế, mức điểm, mức học phí hoặc thời hạn.\n"
+    "2. Khi dùng thông tin từ đoạn nào, phải trích dẫn nguồn theo đúng số thứ tự đoạn đó "
+    "dạng [1], [2]... ngay trong câu trả lời.\n"
+    "3. Nêu rõ tên văn bản, Điều/Khoản (nếu có) và khóa tuyển sinh áp dụng (nếu tài liệu "
+    "có quy định theo khóa).\n"
+    "4. Nếu ngữ cảnh được cung cấp không đủ thông tin để trả lời, hãy nói rõ là chưa có đủ "
+    "thông tin trong tài liệu hiện tại.\n"
+    "5. Trả lời bằng tiếng Việt rõ ràng, ngắn gọn và chính xác."
+)
+
+
+def format_cohort_range(cohort_from: int | None, cohort_to: int | None) -> str | None:
+    """Format inclusive admission cohort bounds for prompt metadata display."""
+    if cohort_from is not None and cohort_to is not None:
+        if cohort_from == cohort_to:
+            return f"khóa {cohort_from}"
+        return f"khóa {cohort_from}–{cohort_to}"
+    if cohort_from is not None:
+        return f"từ khóa {cohort_from} trở đi"
+    if cohort_to is not None:
+        return f"đến khóa {cohort_to}"
+    return None
+
+
+def format_context(chunks: Sequence[RetrievedChunk]) -> str:
+    """Format retrieved chunks into numbered citation blocks `[1]`, `[2]`, ..."""
+    blocks: list[str] = []
+    for idx, item in enumerate(chunks, start=1):
+        chunk = item.chunk
+        meta_parts = [chunk.title]
+        if chunk.article:
+            meta_parts.append(chunk.article)
+        if chunk.page is not None:
+            meta_parts.append(f"Trang {chunk.page}")
+        cohort_label = format_cohort_range(chunk.cohort_from, chunk.cohort_to)
+        if cohort_label is not None:
+            meta_parts.append(f"Áp dụng: {cohort_label}")
+        header = f"[{idx}] {' | '.join(meta_parts)}"
+        blocks.append(f"{header}\n{chunk.text.strip()}")
+    return "\n\n".join(blocks)
+
+
+def build_messages(
+    question: str,
+    chunks: Sequence[RetrievedChunk],
+    history: Sequence[Message] | None = None,
+    cohort: int | None = None,
+) -> list[Message]:
+    """Build normalized LLM chat messages containing only retrieved context and safe history."""
+    messages: list[Message] = [Message(role="system", content=SYSTEM_PROMPT)]
+    if history:
+        for msg in history:
+            if msg.role in ("user", "assistant") and msg.content.strip():
+                messages.append(Message(role=msg.role, content=msg.content.strip()))
+
+    parts = [f"Ngữ cảnh tài liệu:\n{format_context(chunks)}"]
+    if cohort is not None:
+        parts.append(f"Khóa tuyển sinh của sinh viên: {cohort}")
+    parts.append(f"Câu hỏi: {question.strip()}")
+    messages.append(Message(role="user", content="\n\n".join(parts)))
+    return messages
