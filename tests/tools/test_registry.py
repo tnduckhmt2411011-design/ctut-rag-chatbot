@@ -150,6 +150,45 @@ def test_run_tool_returns_error_dict_on_invalid_input() -> None:
     )
     assert "error" in bad_args
 
+    # Unexpected extra keys rejected per additionalProperties: False without echoing values
+    extra_top = run_tool(
+        ToolCall(
+            name="compute_gpa",
+            arguments={
+                "courses": [{"name": "Giải tích", "credits": 3, "score10": 9.0}],
+                "extra_flag": "secret-val-9.99",
+            },
+        ),
+        rules,
+    )
+    assert "error" in extra_top
+    assert "secret-val-9.99" not in extra_top["error"]
+
+    extra_course = run_tool(
+        ToolCall(
+            name="compute_gpa",
+            arguments={
+                "courses": [{"name": "Giải tích", "credits": 3, "score10": 9.0, "retake": True}]
+            },
+        ),
+        rules,
+    )
+    assert "error" in extra_course
+
+    extra_sch = run_tool(
+        ToolCall(
+            name="check_scholarship",
+            arguments={
+                "gpa4": 3.8,
+                "conduct_score": 95,
+                "semester_credits": 15,
+                "is_final_semester": True,
+            },
+        ),
+        rules,
+    )
+    assert "error" in extra_sch
+
 
 def test_run_tool_returns_error_dict_on_unverified_rules() -> None:
     unverified_gpa = _synthetic_rules(verified=False)

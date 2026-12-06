@@ -57,8 +57,6 @@ def create_app(
                 app_instance.state.rules = rules
             elif pipeline.rules is not None:
                 app_instance.state.rules = pipeline.rules
-            elif getattr(app_instance.state, "rules", None) is None:
-                app_instance.state.rules = load_rules()
             yield
             return
 

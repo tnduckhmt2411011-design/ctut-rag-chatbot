@@ -5,7 +5,6 @@ from decimal import ROUND_HALF_UP, Decimal
 from ctut_rag.tools.gpa import InvalidInputError
 from ctut_rag.tools.rules import GradingRules, ensure_scholarship_verified
 
-_ONE_DECIMAL = Decimal("0.1")
 _TWO_DECIMALS = Decimal("0.01")
 
 
@@ -23,7 +22,7 @@ def _validate_decimal_bound(
     *,
     lo: Decimal,
     hi: Decimal,
-    quant: Decimal,
+    quant: Decimal | None,
     error_message: str,
 ) -> Decimal:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -31,8 +30,21 @@ def _validate_decimal_bound(
     dec = Decimal(str(value))
     if dec < lo or dec > hi:
         raise InvalidInputError(error_message)
-    rounded = dec.quantize(quant, rounding=ROUND_HALF_UP)
-    return Decimal("0").quantize(quant) if rounded == 0 else rounded
+    if quant is not None:
+        dec = dec.quantize(quant, rounding=ROUND_HALF_UP)
+        if dec == 0:
+            return Decimal("0").quantize(quant)
+        return dec
+    return Decimal("0") if dec == 0 else dec
+
+
+def _format_threshold(value: Decimal) -> str:
+    """Format a threshold decimal preserving precision (at least one decimal place)."""
+    normalized = value.normalize()
+    text = format(normalized, "f")
+    if "." not in text:
+        return f"{text}.0"
+    return text
 
 
 def check_scholarship(
@@ -77,7 +89,7 @@ def check_scholarship(
             min_course_score10,
             lo=Decimal("0"),
             hi=Decimal("10"),
-            quant=_ONE_DECIMAL,
+            quant=None,
             error_message="Điểm thi lần 1 thấp nhất thang 10 phải là số thực trong khoảng [0, 10].",
         )
 
@@ -87,7 +99,7 @@ def check_scholarship(
             min_course_point4,
             lo=Decimal("0"),
             hi=Decimal("4"),
-            quant=_TWO_DECIMALS,
+            quant=None,
             error_message="Điểm thi lần 1 thấp nhất thang 4 phải là số thực trong khoảng [0, 4].",
         )
 
@@ -115,30 +127,43 @@ def check_scholarship(
             f"Điểm rèn luyện chưa đạt mức tối thiểu {lowest.min_conduct} điểm "
             f"(loại {lowest.label})."
         )
-    if (
+
+    score10_threshold_dec = (
+        Decimal(str(sch.min_course_score10)) if sch.min_course_score10 is not None else None
+    )
+    point4_threshold_dec = (
+        Decimal(str(sch.min_course_point4)) if sch.min_course_point4 is not None else None
+    )
+    score10_failed = (
         min_score10_dec is not None
-        and sch.min_course_score10 is not None
-        and min_score10_dec < Decimal(str(sch.min_course_score10))
-    ):
-        threshold_s10 = Decimal(str(sch.min_course_score10)).quantize(
-            _ONE_DECIMAL, rounding=ROUND_HALF_UP
-        )
-        reasons.append(
-            f"Có học phần có điểm thi lần 1 dưới ngưỡng tối thiểu {threshold_s10:.1f} "
-            "(thang điểm 10)."
-        )
-    if (
+        and score10_threshold_dec is not None
+        and min_score10_dec < score10_threshold_dec
+    )
+    point4_failed = (
         min_point4_dec is not None
-        and sch.min_course_point4 is not None
-        and min_point4_dec < Decimal(str(sch.min_course_point4))
-    ):
-        threshold_p4 = Decimal(str(sch.min_course_point4)).quantize(
-            _ONE_DECIMAL, rounding=ROUND_HALF_UP
-        )
+        and point4_threshold_dec is not None
+        and min_point4_dec < point4_threshold_dec
+    )
+    if score10_failed and point4_failed:
+        assert score10_threshold_dec is not None and point4_threshold_dec is not None
         reasons.append(
-            f"Có học phần có điểm thi lần 1 dưới ngưỡng tối thiểu {threshold_p4:.1f} "
-            "(thang điểm 4)."
+            f"Có học phần có điểm thi lần 1 dưới ngưỡng tối thiểu "
+            f"{_format_threshold(score10_threshold_dec)} (thang điểm 10) hoặc dưới "
+            f"{_format_threshold(point4_threshold_dec)} (thang điểm 4)."
         )
+    elif score10_failed:
+        assert score10_threshold_dec is not None
+        reasons.append(
+            f"Có học phần có điểm thi lần 1 dưới ngưỡng tối thiểu "
+            f"{_format_threshold(score10_threshold_dec)} (thang điểm 10)."
+        )
+    elif point4_failed:
+        assert point4_threshold_dec is not None
+        reasons.append(
+            f"Có học phần có điểm thi lần 1 dưới ngưỡng tối thiểu "
+            f"{_format_threshold(point4_threshold_dec)} (thang điểm 4)."
+        )
+
     if has_disciplinary_action:
         reasons.append(
             "Sinh viên bị kỷ luật từ mức khiển trách trở lên không đủ điều kiện xét học bổng."

@@ -29,23 +29,39 @@ def _normalize_course_key(name: str) -> str:
     return _SPACE_RE.sub(" ", unicodedata.normalize("NFC", name).strip()).casefold()
 
 
-def _extract_first_attempt_minimums(
+def _extract_first_attempt_courses(
+    courses: list[Course],
     breakdown: list[dict[str, Any]],
-) -> tuple[float | None, float | None]:
-    """Return lowest first-attempt (score10, point4) across non-excluded courses."""
-    earliest_by_course: dict[str, dict[str, Any]] = {}
-    for entry in breakdown:
-        if entry.get("reason") == "excluded_category":
-            continue
+) -> tuple[list[Course], float, float]:
+    """Validate QĐ 447 Điều 2 attempt=1 presence and return first-attempt courses & floors."""
+    first_indices_by_key: dict[str, int] = {}
+    excluded_keys: set[str] = set()
+    display_name_by_key: dict[str, str] = {}
+    first_entries: list[dict[str, Any]] = []
+
+    for idx, entry in enumerate(breakdown):
         key = _normalize_course_key(str(entry["name"]))
-        prev = earliest_by_course.get(key)
-        if prev is None or int(entry["attempt"]) < int(prev["attempt"]):
-            earliest_by_course[key] = entry
-    if not earliest_by_course:
-        return None, None
-    min_score10 = min(float(item["rounded_score10"]) for item in earliest_by_course.values())
-    min_point4 = min(float(item["point4"]) for item in earliest_by_course.values())
-    return min_score10, min_point4
+        display_name_by_key.setdefault(key, str(entry["name"]))
+        if entry.get("reason") == "excluded_category":
+            excluded_keys.add(key)
+            continue
+        if int(entry["attempt"]) == 1:
+            first_indices_by_key[key] = idx
+            first_entries.append(entry)
+
+    for key, display_name in display_name_by_key.items():
+        if key in excluded_keys:
+            continue
+        if key not in first_indices_by_key:
+            raise InvalidInputError(
+                f"Môn '{display_name}' thiếu điểm thi lần thứ nhất (attempt=1) "
+                "để xét học bổng theo QĐ 447/2025."
+            )
+
+    first_courses = [courses[idx] for idx in sorted(first_indices_by_key.values())]
+    min_score10 = min(float(entry["rounded_score10"]) for entry in first_entries)
+    min_point4 = min(float(entry["point4"]) for entry in first_entries)
+    return first_courses, min_score10, min_point4
 
 
 class CourseInput(BaseModel):
@@ -160,10 +176,16 @@ def tools_scholarship(
     """Compute GPA and check scholarship eligibility deterministically without calling any LLM."""
     try:
         ensure_scholarship_verified(rules)
-        gpa_result = compute_gpa(_to_courses(payload.courses), rules)
-        min_score10, min_point4 = _extract_first_attempt_minimums(gpa_result.breakdown)
+        all_courses = _to_courses(payload.courses)
+        full_gpa = compute_gpa(all_courses, rules)
+        first_courses, min_score10, min_point4 = _extract_first_attempt_courses(
+            all_courses,
+            full_gpa.breakdown,
+        )
+        # QĐ 447/2025 Điều 2 khoản 1 uses first-attempt course scores only (not highest retakes).
+        scholarship_gpa = compute_gpa(first_courses, rules)
         sch_result = check_scholarship(
-            gpa_result.gpa4,
+            scholarship_gpa.gpa4,
             payload.conduct_score,
             payload.semester_credits,
             rules,

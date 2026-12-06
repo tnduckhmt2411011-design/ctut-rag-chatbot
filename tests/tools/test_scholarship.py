@@ -125,6 +125,39 @@ def test_scholarship_ineligible_lists_reasons() -> None:
     assert len(low_point4.reasons) == 1
     assert "1.5" in low_point4.reasons[0]
 
+    # Simultaneous score10 < 5.0 and point4 < 1.5 merges into one QĐ 447 reason
+    both_low = check_scholarship(
+        3.40, 90, 16, rules, min_course_score10=4.2, min_course_point4=1.0
+    )
+    assert both_low.eligible is False
+    assert len(both_low.reasons) == 1
+    assert "5.0" in both_low.reasons[0] and "1.5" in both_low.reasons[0]
+
+    # Exact comparison without rounding 1.499 -> 1.50 or 4.99 -> 5.0
+    assert check_scholarship(3.80, 95, 15, rules, min_course_point4=1.499).eligible is False
+    assert check_scholarship(3.80, 95, 15, rules, min_course_point4=1.495).eligible is False
+    assert check_scholarship(3.80, 95, 15, rules, min_course_score10=4.99).eligible is False
+
+    # Custom 2-decimal threshold preserves exact precision (1.75 not 1.8)
+    base_sch = rules.scholarship
+    assert base_sch is not None
+    custom_rules = _synthetic_rules(
+        scholarship=ScholarshipRules(
+            source_doc_id=base_sch.source_doc_id,
+            conduct_source_doc_id=base_sch.conduct_source_doc_id,
+            article=base_sch.article,
+            cohort_applicable=base_sch.cohort_applicable,
+            verified=True,
+            min_semester_credits=12,
+            min_course_score10=5.0,
+            min_course_point4=1.75,
+            tiers=base_sch.tiers,
+        )
+    )
+    res_p4_custom = check_scholarship(3.60, 90, 15, custom_rules, min_course_point4=1.60)
+    assert res_p4_custom.eligible is False
+    assert "1.75" in res_p4_custom.reasons[0]
+
     # Disciplinary action
     disciplined = check_scholarship(3.80, 92, 16, rules, has_disciplinary_action=True)
     assert disciplined.eligible is False

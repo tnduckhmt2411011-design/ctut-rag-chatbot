@@ -239,8 +239,13 @@ def test_pipeline_stops_after_three_tool_rounds() -> None:
     assert len(llm_recovers.calls) == 4
     assert all(tools is not None for _, tools in llm_recovers.calls[:3])
     assert llm_recovers.calls[3][1] is None
+    # Before round 4, 3 tool rounds occurred
+    assert sum(1 for m in llm_recovers.calls[2][0] if m.role == "tool") == 2
+    # Turn 4 (tools=None) flattens tool turns into plain text so Gemini does not reject
+    # functionCall/functionResponse parts without active `tools` declarations.
     final_msgs = llm_recovers.calls[3][0]
-    assert sum(1 for m in final_msgs if m.role == "tool") == 3
+    assert not any(m.role == "tool" or m.tool_calls for m in final_msgs)
+    assert any("check_scholarship" in m.content and "Giỏi" in m.content for m in final_msgs)
 
     # Case B: Pathological LLM keeps emitting tool calls with empty text forever
     llm_infinite = _ScriptedLLM([tool_resp])
@@ -255,7 +260,7 @@ def test_pipeline_stops_after_three_tool_rounds() -> None:
     # Stopped after 3 tool rounds + 1 forced text-only turn (never executed a 4th tool round)
     assert len(llm_infinite.calls) == 4
     assert llm_infinite.calls[3][1] is None
-    assert sum(1 for m in llm_infinite.calls[3][0] if m.role == "tool") == 3
+    assert not any(m.role == "tool" or m.tool_calls for m in llm_infinite.calls[3][0])
 
 
 def test_system_prompt_instructs_tool_use_and_clarification() -> None:

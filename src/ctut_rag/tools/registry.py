@@ -128,6 +128,31 @@ TOOL_SPECS: list[ToolSpec] = [
 ]
 
 
+_ALLOWED_COMPUTE_GPA_KEYS = frozenset({"courses"})
+_ALLOWED_COURSE_KEYS = frozenset({"name", "credits", "score10", "category", "attempt"})
+_ALLOWED_SCHOLARSHIP_KEYS = frozenset(
+    {
+        "gpa4",
+        "conduct_score",
+        "semester_credits",
+        "min_course_score10",
+        "min_course_point4",
+        "has_disciplinary_action",
+    }
+)
+
+
+def _reject_extra_keys(
+    mapping: Mapping[Any, Any],
+    allowed: frozenset[str],
+    *,
+    error_message: str,
+) -> None:
+    for key in mapping:
+        if not isinstance(key, str) or key not in allowed:
+            raise InvalidInputError(error_message)
+
+
 def _coerce_tool_int(value: object, *, error_message: str) -> int:
     """Accept exact ints or whole-number JSON floats (e.g. ``3.0``); reject bools/fractions."""
     if isinstance(value, bool):
@@ -155,6 +180,11 @@ def _parse_courses(raw_courses: object) -> list[Course]:
     for idx, item in enumerate(raw_courses, start=1):
         if not isinstance(item, Mapping):
             raise InvalidInputError(f"Mục học phần thứ {idx} phải là đối tượng JSON.")
+        _reject_extra_keys(
+            item,
+            _ALLOWED_COURSE_KEYS,
+            error_message=f"Mục học phần thứ {idx} chứa tham số không được hỗ trợ.",
+        )
         name = item.get("name")
         if not isinstance(name, str) or not name.strip():
             raise InvalidInputError(f"Tên học phần thứ {idx} không được rỗng.")
@@ -212,9 +242,19 @@ def run_tool(call: ToolCall, rules: GradingRules) -> dict[str, Any]:
 
     try:
         if tool_name == "compute_gpa":
+            _reject_extra_keys(
+                call.arguments,
+                _ALLOWED_COMPUTE_GPA_KEYS,
+                error_message="Tham số của công cụ compute_gpa chứa trường không được hỗ trợ.",
+            )
             courses = _parse_courses(call.arguments.get("courses"))
             return asdict(compute_gpa(courses, rules))
 
+        _reject_extra_keys(
+            call.arguments,
+            _ALLOWED_SCHOLARSHIP_KEYS,
+            error_message="Tham số của công cụ check_scholarship chứa trường không được hỗ trợ.",
+        )
         gpa4 = _coerce_tool_float(
             call.arguments.get("gpa4"),
             error_message="Điểm trung bình học kỳ (GPA thang 4) phải là số thực trong [0, 4].",

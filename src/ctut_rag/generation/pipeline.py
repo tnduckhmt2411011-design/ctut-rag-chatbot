@@ -302,6 +302,7 @@ class RagPipeline:
             return self.llm.generate(messages)
 
         conversation = list(messages)
+        tool_summaries: list[str] = []
         for _ in range(self.max_tool_rounds):
             response = self.llm.generate(conversation, tools=TOOL_SPECS)
             if not response.tool_calls:
@@ -315,12 +316,29 @@ class RagPipeline:
             )
             for call in response.tool_calls:
                 tool_result = run_tool(call, self.rules)
+                result_json = json.dumps(tool_result, ensure_ascii=False)
+                tool_summaries.append(f"- {call.name}: {result_json}")
                 conversation.append(
                     Message(
                         role="tool",
-                        content=json.dumps(tool_result, ensure_ascii=False),
+                        content=result_json,
                         name=call.name,
                     )
                 )
-        # Exhausted max_tool_rounds: request a final text-only synthesis with tools disabled.
-        return self.llm.generate(conversation, tools=None)
+        # Exhausted max_tool_rounds: flatten tool outputs into plain text on a fresh final turn
+        # so backends like Gemini do not reject functionCall/functionResponse without `tools`.
+        summary_block = "\n".join(tool_summaries)
+        final_messages = list(messages)
+        synthesis_note = (
+            "Kết quả đã tính từ các công cụ hệ thống (không gọi thêm công cụ):\n"
+            f"{summary_block}\n"
+            "Hãy tổng hợp câu trả lời cuối cùng bằng tiếng Việt dựa trên kết quả trên."
+        )
+        if final_messages and final_messages[-1].role == "user":
+            final_messages[-1] = Message(
+                role="user",
+                content=f"{final_messages[-1].content}\n\n{synthesis_note}",
+            )
+        else:
+            final_messages.append(Message(role="user", content=synthesis_note))
+        return self.llm.generate(final_messages, tools=None)

@@ -220,7 +220,7 @@ def test_tools_scholarship_endpoint_matches_function_result() -> None:
                 "semester_credits": 12,
             },
         )
-        # Course with score < 5.0 triggers QĐ 447 Điều 2 khoản 1 ineligibility
+        # Course with score < 5.0 triggers QĐ 447 Điều 2 khoản 1 ineligibility (single reason)
         resp_low_course = client.post(
             "/tools/scholarship",
             json={
@@ -244,7 +244,76 @@ def test_tools_scholarship_endpoint_matches_function_result() -> None:
     assert resp_low_course.status_code == 200
     assert resp_low_course.json()["eligible"] is False
     assert resp_low_course.json()["tier"] is None
-    assert any("5.0" in r for r in resp_low_course.json()["reasons"])
+    assert len(resp_low_course.json()["reasons"]) == 1
+    assert "5.0" in resp_low_course.json()["reasons"][0]
+    assert "4.2" not in resp_low_course.json()["reasons"][0]
+
+
+def test_tools_scholarship_uses_first_attempt_only_and_requires_attempt_1() -> None:
+    rules = _synthetic_rules()
+    llm = _ExplodingLLM()
+    pipeline = RagPipeline(retriever=_EmptyRetriever(), llm=llm, min_score=0.05, rules=rules)
+    app = create_app(pipeline=pipeline, rules=rules)
+
+    with TestClient(app) as client:
+        # Attempt 1 is 5.0 (D+ -> 1.5), attempt 2 retake is 9.5 (A+ -> 4.0);
+        # second course attempt 1 is 9.5 (A+ -> 4.0).
+        # Cumulative highest would be 4.00 (Xuất sắc), but QĐ 447 Điều 2 khoản 1 uses
+        # first-attempt scores only: (3*1.5 + 3*4.0) / 6 = 2.75 (Khá).
+        resp_retake = client.post(
+            "/tools/scholarship",
+            json={
+                "courses": [
+                    {"name": "Toán cao cấp", "credits": 3, "score10": 5.0, "attempt": 1},
+                    {"name": "Toán cao cấp", "credits": 3, "score10": 9.5, "attempt": 2},
+                    {"name": "Vật lý", "credits": 3, "score10": 9.5, "attempt": 1},
+                ],
+                "conduct_score": 95,
+                "semester_credits": 15,
+            },
+        )
+        # Missing attempt=1 for a non-excluded course -> 422 without leaking scores
+        resp_missing_a1 = client.post(
+            "/tools/scholarship",
+            json={
+                "courses": [
+                    {"name": "Toán cao cấp", "credits": 3, "score10": 9.5, "attempt": 2},
+                    {"name": "Vật lý", "credits": 3, "score10": 9.5, "attempt": 1},
+                ],
+                "conduct_score": 95,
+                "semester_credits": 15,
+            },
+        )
+
+    assert resp_retake.status_code == 200
+    assert resp_retake.json() == {"eligible": True, "tier": "Khá", "reasons": []}
+    assert resp_missing_a1.status_code == 422
+    assert "Toán cao cấp" in resp_missing_a1.json()["detail"]
+    assert "9.5" not in resp_missing_a1.text
+    assert llm.called is False
+
+
+def test_injected_pipeline_create_app_never_loads_rules_from_disk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _forbid_disk_rules() -> GradingRules:
+        raise AssertionError("create_app(pipeline=...) không được đọc rules từ đĩa.")
+
+    monkeypatch.setattr("ctut_rag.api.main.load_rules", _forbid_disk_rules)
+    llm = _ExplodingLLM()
+    pipeline = RagPipeline(retriever=_EmptyRetriever(), llm=llm, min_score=0.05)
+    app = create_app(pipeline=pipeline)
+
+    with TestClient(app) as client:
+        assert client.get("/health").status_code == 200
+    assert app.state.pipeline is pipeline
+    assert getattr(app.state, "rules", None) is None
+
+    # When pipeline carries rules, app.state.rules is eagerly wired even before lifespan entry
+    rules = _synthetic_rules()
+    p_with_rules = RagPipeline(retriever=_EmptyRetriever(), llm=llm, min_score=0.05, rules=rules)
+    app_eager = create_app(pipeline=p_with_rules)
+    assert app_eager.state.rules is rules
 
 
 def test_tools_unverified_rules_return_501() -> None:
