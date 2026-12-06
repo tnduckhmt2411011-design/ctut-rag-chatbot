@@ -704,7 +704,7 @@ test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ pa
             sources: [
               {
                 doc_id: "doc_super_long_identifier_without_spaces_for_narrow_screens_320px",
-                title: "Quy chế đào tạo trình độ đại học 2025",
+                title: "Quy_che_dao_tao_trinh_do_dai_hoc_CTUT_2025_phien_ban_hop_nhat_khong_ngat_tu",
                 article: "Điều 9",
                 page: 10,
                 source_url: "https://ctuet.edu.vn/qc-336.pdf",
@@ -744,12 +744,17 @@ test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ pa
   });
 
   await page.goto("/");
+  const cohortBox = await page.getByLabel("Chọn khóa").boundingBox();
+  expect(cohortBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
   await page.getByLabel("Câu hỏi của bạn").fill("Học bổng?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
 
   await expect(page.getByRole("button", { name: "Hữu ích" })).toBeVisible();
   const helpfulBox = await page.getByRole("button", { name: "Hữu ích" }).boundingBox();
+  const commentBox = await page.getByLabel("Góp ý thêm (tùy chọn)").boundingBox();
   expect(helpfulBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(commentBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
   const inlineBtn = page.getByRole("button", { name: "Xem nguồn [1]" });
   await inlineBtn.click();
@@ -757,6 +762,10 @@ test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ pa
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
   await expect(dialog).toHaveAttribute("aria-modal", "true");
+  const modalOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(modalOverflow).toBe(false);
 
   const closeBtn = dialog.getByRole("button", { name: "Đóng" });
   const tab1Box = await dialog.getByRole("button", { name: "Nguồn [1]" }).boundingBox();
@@ -794,6 +803,8 @@ test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ pa
   await page.getByRole("button", { name: "Xóa học phần 2" }).click();
 
   await page.getByLabel("Tên học phần 1").fill("Giải tích 1");
+  const courseInputBox = await page.getByLabel("Tên học phần 1").boundingBox();
+  expect(courseInputBox?.height ?? 0).toBeGreaterThanOrEqual(44);
   await page.getByLabel("Số tín chỉ 1").fill("3");
   await page.getByLabel("Điểm hệ 10 1").fill("8.2");
   await page.getByRole("button", { name: "Tính GPA" }).click();
@@ -875,6 +886,77 @@ test("post_token_stream_error_preserves_partial_answer_and_respects_reduced_moti
       .map((el) => Number(el.tagName.slice(1))),
   );
   expect(headingLevels).toEqual([1, 2, 3]);
+});
+
+test("short_desktop_keeps_composer_visible_and_feedback_error_uses_danger_tone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1100, height: 640 });
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "#### Mục đầu tiên\n\nNội dung quy chế [1]." } },
+        {
+          event: "sources",
+          data: {
+            sources: [
+              {
+                doc_id: "qd-336",
+                title: "Quy chế đào tạo CTUT 2025",
+                article: "Điều 9",
+                page: 10,
+                source_url: "https://ctuet.edu.vn/qd-336.pdf",
+                snippet: "Quy định chi tiết.",
+                cited: true,
+              },
+            ],
+          },
+        },
+        {
+          event: "done",
+          data: { session_id: "s-short", message_id: "m-short", refused: false },
+        },
+      ]),
+    });
+  });
+  await page.route("**/feedback", async (route) => {
+    await route.fulfill({
+      status: 500,
+      contentType: "application/json",
+      body: JSON.stringify({ detail: "Lỗi máy chủ khi lưu góp ý." }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Hỏi về Điều 9?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByRole("heading", { name: "Mục đầu tiên" })).toBeVisible();
+  await page.getByRole("button", { name: "Xem nguồn [1]" }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+
+  // Ensure composer remains unclipped inside 1100x640 desktop shell even with drawer open
+  const composerBox = await page.locator(".composer-form").boundingBox();
+  const submitBox = await page.getByRole("button", { name: "Gửi câu hỏi" }).boundingBox();
+  expect(composerBox).not.toBeNull();
+  expect(submitBox).not.toBeNull();
+  expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(640);
+  expect(submitBox!.y + submitBox!.height).toBeLessThanOrEqual(640);
+
+  // Ensure leading #### clamps cleanly to h3 under h2 (followed by CitationDrawer h2)
+  const headingLevels = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#panel-chat h1, #panel-chat h2, #panel-chat h3, #panel-chat h4, aside h1"))
+      .filter((el) => !el.closest("[hidden]"))
+      .map((el) => Number(el.tagName.slice(1))),
+  );
+  expect(headingLevels).toEqual([1, 2, 3, 2]);
+
+  await page.getByRole("button", { name: "Hữu ích" }).click();
+  const errStatus = page.locator(".feedback-status-error");
+  await expect(errStatus).toBeVisible();
+  await expect(errStatus).toContainText("Lỗi máy chủ khi lưu góp ý.");
 });
 
 

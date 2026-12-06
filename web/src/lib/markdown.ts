@@ -246,6 +246,7 @@ export function parseMarkdownBlocks(input: string, maxSources = 0): MarkdownBloc
   const normalized = input.replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const blocks: MarkdownBlock[] = [];
+  let seenH3 = false;
   let i = 0;
 
   while (i < lines.length) {
@@ -258,7 +259,10 @@ export function parseMarkdownBlocks(input: string, maxSources = 0): MarkdownBloc
     const headingMatch = HEADING_RE.exec(line.trim());
     if (headingMatch) {
       const hashes = headingMatch[1].length;
-      const level: 3 | 4 = hashes >= 4 ? 4 : 3;
+      const level: 3 | 4 = hashes >= 4 && seenH3 ? 4 : 3;
+      if (level === 3) {
+        seenH3 = true;
+      }
       blocks.push({
         type: "heading",
         level,

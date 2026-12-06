@@ -109,7 +109,7 @@ export function CitationDrawer({
       onClick={(e) => e.stopPropagation()}
     >
       <div className="modal-header">
-        <div>
+        <div className="modal-heading-group">
           <span
             className={`source-badge ${activeSource.cited ? "badge-cited" : "badge-related"}`}
           >

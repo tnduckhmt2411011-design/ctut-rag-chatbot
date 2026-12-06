@@ -116,3 +116,14 @@ test("handles incomplete streaming markdown (**bold, *italic, backtick) graceful
   const tokens = parseInlineTokens("Đang gõ **chưa đóng và *nghiêng và `mã", 1);
   assert.deepEqual(tokens, [{ type: "text", text: "Đang gõ **chưa đóng và *nghiêng và `mã" }]);
 });
+
+test("clamps leading h4 heading to level 3 until an h3 has appeared", () => {
+  const src = ["#### Mục nhỏ đầu tiên", "", "#### Mục con tiếp theo"].join("\n");
+  const blocks = parseMarkdownBlocks(src, 0);
+  assert.equal(blocks[0]?.type, "heading");
+  assert.equal(blocks[1]?.type, "heading");
+  if (blocks[0]?.type === "heading" && blocks[1]?.type === "heading") {
+    assert.equal(blocks[0].level, 3);
+    assert.equal(blocks[1].level, 4);
+  }
+});

@@ -439,7 +439,7 @@ button {
 
 .chat-log {
   flex: 1;
-  min-height: 220px;
+  min-height: 0;
   overflow-y: auto;
   background: transparent;
   border: none;
@@ -880,8 +880,19 @@ button {
 .feedback-status {
   margin: 6px 0 0;
   font-size: 0.84rem;
-  color: var(--color-pass);
   font-weight: 600;
+}
+
+.feedback-status-pass {
+  color: var(--color-pass);
+}
+
+.feedback-status-muted {
+  color: var(--color-accent-ink);
+}
+
+.feedback-status-error {
+  color: var(--color-danger);
 }
 
 /* Composer */
@@ -1092,6 +1103,10 @@ button:disabled {
   white-space: nowrap;
 }
 
+.modal-heading-group {
+  min-width: 0;
+}
+
 .modal-title {
   margin: 8px 0 0;
   font-family: var(--font-family-display);
@@ -1099,6 +1114,7 @@ button:disabled {
   font-weight: 700;
   line-height: 1.35;
   color: var(--color-ink);
+  overflow-wrap: anywhere;
 }
 
 .modal-meta-row {
@@ -1637,6 +1653,12 @@ button:disabled {
   .textarea-input,
   .feedback-comment-input {
     font-size: 16px;
+  }
+
+  .text-input,
+  .select-input,
+  .feedback-comment-input {
+    min-height: 45px;
   }
 
   .tab-nav {

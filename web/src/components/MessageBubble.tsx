@@ -112,7 +112,17 @@ export function MessageBubble({
               )}
             </div>
             {message.feedbackStatus && (
-              <p className="feedback-status">{message.feedbackStatus}</p>
+              <p
+                className={`feedback-status ${
+                  !message.feedbackRating
+                    ? "feedback-status-error"
+                    : message.feedbackStatus === "Đã ghi nhận phản hồi."
+                      ? "feedback-status-pass"
+                      : "feedback-status-muted"
+                }`}
+              >
+                {message.feedbackStatus}
+              </p>
             )}
           </div>
         )}
