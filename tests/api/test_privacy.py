@@ -196,12 +196,28 @@ def test_redact_removes_student_id_email_phone() -> None:
             "Cải thiện môn Pháp luật đại cương (2 TC) từ 4.5 lên 8.6 và Hóa (3 TC, 6.9).",
             ("4.5", "8.6", "6.9", "2 TC", "3 TC"),
         ),
+        ("Điểm: Toán 8.5.", ("8.5",)),
+        ("Điểm: Toán 8.5, Lý 7.0.", ("8.5", "7.0")),
+        ("Tính GPA: Toán 8.5, Lý 7.0.", ("8.5", "7.0")),
+        ("Điểm: Toán 8.5; Lý 7.0.", ("8.5", "7.0")),
+        ("ID của em là 21001234.", ("21001234",)),
+        ("Mã số 2311005.", ("2311005",)),
+        (
+            "Xem điểm của em: Giải tích 1 đạt 8.5 3 TC thì được điểm chữ gì?",
+            ("8.5", "3 TC"),
+        ),
+        ("Điểm của em: Giải tích 1 đạt 8.5, 3 TC", ("8.5", "3 TC")),
+        ("Điểm của em là: Toán 8.5, Lý 7.0", ("8.5", "7.0")),
     ):
         out = redact_for_log(raw_secret_line)
         for tok in leaked_tokens:
             assert tok not in out, f"Leaked {tok!r} in {out!r}"
         if "336/2025" in raw_secret_line:
             assert "336/2025" in out
+        if raw_secret_line.endswith("."):
+            assert out.endswith(".")
+        if "Giải tích 1" in raw_secret_line:
+            assert "Giải tích 1" in out
 
     # Article/Decision references and non-calc regulation thresholds remain untouched
     assert (
@@ -211,6 +227,12 @@ def test_redact_removes_student_id_email_phone() -> None:
     assert (
         redact_for_log("Thang điểm: Điều 9 có các mức nào?")
         == "Thang điểm: Điều 9 có các mức nào?"
+    )
+    assert redact_for_log("Điều 9 quy định tối thiểu 12 tín chỉ.").startswith(
+        "Điều 9 quy định"
+    )
+    assert redact_for_log("Khoản 2 quy định 15 tín chỉ.").startswith(
+        "Khoản 2 quy định"
     )
     assert redact_for_log("Điểm: Giải tích 1 đạt 8.5").startswith("Điểm: Giải tích 1 đạt ")
     assert "8.5" not in redact_for_log("Điểm: Giải tích 1 đạt 8.5")

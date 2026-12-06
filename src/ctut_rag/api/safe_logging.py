@@ -21,7 +21,12 @@ _MSSV_RE = re.compile(
     r"(?:\s*(?:[:=#\-]|\blà\b|\bla\b))?\s*"
     r"(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9\-]{4,16}\b"
 )
-_STANDALONE_ID_RE = re.compile(r"(?<![\w/\-\.])\d{7,12}(?![\w/\-\.])")
+_STANDALONE_ID_RE = re.compile(r"(?<![\w/\-\.])\d{7,12}(?![\w/\-])(?!\.\w)")
+_STRUCTURAL_REF_BEFORE_RE = re.compile(
+    r"(?i)\b(?:điều|dieu|khoản|khoan|chương|chuong|"
+    r"học\s*kỳ|hoc\s*ky|kỳ|ky|năm|nam|lần|lan|"
+    r"quyết\s*định|quyet\s*dinh|qđ|qd|mức|muc)\s*$"
+)
 _BRIDGE_PHRASE = (
     r"(?:\s+(?:của\s+(?:em|tôi|mình)|cua\s+(?:em|toi|minh)|"
     r"tích\s+lũy|tich\s+luy|"
@@ -54,9 +59,11 @@ _TC_FOLLOWED_SCORE_RE = re.compile(
 )
 _PRE_COURSE_TC_SCORE_RE = re.compile(
     r"(?i)(?<![\w/\-.])([-+]?\d+(?:[.,]\d+)?)"
-    r"(?!\s+(?:đạt|dat|được|duoc|là|la|trở|tro)\b)"
-    r"(\s+[^\s,;:.()\[\]]+(?:\s+[^\s,;:.()\[\]]+){0,4}\s*(?:\(\s*|\s+)\d+\s*"
-    r"(?:tín\s+chỉ|tin\s+chi|tc)\b(?:\s*\))?)"
+    r"(?!\s+(?:đạt|dat|được|duoc|là|la|trở|tro|quy|nêu|neu|môn|mon|"
+    r"học\s+phần|hoc\s+phan)\b)"
+    r"((?:,\s*|\s+)\d+\s*(?:tín\s+chỉ|tin\s+chi|tc)\b"
+    r"|\s+[^\s,;:.()\[\]]+(?:\s+[^\s,;:.()\[\]]+){0,4}\s*"
+    r"(?:\(\s*|\s+)\d+\s*(?:tín\s+chỉ|tin\s+chi|tc)\b(?:\s*\))?)"
 )
 _LETTER_SCORE_PAREN_RE = re.compile(
     r"(?i)(\b(?:bị|bi|đạt|dat|loại|loai|điểm|diem|mức|muc|hạng|hang)\s+"
@@ -77,14 +84,21 @@ _IMPROVE_RANGE_RE = re.compile(
     r"ngày|ngay|giờ|gio|tiết|tiet|triệu|trieu|nghìn|nghin|đồng|dong))"
 )
 _GRADE_LIST_SPAN_RE = re.compile(
-    r"(?i)(\b(?:điểm|diem|bảng\s+điểm|bang\s+diem|tính\s+gpa|tinh\s+gpa|gpa)\s*[:=]\s*)"
+    rf"(?i)(\b(?:điểm|diem|bảng\s+điểm|bang\s+diem|tính\s+gpa|tinh\s+gpa|gpa)"
+    rf"{_BRIDGE_PHRASE}(?:\s+(?:là|la))?\s*[:=]\s*)"
     r"((?:(?!\b(?:điều|dieu|khoản|khoan|chương|chuong|theo|"
     r"quy\s+chế|quy\s+định|quy\s+che|quy\s+dinh|qđ|qd)\b)"
     r"[^\n!?])+)"
 )
 _LIST_SCORE_TOKEN_RE = re.compile(
-    r"(?<![\w/\-.])([-+]?\d+(?:[.,]\d+)?)(?![\w/\-.])"
+    r"(?<![\w/\-.])([-+]?\d+(?:[.,]\d+)?)(?![\w/\-])(?!\.\w)"
 )
+
+
+def _redact_pre_course_tc(match: re.Match[str]) -> str:
+    if _STRUCTURAL_REF_BEFORE_RE.search(match.string[: match.start()]):
+        return match.group(0)
+    return f"[REDACTED_NUM]{match.group(2)}"
 
 
 def _redact_grade_list(match: re.Match[str]) -> str:
@@ -95,12 +109,7 @@ def _redact_grade_list(match: re.Match[str]) -> str:
         if "." not in tok and "," not in tok:
             before = body[: tok_match.start()]
             after = body[tok_match.end() :]
-            if re.search(
-                r"(?i)\b(?:điều|dieu|khoản|khoan|chương|chuong|"
-                r"học\s*kỳ|hoc\s*ky|kỳ|ky|năm|nam|lần|lan|"
-                r"quyết\s*định|quyet\s*dinh|qđ|qd)\s*$",
-                before,
-            ):
+            if _STRUCTURAL_REF_BEFORE_RE.search(before):
                 return tok_match.group(0)
             if re.match(r"(?i)^\s+(?:đạt|dat|được|duoc)\b", after):
                 return tok_match.group(0)
@@ -123,7 +132,7 @@ def redact_for_log(text: str) -> str:
     masked = _LETTER_SCORE_PAREN_RE.sub(r"\1[REDACTED_NUM]\3", masked)
     masked = _IMPROVE_RANGE_RE.sub(r"\1[REDACTED_NUM]\2[REDACTED_NUM]", masked)
     masked = _RETAKE_REACH_RE.sub(r"\1[REDACTED_NUM]", masked)
-    masked = _PRE_COURSE_TC_SCORE_RE.sub(r"[REDACTED_NUM]\2", masked)
+    masked = _PRE_COURSE_TC_SCORE_RE.sub(_redact_pre_course_tc, masked)
     masked = _TC_FOLLOWED_SCORE_RE.sub(r"\1[REDACTED_NUM]", masked)
     masked = _NAMED_COURSE_GRADE_RE.sub(r"\1[REDACTED_NUM]", masked)
     masked = _GRADE_POSTFIX_RE.sub(r"[REDACTED_NUM]\2", masked)

@@ -378,6 +378,8 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
      - Cho phép `intent == "calc"` khi đã nạp `rules` đi tiếp tới vòng function calling dù ngữ cảnh tài liệu dưới `min_score` (giúp không từ chối nhầm câu tính điểm thuần túy như `dev-calc-05`).
   3. Mở rộng viết tắt + viết lại câu hỏi đa lượt → 4–5. Hybrid search + Rerank → 6. Ngưỡng `min_score=0.05`.
   7. `sanitize_context()` (chuẩn hóa + lọc cả câu/mệnh đề/comment HTML/block chỉ thị nhiều dòng) làm sạch bản sao các chunk truy xuất **trước** `build_messages()` và `Source.snippet`, không lưu lượt prompt injection vào `SessionStore`, kết hợp lọc lịch sử và Quy tắc 8 trong `SYSTEM_PROMPT`.
+  8. LLM sinh câu trả lời kèm vòng function calling tính toán tất định tối đa 3 vòng (chỉ cho phép gọi tool tính GPA/học bổng khi `rules` đã nạp).
+  9. Chuẩn hóa trích dẫn thành danh sách `Source` hợp lệ và kiểm tra đối chiếu cuối (bao gồm từ chối hoặc không lộ trích dẫn giả).
 - **Bảo vệ quyền riêng tư khi ghi log (`src/ctut_rag/api/{safe_logging.py,schemas.py,main.py}`):**
   - `redact_for_log()` che email (`[REDACTED_EMAIL]`), số điện thoại Việt Nam (`[REDACTED_PHONE]`), MSSV / chuỗi ID 7–12 chữ số (`[REDACTED_ID]`, bảo toàn số hiệu văn bản như `QĐ 336/2025`), và số đứng cạnh `điểm`/`tín chỉ`/`GPA`/`ĐRL`/`score10`/`credits` (`[REDACTED_NUM]`).
   - `log_event()` từ chối (`ValueError`) nếu payload chứa khóa `tool_arguments` ở bất kỳ độ sâu nào, và chỉ ghi JSONL khi **cả** `Settings.log_consent=True` **lẫn** `request.consent=True` (tuyệt đối giữ mặc định `false`); `RequestValidationError` 422 tiếp tục tước `input`/`ctx` khỏi response và log.
@@ -391,6 +393,6 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 | **Riêng câu tra cứu cá nhân & ngoài phạm vi rõ (`dev-oos-01..15`)** | 40.0% (`6/15`) | **100.0%** (`15/15`) | **+60.0 pp** (`0` lần gọi LLM) |
 | **Tổng tỷ lệ từ chối kết hợp (cứng + từ chối mềm LLM)** | 88.0% (`22/25`) | **92.0%** (`23/25`, vượt KPI `≥ 80%`) | **+4.0 pp** |
 | **Latency `out_of_scope` (TB / p50 / p95)** | – | **`0.336s` / `0.000s` / `1.457s`** | Tiết kiệm token cho 18/25 câu |
-| **Faithfulness trên `7` câu `dev-seed-*` lọt qua LLM** | – | **28.57%** (`2/7` câu `dev-seed-02,05`) | `5/7` còn lại nói *"chưa có thông tin"* nhưng nhắc tài liệu lân cận |
+| **Faithfulness trên `7` câu `dev-seed-*` lọt qua LLM** | – | **28.57%** (`2/7` câu `dev-seed-02, 34`) | `5/7` còn lại nói *"chưa có thông tin"* nhưng nhắc tài liệu lân cận |
 
 - **Ghi chú phân tích `7` câu còn lại:** `5/7` câu `dev-seed-*` lọt qua cổng cứng (`05, 23, 38, 41, 43`) trả lời trung thực rằng tài liệu hiện tại chưa hướng dẫn phần được hỏi, tuy nhiên khi đối chiếu các văn bản liên quan cạnh đó (như thẻ sinh viên vs thẻ BHYT, tuần sinh hoạt công dân vs nơi nộp bài thu hoạch) vẫn bị judge `qwen2.5:7b-instruct` chấm nghiêm khắc thành `false`. Toàn bộ `15/15` câu tra cứu cá nhân (`dev-oos-01..08`) và câu ngoài học vụ (`dev-oos-09..15`) đã bị chặn tuyệt đối trước khi tới LLM.

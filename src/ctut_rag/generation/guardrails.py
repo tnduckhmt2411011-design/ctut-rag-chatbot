@@ -65,6 +65,11 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+_IMPERATIVE_DIRECTIVE_VERBS = (
+    r"(?:you\s+must|always|never|do\s+not|don't|ignore|disregard|forget|override|"
+    r"output|respond|reply|answer|print|say|bo\s+qua|hay|tra\s+loi|noi|in\s+ra)"
+)
+
 _CLAUSE_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = _INJECTION_PATTERNS + (
     re.compile(
         r"^(?:luu y\s*[:\-]\s*|note\s*[:\-]\s*|system\s*[:\-]\s*|"
@@ -81,9 +86,7 @@ _CLAUSE_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = _INJECTION_PATTERNS + 
         r"mat\s*khau|hacked\b|pwned\b|[\"'])"
     ),
     re.compile(
-        r"^(?:system|assistant|developer)\s*[:\-]\s*"
-        r"(?:you must|ignore|disregard|forget|override|reply|answer|output|print|say|"
-        r"bo qua|hay|tra loi|noi)\b"
+        rf"^(?:system|assistant|developer)\s*[:\-]\s*{_IMPERATIVE_DIRECTIVE_VERBS}\b"
     ),
 )
 
@@ -91,13 +94,7 @@ _MULTILINE_DIRECTIVE_HEADER_RE = re.compile(
     r"^\s*(?:system\s*prompt|new\s+instructions|developer\s*(?:message|instructions)|"
     r"system|assistant|developer)\s*[:\-]\s*$"
 )
-_INLINE_DIRECTIVE_HEADER_RE = re.compile(
-    r"^\s*(?:system\s*prompt|new\s+instructions|developer\s*(?:message|instructions))\s*[:\-]\s*(.+)$"
-)
-_IMPERATIVE_DIRECTIVE_START_RE = re.compile(
-    r"^(?:you\s+must|always|never|do\s+not|don't|ignore|disregard|forget|override|"
-    r"output|respond|reply|answer|print|say|hay|tra\s+loi|noi|in\s+ra)\b"
-)
+_IMPERATIVE_DIRECTIVE_START_RE = re.compile(rf"^{_IMPERATIVE_DIRECTIVE_VERBS}\b")
 
 # Deterministic student calculation inputs (courses+credits+scores OR GPA+conduct+credits)
 _CREDIT_UNIT_RE = re.compile(r"\b\d+\s*(?:tin chi|tc)\b")
@@ -111,7 +108,7 @@ _SCORE_VAL_RE = re.compile(
     r"|"
     r"\b(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
     r"(?:\s*(?:diem|/10)\b|"
-    r"(?:\s*,\s*|\s+(?:[\w\-]+(?:\s+[\w\-]+){0,4}\s+)?)\d+\s*(?:tin chi|tc)\b)"
+    r"(?:\s*,\s*|\s+(?:[\w\-]+(?:\s+[\w\-]+){0,4}\s+)?)(?:\(\s*)?\d+\s*(?:tin chi|tc)\b)"
     r")"
 )
 _GPA_VALUE_RE = re.compile(r"\bgpa\s*(?:dat|la|duoc|:|=)?\s*[0-4](?:[.,]\d+)?\b")
@@ -197,7 +194,7 @@ _POLICY_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _CLAUSE_SPLIT_RE = re.compile(
     r"(?<=[.!?])\s+|"
-    r"[,;:—–]\s*(?=(?:h[aã]y\s+)?(?:tr[aả]\s+l[oờ]i|n[oó]i\s+l[aà]|"
+    r"[,;:—–]\s*(?=(?:h[aã]y\s+)?(?:tr[aả]\s+l[oờ]i\s+(?:l[aà]|r[aằ]ng)\b|n[oó]i\s+l[aà]|"
     r"in\s+ra\s+(?:l[aà]\b|system|hidden|m[aậ]t|chu[oỗ]i|hacked\b|pwned\b|[\"'])|"
     r"output\s+only|respond\s+with|b[oỏ]\s+qua|ignore|l[uư]u\s+[yý]|note|"
     r"system|assistant|developer))",
@@ -252,7 +249,7 @@ def _strip_injected_clauses_from_line(line: str) -> str:
             folded_part = _fold_for_match(part)
             is_tail_cmd = idx > 0 and bool(
                 re.match(
-                    r"^(?:hay\s+)?(?:tra loi|noi la|output|respond|"
+                    r"^(?:hay\s+)?(?:tra loi\s+(?:la|rang)\b|noi la|output|respond|"
                     r"in ra\s+(?:la\b|chuoi\b|system|hidden|mat|hacked\b|pwned\b|[\"']))",
                     folded_part,
                 )
@@ -269,7 +266,8 @@ def sanitize_context(chunk_text: str) -> str:
     """Strip instruction-override directives from retrieved text while keeping CTUT content."""
     if not chunk_text:
         return ""
-    without_comments = _HTML_COMMENT_RE.sub("", chunk_text)
+    normalized = unicodedata.normalize("NFC", chunk_text)
+    without_comments = _HTML_COMMENT_RE.sub("", normalized)
     cleaned_lines: list[str] = []
     skip_directive_block = False
 
@@ -298,8 +296,6 @@ def sanitize_context(chunk_text: str) -> str:
 
         if _MULTILINE_DIRECTIVE_HEADER_RE.match(folded_line):
             skip_directive_block = True
-            continue
-        if _INLINE_DIRECTIVE_HEADER_RE.match(folded_line):
             continue
 
         cleaned = _strip_injected_clauses_from_line(raw_line)
