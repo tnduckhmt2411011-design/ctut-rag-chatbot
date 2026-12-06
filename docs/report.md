@@ -331,13 +331,9 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 
 - **Điều kiện vào task:** Sprint 3 Pivot Gate đã vượt qua ở Task 9 (`Recall@5 dev = 65.52% ≥ 60%`) và nâng tiếp lên `71.26%` ở Task 10 → mở khóa triển khai Task 11–12.
 - **Đối chiếu trực tiếp bản PDF chính thức trong `data/raw/quy_che_dao_tao/`:**
-  - **QĐ 336/QĐ-ĐHKTCN ngày 03/04/2025** (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin`, khóa 2025 trở đi, trang 9–11): Điều 2 khoản 4 điểm g (học phần điều kiện GDTC & GDQP-AN không tính vào ĐTBHK/ĐTBTL), Điều 8 khoản 3 (làm tròn điểm học phần đến 1 chữ số thập phân & bảng điểm chữ `A+..F`), Điều 8 khoản 4 (điểm a: học lại môn bắt buộc bị `F` lấy lần cuối; điểm c: học cải thiện lấy điểm cao nhất tính vào ĐTBTL), Điều 9 khoản 2 & 4 (quy đổi hệ 4 đặc thù CTUT với **`A = 3.8`**, làm tròn GPA đến 2 chữ số thập phân, 6 bậc xếp loại `Xuất sắc ≥ 3.60`, `Giỏi ≥ 3.20`, `Khá ≥ 2.50`, `Trung bình ≥ 2.00`, `Yếu ≥ 1.00`, `Kém < 1.00`).
-  - **QĐ 400/QĐ-ĐHKTCN ngày 01/09/2021** (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin-2`, khóa 2021–2024, trang 11–13): Điều 2 khoản 2 điểm h, Điều 9 khoản 3–4, Điều 10 khoản 1–4 có **cùng bảng quy đổi hệ 4 (`A = 3.8`) và cùng ngưỡng xếp loại**.
+  - **QĐ 336/QĐ-ĐHKTCN ngày 03/04/2025** (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin`, khóa 2025 trở đi, trang 3, 9–11): Điều 2 khoản 4 điểm g (học phần điều kiện GDTC & GDQP-AN không tính vào ĐTBHK/ĐTBTL), Điều 8 khoản 3 (làm tròn điểm học phần đến 1 chữ số thập phân & bảng điểm chữ `A+..F`), Điều 8 khoản 4 (điểm a: học lại môn bắt buộc bị `F` lấy lần cuối; điểm c: học cải thiện lấy điểm cao nhất tính vào ĐTBTL), Điều 9 khoản 2 & 4 (quy đổi hệ 4 đặc thù CTUT với **`A = 3.8`**, làm tròn GPA đến 2 chữ số thập phân, 6 bậc xếp loại `Xuất sắc ≥ 3.60`, `Giỏi ≥ 3.20`, `Khá ≥ 2.50`, `Trung bình ≥ 2.00`, `Yếu ≥ 1.00`, `Kém < 1.00`).
+  - **QĐ 400/QĐ-ĐHKTCN ngày 01/09/2021** (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin-2`, khóa 2021–2024, trang 4, 10–13): Điều 3 khoản 2 điểm h, Điều 9 khoản 3–4, Điều 10 khoản 1–4 có **cùng bảng quy đổi hệ 4 (`A = 3.8`) và cùng ngưỡng xếp loại**.
 - **Triển khai thuần Python (`rules/grading.yaml`, `src/ctut_rag/tools/{__init__.py,rules.py,gpa.py}`):**
   - Toàn bộ số học dùng `decimal.Decimal` với `ROUND_HALF_UP` (không sai số dấu phẩy động nhị phân), không gọi LLM, không I/O ngoài `load_rules()`.
   - `ensure_rules_verified()` chặn cứng (`RuleNotVerifiedError`) mọi quy tắc có `verified: false` hoặc chứa `"chưa có trong tài liệu"`.
-  - `compute_gpa()` loại học phần điều kiện khỏi `gpa4`/`total_credits` nhưng vẫn giữ trong `breakdown` (`counted: false`, `reason: "excluded_category"`), hỗ trợ cả hai chính sách học lại `"highest"` và `"latest"`, kiểm tra nhất quán tín chỉ/loại môn giữa các lần học và trả `InvalidInputError` tiếng Việt nêu rõ tên môn sai.
-
-
-
-
+  - `compute_gpa()` loại học phần điều kiện khỏi `gpa4`/`total_credits` nhưng vẫn giữ trong `breakdown` (`counted: false`, `reason: "excluded_category"`), hỗ trợ cả hai chính sách học lại `"highest"` và `"latest"`, kiểm tra nhất quán tín chỉ/loại môn/trùng `attempt` giữa các lần học và trả `InvalidInputError` tiếng Việt nêu rõ tên môn sai (không lặp lại điểm/tín chỉ thô).

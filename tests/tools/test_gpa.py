@@ -192,14 +192,18 @@ def test_invalid_input_rejected() -> None:
     with pytest.raises(InvalidInputError):
         compute_gpa([], rules)
 
-    with pytest.raises(InvalidInputError, match="Giải tích"):
-        compute_gpa([Course(name="Giải tích", credits=3, score10=10.5)], rules)
+    with pytest.raises(InvalidInputError, match="Giải tích") as exc_hi:
+        compute_gpa([Course(name="Giải tích", credits=3, score10=12.34)], rules)
+    # Privacy: raw student score must never be echoed into exception message
+    assert "12.34" not in str(exc_hi.value)
 
-    with pytest.raises(InvalidInputError, match="Vật lý"):
-        compute_gpa([Course(name="Vật lý", credits=3, score10=-1.0)], rules)
+    with pytest.raises(InvalidInputError, match="Vật lý") as exc_lo:
+        compute_gpa([Course(name="Vật lý", credits=3, score10=-1.5)], rules)
+    assert "-1.5" not in str(exc_lo.value)
 
-    with pytest.raises(InvalidInputError, match="Hóa đại cương"):
+    with pytest.raises(InvalidInputError, match="Hóa đại cương") as exc_cr:
         compute_gpa([Course(name="Hóa đại cương", credits=0, score10=7.5)], rules)
+    assert "nhận 0" not in str(exc_cr.value)
 
     with pytest.raises(InvalidInputError, match="Tin học"):
         compute_gpa([Course(name="Tin học", credits=True, score10=7.5)], rules)  # type: ignore[arg-type]
@@ -210,12 +214,48 @@ def test_invalid_input_rejected() -> None:
     with pytest.raises(InvalidInputError):
         compute_gpa([Course(name="   ", credits=3, score10=7.5)], rules)
 
-    # Conflicting credits across attempts of same course
-    with pytest.raises(InvalidInputError, match="Cấu trúc dữ liệu"):
+    # Non-sequence courses input raises InvalidInputError (not TypeError)
+    with pytest.raises(InvalidInputError):
+        compute_gpa(123, rules)  # type: ignore[arg-type]
+    with pytest.raises(InvalidInputError):
+        compute_gpa("invalid", rules)  # type: ignore[arg-type]
+
+    # Conflicting credits across attempts of same course (no raw credit echo)
+    with pytest.raises(InvalidInputError, match="Cấu trúc dữ liệu") as exc_conf:
         compute_gpa(
             [
                 Course(name="Cấu trúc dữ liệu", credits=3, score10=5.0, attempt=1),
                 Course(name="Cấu trúc dữ liệu", credits=4, score10=8.0, attempt=2),
+            ],
+            rules,
+        )
+    assert "(3 vs 4)" not in str(exc_conf.value)
+
+    # Duplicate attempt for same course (both normal and condition) rejected
+    with pytest.raises(InvalidInputError, match="Toán rời rạc"):
+        compute_gpa(
+            [
+                Course(name="Toán rời rạc", credits=3, score10=6.0, attempt=1),
+                Course(name="Toán rời rạc", credits=3, score10=8.0, attempt=1),
+            ],
+            rules,
+        )
+    with pytest.raises(InvalidInputError, match="GDTC 1"):
+        compute_gpa(
+            [
+                Course(name="Cơ sở dữ liệu", credits=3, score10=8.0),
+                Course(name="GDTC 1", credits=1, score10=7.0, category="condition", attempt=1),
+                Course(name="GDTC 1", credits=1, score10=8.0, category="condition", attempt=1),
+            ],
+            rules,
+        )
+
+    # Conflicting normal vs excluded category across attempts rejected
+    with pytest.raises(InvalidInputError, match="Thể chất"):
+        compute_gpa(
+            [
+                Course(name="Thể chất", credits=1, score10=7.0, category="normal", attempt=1),
+                Course(name="Thể chất", credits=1, score10=8.0, category="condition", attempt=2),
             ],
             rules,
         )
@@ -315,10 +355,8 @@ def test_load_rules_rejects_malformed_yaml_and_half_up_gpa_rounding(tmp_path: Pa
     with pytest.raises(ValueError, match="retake_policy"):
         load_rules(bad_policy)
 
-    # Exact HALF_UP rounding on GPA (10.7 / 4 = 2.675 -> 2.68, not 2.67) + default load_rules()
+    # Exact ROUND_HALF_UP GPA rounding (10.5 / 4 = 2.625 -> 2.63, distinct from HALF_EVEN 2.62)
     official = load_rules()
-    # 3*3.5 + 1*0.0? Use: 1*3.8 + 1*3.5 + 1*2.5 + 1*1.0? 10.8/4=2.70;
-    # Use 3*3.5 + 1*0.0? 10.5/4=2.625 -> 2.63!
     res = compute_gpa(
         [
             Course(name="Môn 1", credits=3, score10=8.2),  # B+ = 3.5 * 3 = 10.5
@@ -326,5 +364,136 @@ def test_load_rules_rejects_malformed_yaml_and_half_up_gpa_rounding(tmp_path: Pa
         ],
         official,
     )
-    assert res.gpa4 == pytest.approx(2.63)  # 10.5 / 4 = 2.625 -> 2.63 ROUND_HALF_UP
+    assert res.gpa4 == pytest.approx(2.63)
     assert res.classification == "Khá"
+
+    # load_rules accepts str path directly
+    repo_root = Path(__file__).resolve().parents[2]
+    assert load_rules(str(repo_root / "rules" / "grading.yaml")).verified is True  # type: ignore[arg-type]
+
+
+def test_unicode_nfc_nfd_negative_zero_rounding_and_reverse_retake_order() -> None:
+    import math
+
+    official = load_rules()
+
+    # 1-decimal HALF_UP rounding on official CTUT boundaries + -0.0 normalization
+    assert score_to_grade(9.45, official) == ("A+", 4.0)
+    assert score_to_grade(8.45, official) == ("A", 3.8)
+    assert score_to_grade(3.95, official) == ("D", 1.0)
+    neg_zero_res = compute_gpa([Course(name="Môn 0", credits=3, score10=-0.0)], official)
+    assert math.copysign(1.0, neg_zero_res.breakdown[0]["score10"]) == 1.0
+    assert math.copysign(1.0, neg_zero_res.breakdown[0]["rounded_score10"]) == 1.0
+
+    # NFD vs NFC + extra spaces/casing match as the same retaken course (not double-counted)
+    nfc_nfd = compute_gpa(
+        [
+            Course(name="Toán rời rạc", credits=3, score10=5.2, attempt=1),  # D+ = 1.5
+            Course(name="  TOA\u0301N   RƠ\u0300I RA\u0323C ", credits=3, score10=9.5, attempt=2),
+        ],
+        official,
+    )
+    assert nfc_nfd.total_credits == 3
+    assert nfc_nfd.gpa4 == pytest.approx(4.0)
+
+    # Reverse attempt order under "latest" still picks attempt=2 (even when listed first)
+    latest_rules = _synthetic_rules(retake_policy="latest")
+    rev_res = compute_gpa(
+        [
+            Course(name="Giải tích", credits=3, score10=7.2, attempt=2),  # B = 3.0 (latest)
+            Course(name="Giải tích", credits=3, score10=9.2, attempt=1),  # A = 4.0 (older)
+        ],
+        latest_rules,
+    )
+    assert rev_res.total_credits == 3
+    assert rev_res.gpa4 == pytest.approx(3.0)
+
+    # 2-decimal HALF_UP GPA boundary before classification:
+    # 719 / 200 = 3.595 -> 3.60 (Xuất sắc) vs 718.7 / 200 = 3.5935 -> 3.59 (Giỏi)
+    res_up = compute_gpa(
+        [
+            Course(name="M1", credits=175, score10=9.5),  # 4.0
+            Course(name="M2", credits=5, score10=8.8),  # 3.8
+            Course(name="M3", credits=20, score10=2.0),  # 0.0
+        ],
+        official,
+    )
+    assert res_up.gpa4 == pytest.approx(3.60)
+    assert res_up.classification == "Xuất sắc"
+
+    res_down = compute_gpa(
+        [
+            Course(name="M1", credits=175, score10=9.5),  # 4.0
+            Course(name="M2", credits=4, score10=8.8),  # 3.8
+            Course(name="M3", credits=1, score10=8.2),  # 3.5
+            Course(name="M4", credits=20, score10=2.0),  # 0.0
+        ],
+        official,
+    )
+    assert res_down.gpa4 == pytest.approx(3.59)
+    assert res_down.classification == "Giỏi"
+
+
+def test_manual_invalid_grading_rules_rejected_fail_fast() -> None:
+    base = _synthetic_rules()
+
+    # NFD sentinel "chưa có trong tài liệu" must still raise RuleNotVerifiedError
+    nfd_sentinel = GradingRules(
+        source_doc_id="chưa  co\u0301  trong ta\u0300i liê\u0323u",
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=base.bands,
+        classification=base.classification,
+        excluded_categories=base.excluded_categories,
+        retake_policy="highest",
+    )
+    with pytest.raises(RuleNotVerifiedError):
+        score_to_grade(8.0, nfd_sentinel)
+
+    # NaN / bool / out-of-range in manual Band or classification -> ValueError
+    for bad_bands in (
+        [Band(min_score=float("nan"), letter="A", point4=4.0)],
+        [Band(min_score=0.0, letter="F", point4=True)],  # type: ignore[arg-type]
+        [Band(min_score=0.0, letter="F", point4=5.0)],
+        [Band(min_score=4.0, letter="D", point4=1.0)],  # missing 0.0 floor
+    ):
+        bad_rules = GradingRules(
+            source_doc_id=base.source_doc_id,
+            article=base.article,
+            cohort_applicable=base.cohort_applicable,
+            verified=True,
+            bands=bad_bands,
+            classification=base.classification,
+            excluded_categories=base.excluded_categories,
+            retake_policy="highest",
+        )
+        with pytest.raises(ValueError):
+            score_to_grade(8.0, bad_rules)
+
+    # Missing 0.0 classification floor or bad excluded_categories type -> ValueError
+    bad_cls_rules = GradingRules(
+        source_doc_id=base.source_doc_id,
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=base.bands,
+        classification=[(2.0, "Trung bình")],
+        excluded_categories=base.excluded_categories,
+        retake_policy="highest",
+    )
+    with pytest.raises(ValueError):
+        compute_gpa([Course(name="M1", credits=3, score10=8.0)], bad_cls_rules)
+
+    bad_excl_rules = GradingRules(
+        source_doc_id=base.source_doc_id,
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=base.bands,
+        classification=base.classification,
+        excluded_categories="condition",  # type: ignore[arg-type]
+        retake_policy="highest",
+    )
+    with pytest.raises(ValueError):
+        compute_gpa([Course(name="M1", credits=3, score10=8.0)], bad_excl_rules)
