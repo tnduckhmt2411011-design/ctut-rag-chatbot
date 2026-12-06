@@ -4,30 +4,6 @@ interface IconProps extends SVGProps<SVGSVGElement> {
   size?: number;
 }
 
-export function CtuCrestMark({ size = 34, ...props }: IconProps) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 36 36"
-      fill="none"
-      aria-hidden="true"
-      {...props}
-    >
-      <rect x="2" y="2" width="32" height="32" rx="8" stroke="currentColor" strokeWidth="1.75" />
-      <circle cx="18" cy="18" r="9.5" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 2.5" />
-      <path
-        d="M11.5 14.5C13.8 13.5 16 13.8 18 15C20 13.8 22.2 13.5 24.5 14.5V23.5C22.2 22.5 20 22.8 18 24C16 22.8 13.8 22.5 11.5 23.5V14.5Z"
-        stroke="currentColor"
-        strokeWidth="1.6"
-        strokeLinejoin="round"
-      />
-      <path d="M18 10V24" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-      <circle cx="18" cy="10" r="1.4" fill="currentColor" />
-    </svg>
-  );
-}
-
 export function BookOpenIcon({ size = 18, ...props }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...props}>

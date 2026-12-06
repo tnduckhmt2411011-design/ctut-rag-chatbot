@@ -1,10 +1,10 @@
 "use client";
 
+import ctutLogo from "@/assets/ctut-logo.png";
 import {
   ArrowRightIcon,
   BookOpenIcon,
   CalculatorIcon,
-  CtuCrestMark,
   FileTextIcon,
 } from "@/components/Icons";
 
@@ -50,7 +50,14 @@ export function AppSidebar({ activeTab, onSelectTab, onPickTopic }: AppSidebarPr
     <aside className="app-sidebar">
       <div className="sidebar-brand">
         <span className="brand-crest">
-          <CtuCrestMark size={32} />
+          <img
+            src={ctutLogo.src}
+            alt=""
+            width={52}
+            height={52}
+            className="brand-crest-img"
+            aria-hidden="true"
+          />
         </span>
         <div className="brand-copy">
           <h1 className="site-title">Trợ lý Quy chế &amp; Học vụ CTUT</h1>

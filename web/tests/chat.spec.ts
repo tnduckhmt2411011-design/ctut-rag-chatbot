@@ -86,6 +86,13 @@ test("shows_reference_only_disclaimer_always", async ({ page }) => {
   page.on("pageerror", (err) => pageErrors.push(err.message));
 
   await page.goto("/");
+  const brandImg = page.locator(".brand-crest img");
+  await expect(brandImg).toBeVisible();
+  const logoLoaded = await brandImg.evaluate(
+    (el) => el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0,
+  );
+  expect(logoLoaded).toBe(true);
+
   const disclaimer =
     "Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường";
   await expect(page.getByText(disclaimer)).toBeVisible();
