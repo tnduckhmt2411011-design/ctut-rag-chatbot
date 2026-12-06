@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,13 @@ from ctut_rag.tools.gpa import (
     compute_gpa,
     score_to_grade,
 )
-from ctut_rag.tools.rules import Band, GradingRules, RuleNotVerifiedError, load_rules
+from ctut_rag.tools.rules import (
+    Band,
+    GradingRules,
+    RuleNotVerifiedError,
+    ensure_rules_verified,
+    load_rules,
+)
 
 
 def _synthetic_rules(*, retake_policy: str = "highest") -> GradingRules:
@@ -369,12 +376,10 @@ def test_load_rules_rejects_malformed_yaml_and_half_up_gpa_rounding(tmp_path: Pa
 
     # load_rules accepts str path directly
     repo_root = Path(__file__).resolve().parents[2]
-    assert load_rules(str(repo_root / "rules" / "grading.yaml")).verified is True  # type: ignore[arg-type]
+    assert load_rules(str(repo_root / "rules" / "grading.yaml")).verified is True
 
 
 def test_unicode_nfc_nfd_negative_zero_rounding_and_reverse_retake_order() -> None:
-    import math
-
     official = load_rules()
 
     # 1-decimal HALF_UP rounding on official CTUT boundaries + -0.0 normalization
@@ -497,3 +502,33 @@ def test_manual_invalid_grading_rules_rejected_fail_fast() -> None:
     )
     with pytest.raises(ValueError):
         compute_gpa([Course(name="M1", credits=3, score10=8.0)], bad_excl_rules)
+
+    # Raw dict entries inside manually constructed GradingRules must fail fast in verify
+    with pytest.raises(ValueError):
+        ensure_rules_verified(None)  # type: ignore[arg-type]
+
+    dict_band_rules = GradingRules(
+        source_doc_id=base.source_doc_id,
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=[{"min_score": 0.0, "letter": "F", "point4": 0.0}],  # type: ignore[list-item]
+        classification=base.classification,
+        excluded_categories=base.excluded_categories,
+        retake_policy="highest",
+    )
+    with pytest.raises(ValueError):
+        score_to_grade(8.0, dict_band_rules)
+
+    dict_cls_rules = GradingRules(
+        source_doc_id=base.source_doc_id,
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=base.bands,
+        classification=[{"min_gpa": 0.0, "label": "Kém"}],  # type: ignore[list-item]
+        excluded_categories=base.excluded_categories,
+        retake_policy="highest",
+    )
+    with pytest.raises(ValueError):
+        compute_gpa([Course(name="M1", credits=3, score10=8.0)], dict_cls_rules)

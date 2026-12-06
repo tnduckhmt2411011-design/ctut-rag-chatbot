@@ -62,20 +62,23 @@ def _validate_bands(
     *,
     context: str,
     require_floor: bool,
+    expect_mapping: bool,
 ) -> list[Band]:
     if isinstance(raw_bands, (str, bytes)) or not isinstance(raw_bands, Sequence):
         raise ValueError(f"{context}: 'bands' phải là danh sách.")
     bands: list[Band] = []
     seen_min_scores: set[float] = set()
     for idx, entry in enumerate(raw_bands, start=1):
-        if isinstance(entry, Band):
-            raw_min, raw_letter, raw_point4 = entry.min_score, entry.letter, entry.point4
-        elif isinstance(entry, Mapping):
+        if expect_mapping:
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"{context}: bands[{idx}] phải là đối tượng YAML.")
             raw_min = entry.get("min_score")
             raw_letter = entry.get("letter")
             raw_point4 = entry.get("point4")
         else:
-            raise ValueError(f"{context}: bands[{idx}] phải là Band hoặc đối tượng YAML.")
+            if not isinstance(entry, Band):
+                raise ValueError(f"{context}: bands[{idx}] phải là đối tượng Band.")
+            raw_min, raw_letter, raw_point4 = entry.min_score, entry.letter, entry.point4
         min_score = _require_real(raw_min, name=f"bands[{idx}].min_score", lo=0.0, hi=10.0)
         point4 = _require_real(raw_point4, name=f"bands[{idx}].point4", lo=0.0, hi=4.0)
         if not isinstance(raw_letter, str) or not raw_letter.strip():
@@ -95,25 +98,27 @@ def _validate_classification(
     *,
     context: str,
     require_floor: bool,
+    expect_mapping: bool,
 ) -> list[tuple[float, str]]:
     if isinstance(raw_cls, (str, bytes)) or not isinstance(raw_cls, Sequence):
         raise ValueError(f"{context}: 'classification' phải là danh sách.")
     classification: list[tuple[float, str]] = []
     seen_min_gpas: set[float] = set()
     for idx, entry in enumerate(raw_cls, start=1):
-        if isinstance(entry, Mapping):
+        if expect_mapping:
+            if not isinstance(entry, Mapping):
+                raise ValueError(f"{context}: classification[{idx}] phải là đối tượng YAML.")
             raw_min, raw_label = entry.get("min_gpa"), entry.get("label")
-        elif (
-            isinstance(entry, Sequence)
-            and not isinstance(entry, (str, bytes))
-            and len(entry) == 2
-        ):
-            raw_min, raw_label = entry[0], entry[1]
         else:
-            raise ValueError(
-                f"{context}: classification[{idx}] phải là đối tượng YAML "
-                "hoặc cặp (min_gpa, label)."
-            )
+            if (
+                not isinstance(entry, Sequence)
+                or isinstance(entry, (str, bytes))
+                or len(entry) != 2
+            ):
+                raise ValueError(
+                    f"{context}: classification[{idx}] phải là cặp (min_gpa, label)."
+                )
+            raw_min, raw_label = entry[0], entry[1]
         min_gpa = _require_real(raw_min, name=f"classification[{idx}].min_gpa", lo=0.0, hi=4.0)
         if not isinstance(raw_label, str) or not raw_label.strip():
             raise ValueError(f"{context}: classification[{idx}].label không hợp lệ.")
@@ -161,8 +166,18 @@ def ensure_rules_verified(rules: GradingRules) -> None:
     if rules.retake_policy not in ("highest", "latest"):
         raise ValueError(f"retake_policy không hợp lệ: {rules.retake_policy!r}.")
 
-    _validate_bands(rules.bands, context="GradingRules", require_floor=True)
-    _validate_classification(rules.classification, context="GradingRules", require_floor=True)
+    _validate_bands(
+        rules.bands,
+        context="GradingRules",
+        require_floor=True,
+        expect_mapping=False,
+    )
+    _validate_classification(
+        rules.classification,
+        context="GradingRules",
+        require_floor=True,
+        expect_mapping=False,
+    )
     _validate_excluded_categories(rules.excluded_categories, context="GradingRules")
 
 
@@ -200,11 +215,17 @@ def load_rules(path: Path | str | None = None) -> GradingRules:
         _is_sentinel(val) for val in (source_doc_id, article, cohort_applicable)
     )
     require_floor = verified and not has_unverified_sentinel
-    bands = _validate_bands(raw.get("bands"), context=str(target), require_floor=require_floor)
+    bands = _validate_bands(
+        raw.get("bands"),
+        context=str(target),
+        require_floor=require_floor,
+        expect_mapping=True,
+    )
     classification = _validate_classification(
         raw.get("classification"),
         context=str(target),
         require_floor=require_floor,
+        expect_mapping=True,
     )
     excluded_categories = _validate_excluded_categories(
         raw.get("excluded_categories"),
