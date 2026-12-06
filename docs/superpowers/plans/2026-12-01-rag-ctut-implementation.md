@@ -219,12 +219,12 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
   - `RagPipeline(retriever: Retriever, llm: LLMClient, reranker: Reranker | None = None, min_score: float = 0.35, top_k: int = 5).answer(question: str, history: list[Message] | None = None, cohort: int | None = None) -> Answer`
   - `POST /chat` body `{question: str, history: list[Message] = [], cohort: int | None}` → `{answer, sources, refused}`; lỗi `LLMError` → HTTP 503 `{"detail": "Hệ thống đang quá tải, vui lòng thử lại sau."}`; `GET /health`.
 
-- [ ] **Step 1: Viết test lỗi** (store/LLM giả): `test_answer_includes_sources_for_cited_chunks`, `test_citation_marker_out_of_range_is_ignored` (`[9]` khi chỉ có 5 ngữ cảnh), `test_answer_without_valid_citation_marks_sources_uncited` (nguồn truy xuất hiện với `cited=False`), `test_refuses_when_top_score_below_min_score` (LLM không được gọi), `test_prompt_contains_only_retrieved_context`, `test_chat_passes_cohort_to_retriever`, `test_chat_endpoint_returns_schema`, `test_chat_endpoint_rejects_empty_question` (422), `test_chat_returns_503_vietnamese_message_on_llm_error`.
-- [ ] **Step 2:** Chạy → FAIL.
-- [ ] **Step 3:** Implement prompt hệ thống tiếng Việt (chỉ dùng ngữ cảnh, trích dẫn `[n]`, nêu văn bản/khóa áp dụng, nói rõ khi không biết) và pipeline. Ở bản này `min_score` áp dụng cho điểm cosine; Task 9 chuyển sang điểm reranker.
-- [ ] **Step 4:** `pytest tests/generation tests/api -v` → PASS.
-- [ ] **Step 5:** Chạy `uvicorn ctut_rag.api.main:app`, hỏi 20 câu từ `questions_seed.txt` qua `curl`, kiểm tra có nguồn; **tắt `uvicorn` sau khi kiểm tra** (vì `QdrantClient(path=...)` khóa file trên Windows), toàn bộ câu từ `questions_seed.txt` giữ ở `split: "dev"`.
-- [ ] **Step 6: Commit** `feat: rag pipeline and chat api`.
+- [x] **Step 1: Viết test lỗi** (store/LLM giả): `test_answer_includes_sources_for_cited_chunks`, `test_citation_marker_out_of_range_is_ignored` (`[9]` khi chỉ có 5 ngữ cảnh), `test_answer_without_valid_citation_marks_sources_uncited` (nguồn truy xuất hiện với `cited=False`), `test_refuses_when_top_score_below_min_score` (LLM không được gọi), `test_prompt_contains_only_retrieved_context`, `test_chat_passes_cohort_to_retriever`, `test_chat_endpoint_returns_schema`, `test_chat_endpoint_rejects_empty_question` (422), `test_chat_returns_503_vietnamese_message_on_llm_error`.
+- [x] **Step 2:** Chạy → FAIL.
+- [x] **Step 3:** Implement prompt hệ thống tiếng Việt (chỉ dùng ngữ cảnh, trích dẫn `[n]`, nêu văn bản/khóa áp dụng, nói rõ khi không biết) và pipeline. Ở bản này `min_score` áp dụng cho điểm cosine; Task 9 chuyển sang điểm reranker.
+- [x] **Step 4:** `pytest tests/generation tests/api -v` → PASS.
+- [x] **Step 5:** Chạy `uvicorn ctut_rag.api.main:app`, hỏi 20 câu từ `questions_seed.txt` qua `curl`, kiểm tra có nguồn; **tắt `uvicorn` sau khi kiểm tra** (vì `QdrantClient(path=...)` khóa file trên Windows), toàn bộ câu từ `questions_seed.txt` giữ ở `split: "dev"`. *(Thử `gemini-flash-latest` trước: 18/19 câu HTTP 200, câu 19 gặp HTTP 503 quá tải; fallback tạm `gemini-3-flash-preview` chạy trọn 20/20 HTTP 200, 20/20 có nguồn `cited=True`, `latency avg=8.741s`, `p95=14.198s`, SHA `9f5eb4e`, đã tắt `uvicorn`.)*
+- [x] **Step 6: Commit** `feat: rag pipeline and chat api`.
 
 ### Task 8: Gold set + bộ đánh giá + baseline (Tuần 6)
 

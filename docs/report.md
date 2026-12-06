@@ -183,3 +183,29 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - **Minor `I1`–`I7`:** sleep retry ra ngoài context stream; `stream()` validate eager ở cả hai client; chặn `NaN`/`Inf` cho `timeout`/`backoff_base_s`/`max_retry_delay_s`; strip & bắt buộc `tool_name` nhất quán; Ollama phát hiện stream thiếu `done=true` và `content` sai kiểu; `benchmark_llm.py` mặc định `--target-words 1500`, tính đủ **9** từ wrapper thực tế (`"Ngữ cảnh tài liệu CTUT:"` = 5, `"Câu hỏi sinh viên:"` = 4), bắt `httpx.HTTPError` và chờ monitor RAM `6s`; `.env.example` bỏ comment "cần kiểm chứng Task 6".
   - **Kiểm chứng:** `python -m uv run pytest -q` → **`167 passed`** (tăng từ `155`), `python -m uv run pytest tests/llm -q` → **`30 passed`**, `python -m uv run ruff check .` → **`All checks passed!`**; toàn bộ test offline, không gọi mạng.
   - **Live smoke sau gia cố (`2026-12-05`, `gemini-3-flash-preview`, prompt ngắn):** model chấp nhận `parametersJsonSchema` có nested object + `additionalProperties: false`, trả **2 `functionCall` song song** (`compute_gpa`, `check_scholarship`; 1 call có `thoughtSignature`), lượt gửi lại **2 `functionResponse` trong cùng một `user` turn** nhận HTTP `200` và trả lời đúng (`GPA 3.8`, đủ điều kiện học bổng); `input/output/thinking = 239/50/81`, latency `7.36s` / `9.21s` — xác nhận `thinking_tokens` được ghi nhận và thinking vẫn là nguyên nhân chính làm vượt KPI `< 6s`.
+
+## 8. Kết quả kiểm thử Pipeline RAG & API `/chat` (Task 7)
+
+- **Phạm vi triển khai:**
+  - `src/ctut_rag/generation/{prompts.py,pipeline.py}`: `REFUSAL_TEXT`, `SYSTEM_PROMPT`, `format_context`, `build_messages`, `Retriever`, `Reranker`, `DenseRetriever`, `Source`, `Answer`, `extract_cited_indices`, `RagPipeline` (truy xuất dense, kiểm tra ngưỡng `min_score`, lọc lịch sử an toàn, chuẩn hóa trích dẫn `[n]` và nguồn `cited=True`/`False`).
+  - `src/ctut_rag/api/{schemas.py,main.py}`: `POST /chat` (đồng bộ qua threadpool, trả `{answer, sources, refused}`, lỗi `LLMError` → HTTP `503` `"Hệ thống đang quá tải, vui lòng thử lại sau."`) và `GET /health` với `lifespan` mở/đóng sạch `Embedder`, `VectorStore` (nhả khóa file Qdrant trên Windows), và `LLMClient`.
+- **Kiểm chứng phụ thuộc & test offline (`feat/pbi-07-rag-pipeline-api` @ `9f5eb4e`):**
+  - Thêm `fastapi>=0.115` (`0.165.2`) và `uvicorn>=0.32` (`0.55.0`); `uv.lock` giữ `torch==2.15.0+cpu`, **`0`** gói `nvidia-`/`triton`/`cuda-`, `tesserocr==2.13.0` hoạt động bình thường.
+  - `tests/generation/test_pipeline.py` + `tests/api/test_chat_endpoint.py`: **`16 passed`** (100% offline, dùng retriever/LLM giả và Qdrant `:memory:`, truyền tường minh `min_score`), toàn bộ suite **`183 passed`**, `ruff check .` sạch, `validate_manifest.py` OK (`102` tài liệu, `76` hiệu lực).
+- **Smoke live qua `uvicorn ctut_rag.api.main:app` (`2026-12-06`, git SHA `9f5eb4e`, `split="dev"`):**
+  - **Tập câu hỏi:** 20 câu đầu (`dòng 1–20`) trong `eval/questions_seed.txt` (toàn bộ khóa ở `split="dev"`), chỉ mục local `data/index/qdrant` (**4,283** chunks, `intfloat/multilingual-e5-small`, `top_k=5`, `min_score=0.35`).
+  - **Thử model mặc định `gemini-flash-latest`:** trả HTTP `200` cho **`18/19`** câu đầu (`18/18` có nguồn `cited=True`, `latency avg = 16.379s`, câu 1 tải lạnh `106.433s`), đến **câu 19** gặp HTTP **`503`** quá tải từ Google API; endpoint `/chat` trả đúng HTTP `503` `{"detail": "Hệ thống đang quá tải, vui lòng thử lại sau."}`.
+  - **Model thực chạy trọn vẹn 20 câu (fallback tạm):** `gemini-3-flash-preview`:
+
+| Chỉ số (`gemini-3-flash-preview`, `split="dev"`, `n=20`) | Giá trị đo |
+|---|---:|
+| HTTP `200` / tổng câu | **`20 / 20`** (`0` lỗi `503`/khác) |
+| Câu trả lời có nguồn (`sources >= 1`) | **`20 / 20`** (`100%`) |
+| Câu trả lời có nguồn trích dẫn (`cited=True`) | **`20 / 20`** (`100%`) |
+| Câu bị từ chối (`refused=True`) | `0 / 20` |
+| Latency `min` / `avg` / `p95` / `max` *(gồm câu 1 tải lạnh model)* | `4.262s` / **`8.741s`** / **`14.198s`** / `34.254s` |
+
+> [!NOTE]
+> - Kết quả trên chỉ là **smoke kiểm chứng vận hành API và khả năng truy xuất–trích dẫn** trên `20` câu `split="dev"`; đánh giá định lượng Recall@5, MRR, Faithfulness và Refusal Accuracy chính thức sẽ thực hiện ở Task 8.
+> - `MIN_SCORE=0.35` trong bản MVP này áp cho điểm cosine của `e5-small` (dải thực tế trên `dev-30` là `0.8562–0.9192`), và sẽ chuyển sang hiệu chuẩn trên điểm cross-encoder reranker ở Task 9.
+> - Đã tắt hẳn `uvicorn` sau kiểm tra (`0` tiến trình `uvicorn`/`ollama`/`llama-server` còn chạy) và xác nhận `VectorStore("data/index/qdrant").count() == 4283` không bị khóa file.
