@@ -929,3 +929,129 @@ def test_score_rejects_mixed_top_k_and_test_split_without_flag(tmp_path: Path) -
     )
     assert "split=test" in (tmp_path / "report_test.md").read_text(encoding="utf-8")
     assert summary["faithfulness"] == pytest.approx(1.0)
+
+
+def test_resume_checks_embed_rerank_and_handles_explicit_nulls(tmp_path: Path) -> None:
+    from ctut_rag.config import Settings
+
+    cfg_a = Settings(
+        _env_file=None,
+        gemini_api_key=None,
+        embed_model="model-a",
+        rerank_candidates=30,
+    )
+    cfg_b = Settings(
+        _env_file=None,
+        gemini_api_key=None,
+        embed_model="model-b",
+        rerank_candidates=30,
+    )
+    cfg_c = Settings(
+        _env_file=None,
+        gemini_api_key=None,
+        embed_model="model-a",
+        rerank_candidates=20,
+    )
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "history": [],
+                "answer": "A1.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+            {
+                "id": "q2",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q2?",
+                "history": [],
+                "answer": "A2.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+        ],
+    )
+    ctx_path = tmp_path / "contexts.jsonl"
+    ret = FakeRetriever({"Q1?": [_sample_retrieved_chunk()], "Q2?": [_sample_retrieved_chunk()]})
+    run_retrieve_stage(
+        goldset,
+        ctx_path,
+        split="dev",
+        top_k=5,
+        limit=1,
+        retriever=ret,
+        settings=cfg_a,
+    )
+
+    with pytest.raises(ValueError, match="embed_model"):
+        run_retrieve_stage(goldset, ctx_path, split="dev", top_k=5, retriever=ret, settings=cfg_b)
+    with pytest.raises(ValueError, match="rerank_candidates"):
+        run_retrieve_stage(goldset, ctx_path, split="dev", top_k=5, retriever=ret, settings=cfg_c)
+
+    # Generate rejects mismatched resume embed_model / rerank_candidates
+    ans_path = tmp_path / "answers.jsonl"
+    run_generate_stage(
+        ctx_path,
+        ans_path,
+        backend="gemini",
+        top_k=5,
+        llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+        settings=cfg_a,
+    )
+    ctx_b = tmp_path / "contexts_b.jsonl"
+    row_b = json.loads(ctx_path.read_text(encoding="utf-8").splitlines()[0])
+    row_b["embed_model"] = "model-b"
+    _write_jsonl(ctx_b, [row_b])
+    with pytest.raises(ValueError, match="embed_model"):
+        run_generate_stage(
+            ctx_b,
+            ans_path,
+            backend="gemini",
+            top_k=5,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg_b,
+        )
+
+    # Explicit null metadata in contexts.jsonl works cleanly in generate & score
+    null_ctx = tmp_path / "contexts_null.jsonl"
+    row_null = json.loads(ctx_path.read_text(encoding="utf-8").splitlines()[0])
+    row_null["embed_model"] = None
+    row_null["rerank_candidates"] = None
+    row_null["min_score"] = None
+    _write_jsonl(null_ctx, [row_null])
+    null_ans = tmp_path / "answers_null.jsonl"
+    run_generate_stage(
+        null_ctx,
+        null_ans,
+        backend="gemini",
+        top_k=5,
+        llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+        settings=cfg_a,
+    )
+    ans_obj = json.loads(null_ans.read_text(encoding="utf-8").splitlines()[0])
+    ans_obj["rerank_candidates"] = None
+    ans_obj["embed_model"] = None
+    ans_obj["min_score"] = None
+    _write_jsonl(null_ans, [ans_obj])
+    score_res = run_score_stage(
+        null_ans,
+        tmp_path / "report_null.md",
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg_a,
+    )
+    assert score_res["faithfulness"] == pytest.approx(1.0)

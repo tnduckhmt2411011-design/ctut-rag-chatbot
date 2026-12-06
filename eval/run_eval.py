@@ -54,6 +54,31 @@ def _validate_optional_limit(limit: Any) -> int | None:
     return _validate_positive_int(limit, "limit")
 
 
+def _resolve_row_str(row: Mapping[str, Any], key: str, default: str) -> str:
+    value = row.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{key} không hợp lệ ở dòng {row.get('id')}: {value!r}")
+    return value.strip()
+
+
+def _resolve_row_positive_int(row: Mapping[str, Any], key: str, default: int) -> int:
+    value = row.get(key)
+    if value is None:
+        return default
+    return _validate_positive_int(value, key)
+
+
+def _resolve_row_float(row: Mapping[str, Any], key: str, default: float) -> float:
+    value = row.get(key)
+    if value is None:
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{key} không hợp lệ ở dòng {row.get('id')}: {value!r}")
+    return float(value)
+
+
 def _ensure_no_test_split(rows: Sequence[Mapping[str, Any]], allow_test_split: bool) -> None:
     if allow_test_split:
         return
@@ -240,7 +265,15 @@ def validate_goldset(
             quote = ref.get("quote")
             has_article = isinstance(article, str) and bool(article.strip())
             has_quote = isinstance(quote, str) and bool(quote.strip())
-            has_long_quote = isinstance(quote, str) and len(quote.split()) >= 8
+            if article is not None and not has_article:
+                errors.append(
+                    f"Item {item_id} ref #{ref_idx}: article phải là str khác rỗng hoặc null"
+                )
+            if quote is not None and not has_quote:
+                errors.append(
+                    f"Item {item_id} ref #{ref_idx}: quote phải là str khác rỗng hoặc null"
+                )
+            has_long_quote = has_quote and len(str(quote).split()) >= 8
             if not (has_article or has_long_quote):
                 errors.append(
                     f"Item {item_id} ref #{ref_idx}: phải có article hoặc quote >= 8 từ"
@@ -428,6 +461,21 @@ def run_retrieve_stage(
                     f"Không thể resume {out_path}: cấu hình top_k hiện có "
                     f"({row_top_k!r}) khác {top_k!r}."
                 )
+            row_embed = row.get("embed_model")
+            if row_embed is not None and str(row_embed) != cfg.embed_model:
+                raise ValueError(
+                    f"Không thể resume {out_path}: embed_model hiện có "
+                    f"({row_embed!r}) khác {cfg.embed_model!r}."
+                )
+            row_rc = row.get("rerank_candidates")
+            if (
+                row_rc is not None
+                and _validate_positive_int(row_rc, "rerank_candidates") != cfg.rerank_candidates
+            ):
+                raise ValueError(
+                    f"Không thể resume {out_path}: rerank_candidates hiện có "
+                    f"({row_rc!r}) khác {cfg.rerank_candidates!r}."
+                )
             rid = row.get("id")
             if isinstance(rid, str):
                 existing_by_id[rid] = row
@@ -552,6 +600,18 @@ def run_generate_stage(
     _ensure_no_test_split(context_rows, allow_test_split)
 
     expected_splits = {str(r.get("split")) for r in context_rows if r.get("split") is not None}
+    expected_embeds = {
+        str(r.get("embed_model")) for r in context_rows if r.get("embed_model") is not None
+    }
+    expected_rerank_cands = {
+        _validate_positive_int(r["rerank_candidates"], "rerank_candidates")
+        for r in context_rows
+        if r.get("rerank_candidates") is not None
+    }
+    if len(expected_embeds) > 1 or len(expected_rerank_cands) > 1:
+        raise ValueError(
+            f"Dữ liệu {contexts_path} bị trộn embed_model hoặc rerank_candidates."
+        )
     for row in context_rows:
         ctx_top_k = row.get("top_k")
         if isinstance(ctx_top_k, int) and not isinstance(ctx_top_k, bool) and ctx_top_k < top_k:
@@ -564,6 +624,8 @@ def run_generate_stage(
     if out_path.is_file():
         existing_rows = _load_jsonl(out_path)
         _ensure_no_test_split(existing_rows, allow_test_split)
+        out_embeds_seen: set[str] = set()
+        out_rc_seen: set[int] = set()
         for row in existing_rows:
             row_backend = row.get("generator_backend")
             if isinstance(row_backend, str) and row_backend != selected_backend:
@@ -582,6 +644,24 @@ def run_generate_stage(
                 raise ValueError(
                     f"Không thể resume {out_path}: top_k hiện có ({row_top_k!r}) khác {top_k!r}."
                 )
+            row_embed = row.get("embed_model")
+            if row_embed is not None:
+                row_embed_str = str(row_embed)
+                if expected_embeds and row_embed_str not in expected_embeds:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: embed_model hiện có "
+                        f"({row_embed!r}) không khớp contexts."
+                    )
+                out_embeds_seen.add(row_embed_str)
+            row_rc = row.get("rerank_candidates")
+            if row_rc is not None:
+                rc_val = _validate_positive_int(row_rc, "rerank_candidates")
+                if expected_rerank_cands and rc_val not in expected_rerank_cands:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: rerank_candidates hiện có "
+                        f"({rc_val!r}) không khớp contexts."
+                    )
+                out_rc_seen.add(rc_val)
             row_min_score = row.get("min_score")
             if isinstance(row_min_score, (int, float)) and not isinstance(row_min_score, bool):
                 if abs(float(row_min_score) - effective_min_score) > 1e-9:
@@ -592,6 +672,10 @@ def run_generate_stage(
             rid = row.get("id")
             if isinstance(rid, str):
                 done_ids.add(rid)
+        if len(out_embeds_seen) > 1 or len(out_rc_seen) > 1:
+            raise ValueError(
+                f"Không thể resume {out_path}: trộn embed_model hoặc rerank_candidates."
+            )
 
     pending = [row for row in context_rows if str(row["id"]) not in done_ids]
     generated_count = 0
@@ -615,12 +699,16 @@ def run_generate_stage(
             for row in pending:
                 retrieved = _deserialize_retrieved_chunks(row.get("retrieved_chunks") or [])
                 tracker = _UsageTrackingLLM(active_llm)
+                row_embed_model = _resolve_row_str(row, "embed_model", cfg.embed_model)
+                row_rerank_cands = _resolve_row_positive_int(
+                    row, "rerank_candidates", cfg.rerank_candidates
+                )
                 pipeline = RagPipeline(
                     retriever=_PrecomputedRetriever(retrieved),
                     llm=tracker,
                     min_score=effective_min_score,
                     top_k=top_k,
-                    rerank_candidates=int(row.get("rerank_candidates", cfg.rerank_candidates)),
+                    rerank_candidates=row_rerank_cands,
                 )
                 history = [
                     Message(role=m["role"], content=m["content"])
@@ -675,9 +763,9 @@ def run_generate_stage(
                     "retrieved_chunks": row.get("retrieved_chunks") or [],
                     "generator": active_llm.model_id,
                     "generator_backend": selected_backend,
-                    "embed_model": row.get("embed_model", cfg.embed_model),
+                    "embed_model": row_embed_model,
                     "top_k": top_k,
-                    "rerank_candidates": int(row.get("rerank_candidates", cfg.rerank_candidates)),
+                    "rerank_candidates": row_rerank_cands,
                     "min_score": effective_min_score,
                     "latency_s": round(total_latency_s, 4),
                     "input_tokens": _sum_optional_ints(
@@ -1072,15 +1160,17 @@ def run_score_stage(
             summary["recall_at_5"] = retrieval_summary["recall_at_k"]
         header = {
             "git_sha": _git_short_sha(),
-            "split": str(first_row.get("split", "dev")),
-            "embed_model": str(first_row.get("embed_model", cfg.embed_model)),
+            "split": _resolve_row_str(first_row, "split", "dev"),
+            "embed_model": _resolve_row_str(first_row, "embed_model", cfg.embed_model),
             "rerank_model": rerank_model,
             "generator": generator_label,
             "judge": active_judge.model_id,
             "max_tokens": chunk_max_tokens,
             "top_k": top_k,
-            "rerank_candidates": int(first_row.get("rerank_candidates", cfg.rerank_candidates)),
-            "min_score": float(first_row.get("min_score", cfg.min_score)),
+            "rerank_candidates": _resolve_row_positive_int(
+                first_row, "rerank_candidates", cfg.rerank_candidates
+            ),
+            "min_score": _resolve_row_float(first_row, "min_score", cfg.min_score),
         }
 
         out_path.parent.mkdir(parents=True, exist_ok=True)

@@ -337,3 +337,29 @@ def test_validate_goldset_rejects_invalid_fields() -> None:
     assert any("expected_value" in e for e in errs)
     assert any("variant_of" in e for e in errs)
     assert any("8 từ" in e for e in errs)
+
+    bad_ref_item = dict(bad_items[0])
+    bad_ref_item["id"] = "bad-ref-types"
+    bad_ref_item["split"] = "dev"
+    bad_ref_item["question"] = "Câu hỏi hợp lệ?"
+    bad_ref_item["history"] = []
+    bad_ref_item["answer"] = "Hợp lệ."
+    bad_ref_item["expected_tool"] = None
+    bad_ref_item["expected_value"] = None
+    bad_ref_item["variant_of"] = None
+    bad_ref_item.pop("chunk_id", None)
+    bad_ref_item["gold_refs"] = [
+        {
+            "doc_id": "doc-1",
+            "article": 123,
+            "quote": "một hai ba bốn năm sáu bảy tám chín",
+        },
+        {
+            "doc_id": "doc-1",
+            "article": "Điều 1",
+            "quote": 456,
+        },
+    ]
+    ref_errs = validate_goldset([bad_ref_item])
+    assert any("article" in e for e in ref_errs)
+    assert any("quote" in e for e in ref_errs)

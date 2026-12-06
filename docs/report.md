@@ -256,5 +256,5 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 - **Gia cố sau kiểm toán độc lập PR #8 (`Important #1–#4`, `Minor #1–#5`):**
   - Sửa `2` quote lệch OCR trong `eval/goldset.jsonl`, siết `article=null` cho `57` tham chiếu có số hit `article != 1` để khớp chính xác theo `quote`, tách kiểm tra độc lập `article` và `quote` trong `validate_goldset()`, và cân bằng lại 4 câu `test-proc-01..04` thay cho 4 câu `policy` trên `split="test"` (`17 policy / 7 procedure`).
   - Nâng cấp `_UsageTrackingLLM` cộng dồn nhiều lượt gọi, bổ sung kiểm tra đồng nhất `split`/`top_k`/`embed_model`/`min_score` và khóa `--allow-test-split` trên cả 3 stage, tạo `_LazyJudgeClient` (`num_ctx=8192`) tránh khởi tạo HTTP client khi cache hit 100%, chuẩn hóa `contexts` bằng `prompts.py:format_chunk_block()`, tăng `max_context_chars=16000` và bổ sung quy tắc chấm từ chối trung thực vào `FAITHFULNESS_SYSTEM_PROMPT`.
-  - Kiểm chứng sau gia cố: `tests/eval` → **`29 passed`**, toàn bộ suite → **`226 passed`**, `ruff check .` → clean, `validate_manifest.py` OK.
+  - Kiểm chứng sau gia cố (gồm cả 2 điểm Minor ở Pass 2: kiểm tra sớm `embed_model`/`rerank_candidates` khi resume và chịu lỗi `null` tường minh trong JSONL): `tests/eval` → **`30 passed`**, toàn bộ suite → **`227 passed`**, `ruff check .` → clean, `validate_manifest.py` OK.
 
