@@ -1047,13 +1047,7 @@ def run_generate_stage(
                     rerank_candidates=row_rerank_cands,
                     enable_rewrite=False,
                 )
-                history = [
-                    Message(role=m["role"], content=m["content"])
-                    for m in (row.get("history") or [])
-                    if isinstance(m, Mapping)
-                    and m.get("role") in ("user", "assistant")
-                    and isinstance(m.get("content"), str)
-                ]
+                history = _parse_history_messages(row.get("history"))
                 cohort_raw = row.get("cohort")
                 cohort = (
                     cohort_raw
