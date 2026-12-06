@@ -1,3 +1,4 @@
+import math
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager
 from typing import Annotated
@@ -8,9 +9,13 @@ from fastapi.responses import JSONResponse
 
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.config import Settings
-from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline
+from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
 from ctut_rag.llm.base import LLMError, Message, make_client
+from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
+from ctut_rag.retrieval.hybrid import HybridRetriever
+from ctut_rag.retrieval.index_io import load_chunks
+from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import VectorStore
 
 LLM_OVERLOAD_MESSAGE = "Hệ thống đang quá tải, vui lòng thử lại sau."
@@ -47,14 +52,49 @@ def create_app(
                 Embedder(
                     model_name=cfg.embed_model,
                     cache_dir=cfg.index_dir / "embed_cache",
+                    torch_threads=cfg.torch_threads,
                 )
             )
             store = stack.enter_context(VectorStore(cfg.qdrant_url))
-            retriever = DenseRetriever(embedder=embedder, store=store)
+            dense = DenseRetriever(embedder=embedder, store=store)
+            chunks_path = cfg.index_dir / "chunks.jsonl"
+            if chunks_path.is_file():
+                bm25 = Bm25Index(
+                    load_chunks(cfg.index_dir),
+                    cache_path=cfg.index_dir / "bm25_tokens.json",
+                )
+            else:
+                bm25 = Bm25Index()
+            retriever: Retriever = (
+                HybridRetriever(dense=dense, bm25=bm25) if bm25.size > 0 else dense
+            )
+            reranker = (
+                stack.enter_context(
+                    CrossEncoderReranker(
+                        model_name=cfg.rerank_model,
+                        torch_threads=cfg.torch_threads,
+                    )
+                )
+                if cfg.rerank_model is not None
+                else None
+            )
+            effective_min_score = cfg.min_score
+            if reranker is None and isinstance(retriever, HybridRetriever):
+                max_rrf = 2.0 / (retriever.rrf_k + 1)
+                if "min_score" not in cfg.model_fields_set:
+                    effective_min_score = 0.0
+                elif effective_min_score > max_rrf:
+                    safe_max = math.floor(max_rrf * 10000) / 10000
+                    raise ValueError(
+                        f"min_score={effective_min_score} vượt quá điểm RRF tối đa "
+                        f"({max_rrf:.6f}) khi tắt reranker (RERANK_MODEL=none); "
+                        f"hãy đặt MIN_SCORE=0.0 (hoặc <= {safe_max:.4f}) hay bật RERANK_MODEL."
+                    )
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
                 llm=llm,
-                min_score=cfg.min_score,
+                reranker=reranker,
+                min_score=effective_min_score,
                 rerank_candidates=cfg.rerank_candidates,
             )
             try:

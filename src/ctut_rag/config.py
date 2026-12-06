@@ -25,11 +25,14 @@ class Settings(BaseSettings):
     qdrant_url: str = "data/index/qdrant"
     index_dir: Path = Path("data/index")
     embed_model: str = "intfloat/multilingual-e5-small"
+    rerank_model: str | None = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
     llm_backend: Literal["gemini", "ollama"] = "gemini"
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "qwen2.5:7b-instruct"
-    rerank_candidates: int = Field(default=30, ge=1)
-    min_score: float = Field(default=0.35, ge=0.0, le=1.0, allow_inf_nan=False)
+    # Hiệu chuẩn trên tập dev (Task 9): k=15 đạt ~1.83s/câu CPU; min_score=0.05 (FP=8.0%)
+    rerank_candidates: int = Field(default=15, ge=1)
+    min_score: float = Field(default=0.05, ge=0.0, le=1.0, allow_inf_nan=False)
+    torch_threads: int = Field(default=4, ge=1)
     log_consent: bool = False
     admin_token: str | None = None
 
@@ -38,4 +41,14 @@ class Settings(BaseSettings):
     def _blank_str_to_none(cls, value: object) -> object:
         if isinstance(value, str):
             return value.strip() or None
+        return value
+
+    @field_validator("rerank_model", mode="before")
+    @classmethod
+    def _normalize_rerank_model(cls, value: object) -> object:
+        if isinstance(value, str):
+            cleaned = value.strip()
+            if not cleaned or cleaned.lower() == "none":
+                return None
+            return cleaned
         return value

@@ -11,11 +11,13 @@ ENV_KEYS = (
     "QDRANT_URL",
     "INDEX_DIR",
     "EMBED_MODEL",
+    "RERANK_MODEL",
     "LLM_BACKEND",
     "OLLAMA_URL",
     "OLLAMA_MODEL",
     "RERANK_CANDIDATES",
     "MIN_SCORE",
+    "TORCH_THREADS",
     "LOG_CONSENT",
     "ADMIN_TOKEN",
 )
@@ -36,12 +38,14 @@ def test_default_settings_use_local_qdrant_and_disable_log_consent(
     assert settings.qdrant_url == "data/index/qdrant"
     assert settings.index_dir == Path("data/index")
     assert settings.embed_model == "intfloat/multilingual-e5-small"
+    assert settings.rerank_model == "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
     assert settings.gemini_model == "gemini-flash-latest"
     assert settings.llm_backend == "gemini"
     assert settings.ollama_url == "http://localhost:11434"
     assert settings.ollama_model == "qwen2.5:7b-instruct"
-    assert settings.rerank_candidates == 30
-    assert settings.min_score == 0.35
+    assert settings.rerank_candidates == 15
+    assert settings.min_score == 0.05
+    assert settings.torch_threads == 4
     assert settings.log_consent is False
     assert settings.gemini_api_key is None
     assert settings.admin_token is None
@@ -51,13 +55,13 @@ def test_settings_override_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_settings_env(monkeypatch)
     monkeypatch.setenv("QDRANT_URL", ":memory:")
     monkeypatch.setenv("LLM_BACKEND", "ollama")
-    monkeypatch.setenv("RERANK_CANDIDATES", "15")
+    monkeypatch.setenv("RERANK_CANDIDATES", "20")
 
     settings = Settings(_env_file=None)
 
     assert settings.qdrant_url == ":memory:"
     assert settings.llm_backend == "ollama"
-    assert settings.rerank_candidates == 15
+    assert settings.rerank_candidates == 20
 
 
 def test_settings_rejects_invalid_llm_backend(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -93,6 +97,7 @@ def test_whitespace_only_secrets_normalized_to_none(monkeypatch: pytest.MonkeyPa
     [
         ("RERANK_CANDIDATES", "0"),
         ("RERANK_CANDIDATES", "-2"),
+        ("TORCH_THREADS", "0"),
         ("MIN_SCORE", "-0.1"),
         ("MIN_SCORE", "1.5"),
         ("MIN_SCORE", "35"),
@@ -109,3 +114,15 @@ def test_invalid_rerank_candidates_and_min_score_bounds_rejected(
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("raw_val", ["   ", "none", "NONE"])
+def test_rerank_model_none_and_blank_normalized(
+    monkeypatch: pytest.MonkeyPatch,
+    raw_val: str,
+) -> None:
+    _clear_settings_env(monkeypatch)
+    monkeypatch.setenv("RERANK_MODEL", raw_val)
+    settings = Settings(_env_file=None)
+    assert settings.rerank_model is None
+    assert Settings(_env_file=None, rerank_model="").rerank_model is None

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ctut_rag.config import Settings
-from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
+from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Reranker, Retriever
 from ctut_rag.generation.prompts import format_chunk_block
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import (
@@ -23,7 +23,11 @@ from ctut_rag.llm.base import (
 )
 from ctut_rag.llm.ollama import OllamaClient
 from ctut_rag.retrieval._serde import chunk_to_record, record_to_chunk
+from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
+from ctut_rag.retrieval.hybrid import HybridRetriever
+from ctut_rag.retrieval.index_io import load_chunks, load_index_meta
+from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 from eval.cache import CachingLLM
 from eval.judge import judge_faithfulness
@@ -40,6 +44,15 @@ from eval.metrics import (
 
 _VALID_SPLITS = frozenset({"dev", "test", "beta"})
 _VALID_CATEGORIES = frozenset({"policy", "procedure", "calc", "out_of_scope", "multi_turn"})
+_DEFAULT_CHUNK_MAX_TOKENS = 300
+_MAX_HYBRID_RRF_SCORE = 2.0 / 61.0
+
+
+def _normalize_rerank_label(value: str | None) -> str:
+    cleaned = value.strip() if isinstance(value, str) else ""
+    if not cleaned or cleaned.lower() == "none":
+        return "none"
+    return cleaned
 
 
 def _validate_positive_int(value: Any, name: str) -> int:
@@ -428,7 +441,12 @@ def run_retrieve_stage(
     top_k: int = 5,
     limit: int | None = None,
     allow_test_split: bool = False,
+    retriever_mode: str = "dense",
+    index_dir: Path | None = None,
+    rerank_model: str | None = None,
+    rerank_candidates: int | None = None,
     retriever: Retriever | None = None,
+    reranker: Reranker | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Run retrieval stage only (no LLM generate/judge), write ``contexts.jsonl`` & Recall/MRR."""
@@ -438,16 +456,44 @@ def run_retrieve_stage(
         raise ValueError(
             "Không được phép chạy --split test trước Task 17 (trừ khi truyền --allow-test-split)."
         )
+    selected_mode = retriever_mode.strip().lower()
+    if selected_mode not in ("dense", "hybrid"):
+        raise ValueError(f"retriever_mode không hợp lệ: {retriever_mode!r}")
     top_k = _validate_positive_int(top_k, "top_k")
     validated_limit = _validate_optional_limit(limit)
 
     cfg = settings or Settings()
+    active_index_dir = index_dir or cfg.index_dir
+    active_qdrant_url = (
+        str(active_index_dir / "qdrant") if index_dir is not None else cfg.qdrant_url
+    )
+    effective_rerank_cands = (
+        _validate_positive_int(rerank_candidates, "rerank_candidates")
+        if rerank_candidates is not None
+        else cfg.rerank_candidates
+    )
+    cleaned_rerank = _normalize_rerank_label(rerank_model)
+    if cleaned_rerank == "none":
+        cleaned_rerank = ""
+    if not cleaned_rerank and reranker is not None:
+        cleaned_rerank = str(getattr(reranker, "model_name", "custom")).strip()
+    rerank_label = _normalize_rerank_label(cleaned_rerank)
+
+    index_meta = load_index_meta(active_index_dir)
+    raw_meta_tokens = index_meta.get("max_tokens") if isinstance(index_meta, Mapping) else None
+    meta_chunk_tokens = (
+        _validate_positive_int(raw_meta_tokens, "max_tokens")
+        if raw_meta_tokens is not None
+        else None
+    )
+
     gold_items = [row for row in _load_jsonl(goldset_path) if row.get("split") == split]
     if validated_limit is not None:
         gold_items = gold_items[:validated_limit]
 
     existing_by_id: dict[str, dict[str, Any]] = {}
     if out_path.is_file():
+        existing_chunk_tokens: set[int] = set()
         for row in _load_jsonl(out_path):
             row_split = row.get("split")
             if row_split is not None and row_split != split:
@@ -470,15 +516,41 @@ def run_retrieve_stage(
             row_rc = row.get("rerank_candidates")
             if (
                 row_rc is not None
-                and _validate_positive_int(row_rc, "rerank_candidates") != cfg.rerank_candidates
+                and _validate_positive_int(row_rc, "rerank_candidates") != effective_rerank_cands
             ):
                 raise ValueError(
                     f"Không thể resume {out_path}: rerank_candidates hiện có "
-                    f"({row_rc!r}) khác {cfg.rerank_candidates!r}."
+                    f"({row_rc!r}) khác {effective_rerank_cands!r}."
                 )
+            row_mode = _resolve_row_str(row, "retriever_mode", "dense")
+            if row_mode != selected_mode:
+                raise ValueError(
+                    f"Không thể resume {out_path}: retriever_mode hiện có "
+                    f"({row_mode!r}) khác {selected_mode!r}."
+                )
+            row_rm = _normalize_rerank_label(_resolve_row_str(row, "rerank_model", "none"))
+            if row_rm != rerank_label:
+                raise ValueError(
+                    f"Không thể resume {out_path}: rerank_model hiện có "
+                    f"({row_rm!r}) khác {rerank_label!r}."
+                )
+            row_chunk_tokens = row.get("chunk_max_tokens")
+            if row_chunk_tokens is not None:
+                ct_val = _validate_positive_int(row_chunk_tokens, "chunk_max_tokens")
+                if meta_chunk_tokens is not None and ct_val != meta_chunk_tokens:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: chunk_max_tokens hiện có "
+                        f"({ct_val!r}) khác {meta_chunk_tokens!r}."
+                    )
+                existing_chunk_tokens.add(ct_val)
             rid = row.get("id")
             if isinstance(rid, str):
                 existing_by_id[rid] = row
+        if len(existing_chunk_tokens) > 1:
+            raise ValueError(
+                f"Không thể resume {out_path}: trộn chunk_max_tokens "
+                f"({sorted(existing_chunk_tokens)})."
+            )
 
     pending = [item for item in gold_items if str(item["id"]) not in existing_by_id]
 
@@ -489,12 +561,31 @@ def run_retrieve_stage(
                 embedder = stack.enter_context(
                     Embedder(
                         model_name=cfg.embed_model,
-                        cache_dir=cfg.index_dir / "embed_cache",
+                        cache_dir=active_index_dir / "embed_cache",
+                        torch_threads=cfg.torch_threads,
                     )
                 )
-                store = stack.enter_context(VectorStore(cfg.qdrant_url))
-                active_retriever = DenseRetriever(embedder=embedder, store=store)
+                store = stack.enter_context(VectorStore(active_qdrant_url))
+                dense = DenseRetriever(embedder=embedder, store=store)
+                if selected_mode == "hybrid":
+                    bm25 = Bm25Index(
+                        load_chunks(active_index_dir),
+                        cache_path=active_index_dir / "bm25_tokens.json",
+                    )
+                    active_retriever = HybridRetriever(dense=dense, bm25=bm25)
+                else:
+                    active_retriever = dense
 
+            active_reranker = reranker
+            if active_reranker is None and cleaned_rerank:
+                active_reranker = stack.enter_context(
+                    CrossEncoderReranker(
+                        model_name=cleaned_rerank,
+                        torch_threads=cfg.torch_threads,
+                    )
+                )
+
+            fetch_k = max(effective_rerank_cands, top_k) if active_reranker is not None else top_k
             for item in pending:
                 cohort_raw = item.get("cohort")
                 cohort = (
@@ -502,7 +593,15 @@ def run_retrieve_stage(
                     if isinstance(cohort_raw, int) and not isinstance(cohort_raw, bool)
                     else None
                 )
-                retrieved = active_retriever.retrieve(str(item["question"]), k=top_k, cohort=cohort)
+                retrieved = active_retriever.retrieve(
+                    str(item["question"]), k=fetch_k, cohort=cohort
+                )
+                if active_reranker is not None:
+                    retrieved = active_reranker.rerank(
+                        str(item["question"]), retrieved, top_n=top_k
+                    )
+                else:
+                    retrieved = list(retrieved[:top_k])
                 record = {
                     "id": item["id"],
                     "split": item["split"],
@@ -517,8 +616,11 @@ def run_retrieve_stage(
                     "variant_of": item.get("variant_of"),
                     "cohort": cohort,
                     "embed_model": cfg.embed_model,
+                    "retriever_mode": selected_mode,
+                    "rerank_model": rerank_label,
+                    "chunk_max_tokens": meta_chunk_tokens,
                     "top_k": top_k,
-                    "rerank_candidates": cfg.rerank_candidates,
+                    "rerank_candidates": effective_rerank_cands,
                     "retrieved_chunks": _serialize_retrieved_chunks(retrieved),
                 }
                 _append_jsonl_row(out_path, record)
@@ -607,9 +709,37 @@ def run_generate_stage(
         _resolve_row_positive_int(r, "rerank_candidates", cfg.rerank_candidates)
         for r in context_rows
     }
-    if len(expected_embeds) > 1 or len(expected_rerank_cands) > 1:
+    expected_modes = {_resolve_row_str(r, "retriever_mode", "dense") for r in context_rows}
+    expected_rerank_models = {
+        _normalize_rerank_label(_resolve_row_str(r, "rerank_model", "none"))
+        for r in context_rows
+    }
+    expected_chunk_tokens = {
+        _validate_positive_int(r["chunk_max_tokens"], "chunk_max_tokens")
+        for r in context_rows
+        if r.get("chunk_max_tokens") is not None
+    }
+    if (
+        len(expected_embeds) > 1
+        or len(expected_rerank_cands) > 1
+        or len(expected_modes) > 1
+        or len(expected_rerank_models) > 1
+        or len(expected_chunk_tokens) > 1
+    ):
         raise ValueError(
-            f"Dữ liệu {contexts_path} bị trộn embed_model hoặc rerank_candidates."
+            f"Dữ liệu {contexts_path} bị trộn siêu dữ liệu truy xuất "
+            f"(embed_model/retriever_mode/rerank_model/rerank_candidates/chunk_max_tokens)."
+        )
+    if (
+        expected_modes == {"hybrid"}
+        and expected_rerank_models == {"none"}
+        and effective_min_score > _MAX_HYBRID_RRF_SCORE
+    ):
+        safe_max = math.floor(_MAX_HYBRID_RRF_SCORE * 10000) / 10000
+        raise ValueError(
+            f"min_score={effective_min_score} vượt quá điểm RRF tối đa "
+            f"({_MAX_HYBRID_RRF_SCORE:.6f}) cho contexts hybrid không có reranker; "
+            f"hãy truyền --min-score 0.0 (hoặc <= {safe_max:.4f})."
         )
     for row in context_rows:
         ctx_top_k = row.get("top_k")
@@ -625,6 +755,9 @@ def run_generate_stage(
         _ensure_no_test_split(existing_rows, allow_test_split)
         out_embeds_seen: set[str] = set()
         out_rc_seen: set[int] = set()
+        out_modes_seen: set[str] = set()
+        out_rm_seen: set[str] = set()
+        out_chunk_tokens_seen: set[int] = set()
         for row in existing_rows:
             row_backend = row.get("generator_backend")
             if isinstance(row_backend, str) and row_backend != selected_backend:
@@ -661,6 +794,29 @@ def run_generate_stage(
                         f"({rc_val!r}) không khớp contexts."
                     )
                 out_rc_seen.add(rc_val)
+            row_mode = _resolve_row_str(row, "retriever_mode", "dense")
+            if expected_modes and row_mode not in expected_modes:
+                raise ValueError(
+                    f"Không thể resume {out_path}: retriever_mode hiện có "
+                    f"({row_mode!r}) không khớp contexts."
+                )
+            out_modes_seen.add(row_mode)
+            row_rm = _normalize_rerank_label(_resolve_row_str(row, "rerank_model", "none"))
+            if expected_rerank_models and row_rm not in expected_rerank_models:
+                raise ValueError(
+                    f"Không thể resume {out_path}: rerank_model hiện có "
+                    f"({row_rm!r}) không khớp contexts."
+                )
+            out_rm_seen.add(row_rm)
+            row_ct = row.get("chunk_max_tokens")
+            if row_ct is not None:
+                ct_val = _validate_positive_int(row_ct, "chunk_max_tokens")
+                if expected_chunk_tokens and ct_val not in expected_chunk_tokens:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: chunk_max_tokens hiện có "
+                        f"({ct_val!r}) không khớp contexts."
+                    )
+                out_chunk_tokens_seen.add(ct_val)
             row_min_score = row.get("min_score")
             if isinstance(row_min_score, (int, float)) and not isinstance(row_min_score, bool):
                 if abs(float(row_min_score) - effective_min_score) > 1e-9:
@@ -671,9 +827,16 @@ def run_generate_stage(
             rid = row.get("id")
             if isinstance(rid, str):
                 done_ids.add(rid)
-        if len(out_embeds_seen) > 1 or len(out_rc_seen) > 1:
+        if (
+            len(out_embeds_seen) > 1
+            or len(out_rc_seen) > 1
+            or len(out_modes_seen) > 1
+            or len(out_rm_seen) > 1
+            or len(out_chunk_tokens_seen) > 1
+        ):
             raise ValueError(
-                f"Không thể resume {out_path}: trộn embed_model hoặc rerank_candidates."
+                f"Không thể resume {out_path}: trộn embed_model, retriever_mode, "
+                "rerank_model, rerank_candidates hoặc chunk_max_tokens."
             )
 
     pending = [row for row in context_rows if str(row["id"]) not in done_ids]
@@ -763,6 +926,15 @@ def run_generate_stage(
                     "generator": active_llm.model_id,
                     "generator_backend": selected_backend,
                     "embed_model": row_embed_model,
+                    "retriever_mode": _resolve_row_str(row, "retriever_mode", "dense"),
+                    "rerank_model": _normalize_rerank_label(
+                        _resolve_row_str(row, "rerank_model", "none")
+                    ),
+                    "chunk_max_tokens": (
+                        _validate_positive_int(row["chunk_max_tokens"], "chunk_max_tokens")
+                        if row.get("chunk_max_tokens") is not None
+                        else None
+                    ),
                     "top_k": top_k,
                     "rerank_candidates": row_rerank_cands,
                     "min_score": effective_min_score,
@@ -844,6 +1016,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         "## Cấu hình & Siêu dữ liệu tái lập",
         f"- **git_sha:** `{header['git_sha']}`",
         f"- **split:** `{header['split']}`",
+        f"- **retriever_mode:** `{header.get('retriever_mode', 'dense')}`",
         f"- **embed_model:** `{header['embed_model']}`",
         f"- **rerank_model:** `{header['rerank_model']}`",
         f"- **generator:** `{header['generator']}`",
@@ -896,7 +1069,7 @@ def run_score_stage(
     cache_path: Path | None = None,
     max_rpm: int | None = None,
     limit: int | None = None,
-    chunk_max_tokens: int = 500,
+    chunk_max_tokens: int | None = None,
     rerank_model: str = "none",
     allow_test_split: bool = False,
     judge_llm: LLMClient | None = None,
@@ -908,7 +1081,12 @@ def run_score_stage(
     if selected_judge not in ("gemini", "ollama"):
         raise ValueError(f"judge backend không hợp lệ: {judge_backend!r}")
     validated_limit = _validate_optional_limit(limit)
-    chunk_max_tokens = _validate_positive_int(chunk_max_tokens, "chunk_max_tokens")
+    explicit_chunk_tokens = (
+        _validate_positive_int(chunk_max_tokens, "chunk_max_tokens")
+        if chunk_max_tokens is not None
+        else None
+    )
+    normalized_rerank_arg = _normalize_rerank_label(rerank_model)
 
     rows = _load_jsonl(answers_path)
     if validated_limit is not None:
@@ -921,6 +1099,10 @@ def run_score_stage(
     splits_seen: set[str] = set()
     top_k_seen: set[int] = set()
     embed_seen: set[str] = set()
+    mode_seen: set[str] = set()
+    rerank_model_seen: set[str] = set()
+    explicit_row_rerank_seen: set[str] = set()
+    chunk_tokens_seen: set[int] = set()
     rerank_cand_seen: set[int] = set()
     min_score_seen: set[float] = set()
     for row in rows:
@@ -929,6 +1111,15 @@ def run_score_stage(
         top_k_seen.add(_resolve_row_positive_int(row, "top_k", 5))
         if row.get("embed_model") is not None:
             embed_seen.add(str(row["embed_model"]))
+        mode_seen.add(_resolve_row_str(row, "retriever_mode", "dense"))
+        row_rm_norm = _normalize_rerank_label(_resolve_row_str(row, "rerank_model", "none"))
+        rerank_model_seen.add(row_rm_norm)
+        if row.get("rerank_model") is not None:
+            explicit_row_rerank_seen.add(row_rm_norm)
+        if row.get("chunk_max_tokens") is not None:
+            chunk_tokens_seen.add(
+                _validate_positive_int(row["chunk_max_tokens"], "chunk_max_tokens")
+            )
         if row.get("rerank_candidates") is not None:
             rerank_cand_seen.add(
                 _validate_positive_int(row["rerank_candidates"], "rerank_candidates")
@@ -952,10 +1143,46 @@ def run_score_stage(
             f"Dữ liệu {answers_path} bị trộn cấu hình "
             f"(splits={sorted(splits_seen)}, top_k={sorted(top_k_seen)})."
         )
-    if len(embed_seen) > 1 or len(rerank_cand_seen) > 1 or len(min_score_seen) > 1:
+    if len(mode_seen) > 1:
+        raise ValueError(
+            f"Dữ liệu {answers_path} bị trộn retriever_mode ({sorted(mode_seen)})."
+        )
+    if len(rerank_model_seen) > 1:
+        raise ValueError(
+            f"Dữ liệu {answers_path} bị trộn rerank_model ({sorted(rerank_model_seen)})."
+        )
+    if (
+        len(embed_seen) > 1
+        or len(rerank_cand_seen) > 1
+        or len(min_score_seen) > 1
+        or len(chunk_tokens_seen) > 1
+    ):
         raise ValueError(
             f"Dữ liệu {answers_path} bị trộn siêu dữ liệu sinh/truy xuất giữa các dòng."
         )
+    if (
+        normalized_rerank_arg != "none"
+        and explicit_row_rerank_seen
+        and normalized_rerank_arg not in explicit_row_rerank_seen
+    ):
+        raise ValueError(
+            f"--rerank-model ({normalized_rerank_arg!r}) mâu thuẫn với rerank_model "
+            f"đã ghi trong {answers_path} ({sorted(explicit_row_rerank_seen)})."
+        )
+    if (
+        explicit_chunk_tokens is not None
+        and chunk_tokens_seen
+        and explicit_chunk_tokens not in chunk_tokens_seen
+    ):
+        raise ValueError(
+            f"--chunk-max-tokens ({explicit_chunk_tokens}) mâu thuẫn với chunk_max_tokens "
+            f"đã ghi trong {answers_path} ({sorted(chunk_tokens_seen)})."
+        )
+    resolved_chunk_tokens = (
+        explicit_chunk_tokens
+        if explicit_chunk_tokens is not None
+        else (next(iter(chunk_tokens_seen)) if chunk_tokens_seen else _DEFAULT_CHUNK_MAX_TOKENS)
+    )
 
     cfg = settings or Settings()
 
@@ -1156,14 +1383,20 @@ def run_score_stage(
         }
         if top_k == 5:
             summary["recall_at_5"] = retrieval_summary["recall_at_k"]
+        effective_rerank_model = (
+            normalized_rerank_arg
+            if normalized_rerank_arg != "none"
+            else _normalize_rerank_label(_resolve_row_str(first_row, "rerank_model", "none"))
+        )
         header = {
             "git_sha": _git_short_sha(),
             "split": _resolve_row_str(first_row, "split", "dev"),
+            "retriever_mode": _resolve_row_str(first_row, "retriever_mode", "dense"),
             "embed_model": _resolve_row_str(first_row, "embed_model", cfg.embed_model),
-            "rerank_model": rerank_model,
+            "rerank_model": effective_rerank_model,
             "generator": generator_label,
             "judge": active_judge.model_id,
-            "max_tokens": chunk_max_tokens,
+            "max_tokens": resolved_chunk_tokens,
             "top_k": top_k,
             "rerank_candidates": _resolve_row_positive_int(
                 first_row, "rerank_candidates", cfg.rerank_candidates
@@ -1200,8 +1433,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--min-score", type=float)
-    parser.add_argument("--chunk-max-tokens", type=int, default=500)
+    parser.add_argument("--chunk-max-tokens", type=int, default=None)
+    parser.add_argument("--retriever-mode", choices=("dense", "hybrid"), default="dense")
+    parser.add_argument("--index-dir", type=Path)
     parser.add_argument("--rerank-model", default="none")
+    parser.add_argument("--rerank-candidates", type=int)
     parser.add_argument("--scored-items-out", type=Path)
     return parser
 
@@ -1217,6 +1453,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             top_k=args.top_k,
             limit=args.limit,
             allow_test_split=args.allow_test_split,
+            retriever_mode=args.retriever_mode,
+            index_dir=args.index_dir,
+            rerank_model=args.rerank_model,
+            rerank_candidates=args.rerank_candidates,
         )
         return 0
     if args.stage == "generate":

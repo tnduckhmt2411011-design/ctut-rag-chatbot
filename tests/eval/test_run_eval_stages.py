@@ -1068,3 +1068,446 @@ def test_resume_checks_embed_rerank_and_handles_explicit_nulls(tmp_path: Path) -
             llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
             settings=cfg_b,
         )
+
+
+def test_retrieve_stage_supports_reranker_and_mode_guards(tmp_path: Path) -> None:
+    from ctut_rag.config import Settings
+
+    class _FakeReranker:
+        model_name = "BAAI/bge-reranker-v2-m3"
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int, int]] = []
+
+        def rerank(
+            self,
+            query: str,
+            candidates: list[RetrievedChunk],
+            top_n: int = 5,
+        ) -> list[RetrievedChunk]:
+            self.calls.append((query, len(candidates), top_n))
+            return [
+                RetrievedChunk(chunk=item.chunk, score=0.91 - idx * 0.1)
+                for idx, item in enumerate(reversed(candidates))
+            ][:top_n]
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Học phí bao nhiêu?",
+                "history": [],
+                "answer": "A.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            }
+        ],
+    )
+    c1 = _sample_retrieved_chunk("doc-other", "Điều 1")
+    c2 = _sample_retrieved_chunk("doc-1", "Điều 8")
+    ret = FakeRetriever({"Học phí bao nhiêu?": [c1, c2]})
+    rer = _FakeReranker()
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    ctx_path = tmp_path / "contexts_hybrid.jsonl"
+
+    summary = run_retrieve_stage(
+        goldset,
+        ctx_path,
+        split="dev",
+        top_k=2,
+        retriever_mode="hybrid",
+        rerank_candidates=10,
+        retriever=ret,
+        reranker=rer,
+        settings=cfg,
+    )
+    assert summary["recall_at_k"] == pytest.approx(1.0)
+    assert ret.calls == [("Học phí bao nhiêu?", 10, None)]
+    assert rer.calls == [("Học phí bao nhiêu?", 2, 2)]
+    saved_ctx = json.loads(ctx_path.read_text(encoding="utf-8").splitlines()[0])
+    assert saved_ctx["retriever_mode"] == "hybrid"
+    assert saved_ctx["rerank_model"] == "BAAI/bge-reranker-v2-m3"
+    assert saved_ctx["rerank_candidates"] == 10
+    assert saved_ctx["retrieved_chunks"][0]["doc_id"] == "doc-1"
+
+    # Resume with different retriever_mode or rerank_model must error
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_retrieve_stage(
+            goldset,
+            ctx_path,
+            split="dev",
+            top_k=2,
+            retriever_mode="dense",
+            rerank_candidates=10,
+            reranker=rer,
+            settings=cfg,
+        )
+    with pytest.raises(ValueError, match="rerank_model"):
+        run_retrieve_stage(
+            goldset,
+            ctx_path,
+            split="dev",
+            top_k=2,
+            retriever_mode="hybrid",
+            rerank_model="none",
+            rerank_candidates=10,
+            retriever=ret,
+            settings=cfg,
+        )
+
+    ans_path = tmp_path / "ans_hybrid.jsonl"
+    run_generate_stage(
+        ctx_path,
+        ans_path,
+        backend="gemini",
+        top_k=2,
+        min_score=0.25,
+        llm=FakeLLM("gemini/m", replies=["Học phí theo Điều 8 [1]."]),
+        settings=cfg,
+    )
+    report_path = tmp_path / "hybrid.md"
+    run_score_stage(
+        ans_path,
+        report_path,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg,
+    )
+    assert "BAAI/bge-reranker-v2-m3" in report_path.read_text(encoding="utf-8")
+
+
+def test_eval_stages_enforce_mode_rerank_chunk_meta_and_rrf_min_score_guards(
+    tmp_path: Path,
+) -> None:
+    from ctut_rag.config import Settings
+    from ctut_rag.retrieval.index_io import write_index_meta
+
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    idx_dir = tmp_path / "idx300"
+    write_index_meta({"embed_model": cfg.embed_model, "dim": 384, "max_tokens": 300}, idx_dir)
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "history": [],
+                "answer": "A1.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+            {
+                "id": "q2",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q2?",
+                "history": [],
+                "answer": "A2.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+        ],
+    )
+
+    # 1. Legacy contexts.jsonl missing retriever_mode/rerank_model cannot resume as hybrid
+    legacy_ctx = tmp_path / "legacy_ctx.jsonl"
+    _write_jsonl(
+        legacy_ctx,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "embed_model": cfg.embed_model,
+                "top_k": 5,
+                "rerank_candidates": cfg.rerank_candidates,
+                "retrieved_chunks": [],
+            }
+        ],
+    )
+    ret = FakeRetriever({"Q1?": [_sample_retrieved_chunk()], "Q2?": [_sample_retrieved_chunk()]})
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_retrieve_stage(
+            goldset,
+            legacy_ctx,
+            split="dev",
+            top_k=5,
+            retriever_mode="hybrid",
+            retriever=ret,
+            settings=cfg,
+        )
+
+    # 2. Retrieve records chunk_max_tokens from index_meta.json
+    ctx_hybrid_no_rerank = tmp_path / "ctx_hybrid_none.jsonl"
+    run_retrieve_stage(
+        goldset,
+        ctx_hybrid_no_rerank,
+        split="dev",
+        top_k=5,
+        limit=1,
+        retriever_mode="hybrid",
+        index_dir=idx_dir,
+        rerank_model="NONE",
+        retriever=ret,
+        settings=cfg,
+    )
+    row_saved = json.loads(ctx_hybrid_no_rerank.read_text(encoding="utf-8").splitlines()[0])
+    assert row_saved["rerank_model"] == "none"
+    assert row_saved["chunk_max_tokens"] == 300
+
+    # 3. Generate fails fast on hybrid + rerank_model="none" when min_score > 2/61
+    with pytest.raises(ValueError, match="RRF"):
+        run_generate_stage(
+            ctx_hybrid_no_rerank,
+            tmp_path / "ans_fail.jsonl",
+            backend="gemini",
+            top_k=5,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg,
+        )
+
+    # Generate succeeds when min_score=0.0 and normalizes explicit null rerank_model to "none"
+    row_saved["rerank_model"] = None
+    _write_jsonl(ctx_hybrid_no_rerank, [row_saved])
+    ans_path = tmp_path / "ans_hybrid_none.jsonl"
+    run_generate_stage(
+        ctx_hybrid_no_rerank,
+        ans_path,
+        backend="gemini",
+        top_k=5,
+        min_score=0.0,
+        llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+        settings=cfg,
+    )
+    ans_row = json.loads(ans_path.read_text(encoding="utf-8").splitlines()[0])
+    assert ans_row["retriever_mode"] == "hybrid"
+    assert ans_row["rerank_model"] == "none"
+    assert ans_row["chunk_max_tokens"] == 300
+
+    # Generate rejects mismatched retriever_mode on resume
+    ctx_dense = tmp_path / "ctx_dense.jsonl"
+    row_dense = dict(row_saved, id="q2", retriever_mode="dense")
+    _write_jsonl(ctx_dense, [row_dense])
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_generate_stage(
+            ctx_dense,
+            ans_path,
+            backend="gemini",
+            top_k=5,
+            min_score=0.0,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg,
+        )
+
+    # 4. Score renders retriever_mode, inherits chunk_max_tokens=300, handles "NONE" cleanly
+    report_path = tmp_path / "report_hybrid_none.md"
+    run_score_stage(
+        ans_path,
+        report_path,
+        judge_backend="ollama",
+        rerank_model="NONE",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg,
+    )
+    report_text = report_path.read_text(encoding="utf-8")
+    assert "**retriever_mode:** `hybrid`" in report_text
+    assert "**max_tokens (chunk):** `300`" in report_text
+    assert "**rerank_model:** `none`" in report_text
+
+    # Score rejects conflicting explicit rerank_model or mixed answers
+    with pytest.raises(ValueError, match="rerank_model"):
+        run_score_stage(
+            ans_path,
+            tmp_path / "report_bad.md",
+            judge_backend="ollama",
+            rerank_model="cross-encoder/other",
+            judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+            settings=cfg,
+        )
+    mixed_ans = tmp_path / "ans_mixed.jsonl"
+    _write_jsonl(mixed_ans, [ans_row, dict(ans_row, id="q2", retriever_mode="dense")])
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_score_stage(
+            mixed_ans,
+            tmp_path / "report_mixed.md",
+            judge_backend="ollama",
+            judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+            settings=cfg,
+        )
+
+    # 5. Generate rejects mismatched chunk_max_tokens on resume (without invoking LLM)
+    ctx_500 = tmp_path / "ctx_500.jsonl"
+    row_500 = dict(row_saved, id="q2", chunk_max_tokens=500)
+    _write_jsonl(ctx_500, [row_500])
+    spy_llm = FakeLLM("gemini/m", replies=["Không được gọi [1]."])
+    with pytest.raises(ValueError, match="chunk_max_tokens"):
+        run_generate_stage(
+            ctx_500,
+            ans_path,
+            backend="gemini",
+            top_k=5,
+            min_score=0.0,
+            llm=spy_llm,
+            settings=cfg,
+        )
+    assert spy_llm.calls == []
+
+    # 6. Retrieve rejects mixed chunk_max_tokens in existing file even without index_meta.json
+    mixed_ctx = tmp_path / "mixed_chunk_ctx.jsonl"
+    _write_jsonl(
+        mixed_ctx,
+        [
+            dict(row_saved, id="q1", chunk_max_tokens=300),
+            dict(row_saved, id="q2", chunk_max_tokens=500),
+        ],
+    )
+    with pytest.raises(ValueError, match="chunk_max_tokens"):
+        run_retrieve_stage(
+            goldset,
+            mixed_ctx,
+            split="dev",
+            top_k=5,
+            retriever_mode="hybrid",
+            index_dir=tmp_path / "no_meta_idx",
+            rerank_model="none",
+            retriever=ret,
+            settings=cfg,
+        )
+
+    # 7. RRF error hint uses floor bound <= 0.0327 (never self-contradictory <= 0.0328)
+    with pytest.raises(ValueError, match=r"<= 0\.0327"):
+        run_generate_stage(
+            ctx_hybrid_no_rerank,
+            tmp_path / "ans_fail_edge.jsonl",
+            backend="gemini",
+            top_k=5,
+            min_score=0.0328,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg,
+        )
+
+
+def test_retrieve_stage_propagates_torch_threads_to_embedder_and_reranker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ctut_rag.config import Settings
+
+    seen_threads: dict[str, int | None] = {}
+
+    class _StubEmbedder:
+        def __init__(
+            self,
+            model_name: str,
+            cache_dir: Path | None = None,
+            *,
+            torch_threads: int | None = None,
+        ) -> None:
+            del model_name, cache_dir
+            seen_threads["embedder"] = torch_threads
+
+        def __enter__(self) -> "_StubEmbedder":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def embed_query(self, query: str) -> list[float]:
+            del query
+            return [1.0, 0.0, 0.0]
+
+    class _StubStore:
+        def __init__(self, url: str) -> None:
+            del url
+
+        def __enter__(self) -> "_StubStore":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def search(
+            self,
+            vector: list[float],
+            k: int = 5,
+            only_effective: bool = True,
+            cohort: int | None = None,
+        ) -> list[RetrievedChunk]:
+            del vector, k, only_effective, cohort
+            return [_sample_retrieved_chunk()]
+
+    class _StubReranker:
+        def __init__(self, model_name: str, *, torch_threads: int | None = None) -> None:
+            self.model_name = model_name
+            seen_threads["reranker"] = torch_threads
+
+        def __enter__(self) -> "_StubReranker":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def rerank(
+            self,
+            query: str,
+            candidates: list[RetrievedChunk],
+            top_n: int = 5,
+        ) -> list[RetrievedChunk]:
+            del query
+            return candidates[:top_n]
+
+    monkeypatch.setattr("eval.run_eval.Embedder", _StubEmbedder)
+    monkeypatch.setattr("eval.run_eval.VectorStore", _StubStore)
+    monkeypatch.setattr("eval.run_eval.CrossEncoderReranker", _StubReranker)
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "history": [],
+                "answer": "A1.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            }
+        ],
+    )
+    cfg = Settings(_env_file=None, gemini_api_key=None, torch_threads=2)
+    run_retrieve_stage(
+        goldset,
+        tmp_path / "ctx_threads.jsonl",
+        split="dev",
+        top_k=5,
+        retriever_mode="dense",
+        index_dir=tmp_path,
+        rerank_model="cross-encoder/test",
+        settings=cfg,
+    )
+    assert seen_threads == {"embedder": 2, "reranker": 2}

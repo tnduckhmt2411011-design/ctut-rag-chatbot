@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from ctut_rag._validation import require_int
 from ctut_rag.generation.prompts import REFUSAL_TEXT, build_messages
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import LLMClient, LLMError, Message
@@ -11,12 +12,6 @@ from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 
 _CITATION_RE = re.compile(r"\[\s*(\d+(?:\s*(?:[,;]|[-–])\s*\d+)*)\s*\]")
 _MAX_INDEX_DIGITS = 9
-
-
-def _reject_bool_int(value: int, *, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} phải là số nguyên, không phải {type(value).__name__}.")
-    return value
 
 
 @runtime_checkable
@@ -64,9 +59,9 @@ class DenseRetriever:
         cohort: int | None = None,
     ) -> list[RetrievedChunk]:
         """Embed the query (bypassing disk cache) and search ``VectorStore``."""
-        _reject_bool_int(k, name="k")
+        require_int(k, name="k")
         if cohort is not None:
-            _reject_bool_int(cohort, name="cohort")
+            require_int(cohort, name="cohort")
 
         cleaned = query.strip()
         if not cleaned or k < 1:
@@ -202,9 +197,9 @@ class RagPipeline:
         retriever: Retriever,
         llm: LLMClient,
         reranker: Reranker | None = None,
-        min_score: float = 0.35,
+        min_score: float = 0.05,
         top_k: int = 5,
-        rerank_candidates: int = 30,
+        rerank_candidates: int = 15,
     ) -> None:
         if (
             isinstance(min_score, bool)
@@ -213,9 +208,9 @@ class RagPipeline:
             or not (0.0 <= min_score <= 1.0)
         ):
             raise ValueError("min_score phải nằm trong [0.0, 1.0].")
-        if _reject_bool_int(top_k, name="top_k") < 1:
+        if require_int(top_k, name="top_k") < 1:
             raise ValueError("top_k phải >= 1.")
-        if _reject_bool_int(rerank_candidates, name="rerank_candidates") < 1:
+        if require_int(rerank_candidates, name="rerank_candidates") < 1:
             raise ValueError("rerank_candidates phải >= 1.")
 
         self.retriever = retriever
@@ -233,7 +228,7 @@ class RagPipeline:
     ) -> Answer:
         """Answer a student question grounded in retrieved CTUT documents, or refuse cleanly."""
         if cohort is not None:
-            _reject_bool_int(cohort, name="cohort")
+            require_int(cohort, name="cohort")
 
         cleaned = question.strip()
         if not cleaned:

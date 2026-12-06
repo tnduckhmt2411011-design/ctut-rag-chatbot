@@ -1,5 +1,7 @@
 import json
 import os
+import threading
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -9,9 +11,15 @@ from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.store import VectorStore
 
 
-def _atomic_write_text(out_path: Path, text: str) -> None:
+def _unique_tmp_path(out_path: Path) -> Path:
+    token = f"{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:8]}"
+    return out_path.parent / f"{out_path.name}.{token}.tmp"
+
+
+def atomic_write_text(out_path: Path, text: str) -> None:
+    """Atomically write UTF-8 text to ``out_path`` using a thread-safe temporary file."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = out_path.parent / f"{out_path.name}.{os.getpid()}.tmp"
+    tmp_path = _unique_tmp_path(out_path)
     try:
         with tmp_path.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)
@@ -25,7 +33,7 @@ def write_chunks(chunks: list[Chunk], index_dir: Path) -> None:
     """Persist chunks atomically to `index_dir/chunks.jsonl`."""
     index_dir.mkdir(parents=True, exist_ok=True)
     out_path = index_dir / "chunks.jsonl"
-    tmp_path = index_dir / f"chunks.jsonl.{os.getpid()}.tmp"
+    tmp_path = _unique_tmp_path(out_path)
     try:
         with tmp_path.open("w", encoding="utf-8", newline="\n") as handle:
             for chunk in chunks:
@@ -61,7 +69,7 @@ def load_chunks(index_dir: Path) -> list[Chunk]:
 
 def write_index_meta(meta: dict[str, Any], index_dir: Path) -> None:
     """Persist index build metadata atomically to `index_dir/index_meta.json`."""
-    _atomic_write_text(
+    atomic_write_text(
         index_dir / "index_meta.json",
         json.dumps(meta, ensure_ascii=False, indent=2) + "\n",
     )
