@@ -3,6 +3,7 @@
 ## Cấu hình & Siêu dữ liệu tái lập
 - **git_sha:** `9b47c3b`
 - **split:** `dev`
+- **retriever_mode:** `hybrid`
 - **embed_model:** `intfloat/multilingual-e5-small`
 - **rerank_model:** `cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`
 - **generator:** `gemini/gemini-3.5-flash-lite`
@@ -105,7 +106,7 @@
 | `0.50` | 58.04% | 20/25 (80.0%) | 42/87 (48.3%) | 32.3% | 0.460 | `variant: 18, procedure: 8, calc: 7, ...` |
 
 - **Phân tích nguyên nhân giới hạn ngưỡng cứng & hướng xử lý ở Task 10 / Task 13:**
-  1. Các câu OOS tra cứu cá nhân (`dev-oos-04` điểm CSDL `0.8260`, `dev-oos-05` khóa tài khoản `0.7650`, `dev-oos-06` tra ĐRL `0.7298`, `dev-oos-12` điểm chuẩn THPT `0.9755`) trùng hoàn toàn từ vựng chủ đề với quy chế/báo cáo CTĐT công khai → cross-encoder đánh giá độ liên quan chủ đề cao, nên phải kết hợp tầng 2 (prompt từ chối của LLM đạt tổng `22/25 = 88.0%` OOS từ chối) và guardrail tra cứu cá nhân ở Task 13.
+  1. Các câu OOS tra cứu cá nhân (`dev-oos-04` điểm CSDL `0.8260`, `dev-oos-05` khóa tài khoản `0.7650`, `dev-oos-06` tra ĐRL `0.7298`, `dev-oos-08` học phí còn nợ) và câu hỏi tuyển sinh ngoài kho tài liệu (`dev-oos-12` điểm chuẩn THPT 2024 `0.9755`) trùng từ vựng chủ đề với quy chế/báo cáo CTĐT công khai → cross-encoder đánh giá độ liên quan chủ đề cao, nên phải kết hợp tầng 2 (prompt từ chối của LLM đạt tổng `22/25 = 88.0%` OOS từ chối) và tách riêng guardrail tra cứu cá nhân (`personal_lookup`) ở Task 13 cho nhóm `dev-oos-04/05/06/08`.
   2. Biến thể không dấu `variant` (`p50=0.0895`) bị kéo điểm xuống khi cross-encoder so khớp truy vấn không dấu với đoạn văn có dấu; đặt `min_score=0.05` giữ `FP = 8.0% ≤ 10%` và sẽ tiếp tục cải thiện sau Task 10 (viết lại câu hỏi + mở rộng viết tắt).
 
 ## Quyết định Sprint 3 Pivot Gate

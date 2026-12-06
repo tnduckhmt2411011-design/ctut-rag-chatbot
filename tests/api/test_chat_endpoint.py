@@ -317,3 +317,187 @@ def test_get_pipeline_raises_when_uninitialized() -> None:
     fake_request = SimpleNamespace(app=app)
     with pytest.raises(RuntimeError):
         get_pipeline(fake_request)  # type: ignore[arg-type]
+
+
+def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ctut_rag.retrieval.hybrid import HybridRetriever
+    from ctut_rag.retrieval.index_io import write_chunks
+
+    sample = _sample_chunk().chunk
+    write_chunks([sample], tmp_path)
+    qdrant_dir = tmp_path / "qdrant"
+    with VectorStore(str(qdrant_dir)) as store:
+        store.upsert([sample], [[1.0, 0.0, 0.0]])
+
+    embedder_threads: list[int | None] = []
+    reranker_events: list[str] = []
+
+    class _StubEmbedder:
+        def __init__(
+            self,
+            model_name: str,
+            cache_dir: Path | None = None,
+            *,
+            torch_threads: int | None = None,
+        ) -> None:
+            del model_name, cache_dir
+            embedder_threads.append(torch_threads)
+
+        def __enter__(self) -> "_StubEmbedder":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def embed_query(self, query: str) -> list[float]:
+            del query
+            return [1.0, 0.0, 0.0]
+
+    class _StubReranker:
+        def __init__(
+            self,
+            model_name: str,
+            *,
+            torch_threads: int | None = None,
+        ) -> None:
+            reranker_events.append(f"init:{model_name}:{torch_threads}")
+
+        def __enter__(self) -> "_StubReranker":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            reranker_events.append("closed")
+
+        def rerank(
+            self,
+            query: str,
+            candidates: list[RetrievedChunk],
+            top_n: int = 5,
+        ) -> list[RetrievedChunk]:
+            del query
+            return [RetrievedChunk(chunk=c.chunk, score=0.92) for c in candidates[:top_n]]
+
+    monkeypatch.setattr("ctut_rag.api.main.Embedder", _StubEmbedder)
+    monkeypatch.setattr("ctut_rag.api.main.CrossEncoderReranker", _StubReranker)
+    monkeypatch.setattr(
+        "ctut_rag.api.main.make_client",
+        lambda _cfg: FakeLLM(reply="GPA từ 3.60 đạt loại Xuất sắc [1]."),
+    )
+
+    cfg = Settings(
+        _env_file=None,
+        qdrant_url=str(qdrant_dir),
+        index_dir=tmp_path,
+        llm_backend="ollama",
+        gemini_api_key=None,
+    )
+    app = create_app(settings=cfg)
+
+    with TestClient(app) as client:
+        assert isinstance(app.state.pipeline.retriever, HybridRetriever)
+        assert app.state.pipeline.reranker is not None
+        assert (tmp_path / "bm25_tokens.json").is_file()
+        resp = client.post("/chat", json={"question": "GPA Xuất sắc là bao nhiêu?", "cohort": 2025})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["refused"] is False
+        assert "[1]" in body["answer"]
+
+    assert embedder_threads == [4]
+    assert reranker_events == [
+        "init:cross-encoder/mmarco-mMiniLMv2-L12-H384-v1:4",
+        "closed",
+    ]
+
+
+def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ctut_rag.generation.pipeline import DenseRetriever
+    from ctut_rag.retrieval.hybrid import HybridRetriever
+    from ctut_rag.retrieval.index_io import write_chunks
+
+    sample = _sample_chunk().chunk
+
+    class _StubEmbedder:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            del args, kwargs
+
+        def __enter__(self) -> "_StubEmbedder":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def embed_query(self, query: str) -> list[float]:
+            del query
+            return [1.0, 0.0, 0.0]
+
+    monkeypatch.setattr("ctut_rag.api.main.Embedder", _StubEmbedder)
+    monkeypatch.setattr(
+        "ctut_rag.api.main.make_client",
+        lambda _cfg: FakeLLM(reply="Theo quy chế [1], GPA Xuất sắc từ 3.60."),
+    )
+
+    # Case 1: chunks.jsonl present + RERANK_MODEL=none (default min_score) must NOT refuse 100%
+    idx_with_chunks = tmp_path / "with_chunks"
+    qdrant_with = idx_with_chunks / "qdrant"
+    write_chunks([sample], idx_with_chunks)
+    with VectorStore(str(qdrant_with)) as store:
+        store.upsert([sample], [[1.0, 0.0, 0.0]])
+
+    cfg_default = Settings(
+        _env_file=None,
+        qdrant_url=str(qdrant_with),
+        index_dir=idx_with_chunks,
+        llm_backend="ollama",
+        gemini_api_key=None,
+        rerank_model="none",
+    )
+    app_default = create_app(settings=cfg_default)
+    with TestClient(app_default) as client:
+        assert isinstance(app_default.state.pipeline.retriever, HybridRetriever)
+        assert app_default.state.pipeline.reranker is None
+        resp = client.post("/chat", json={"question": "GPA Xuất sắc?", "cohort": 2025})
+        assert resp.status_code == 200
+        assert resp.json()["refused"] is False
+
+    # Case 2: chunks.jsonl present + RERANK_MODEL=none + explicit min_score > 2/61 fails fast
+    cfg_bad = Settings(
+        _env_file=None,
+        qdrant_url=str(qdrant_with),
+        index_dir=idx_with_chunks,
+        llm_backend="ollama",
+        gemini_api_key=None,
+        rerank_model="none",
+        min_score=0.05,
+    )
+    with pytest.raises(ValueError, match="RRF"):
+        with TestClient(create_app(settings=cfg_bad)):
+            pass
+
+    # Case 3: chunks.jsonl absent + RERANK_MODEL=none uses DenseRetriever directly (cosine scale)
+    idx_no_chunks = tmp_path / "no_chunks"
+    qdrant_no = idx_no_chunks / "qdrant"
+    with VectorStore(str(qdrant_no)) as store:
+        store.upsert([sample], [[1.0, 0.0, 0.0]])
+
+    cfg_dense = Settings(
+        _env_file=None,
+        qdrant_url=str(qdrant_no),
+        index_dir=idx_no_chunks,
+        llm_backend="ollama",
+        gemini_api_key=None,
+        rerank_model="none",
+        min_score=0.05,
+    )
+    app_dense = create_app(settings=cfg_dense)
+    with TestClient(app_dense) as client:
+        assert isinstance(app_dense.state.pipeline.retriever, DenseRetriever)
+        resp = client.post("/chat", json={"question": "GPA Xuất sắc?", "cohort": 2025})
+        assert resp.status_code == 200
+        assert resp.json()["refused"] is False

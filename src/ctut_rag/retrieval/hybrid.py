@@ -1,7 +1,8 @@
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from ctut_rag.retrieval.bm25 import Bm25Index, _reject_bool_int
+from ctut_rag._validation import require_int
+from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.store import RetrievedChunk
 
 if TYPE_CHECKING:
@@ -14,9 +15,9 @@ def rrf_fuse(
     top_n: int | None = None,
 ) -> list[RetrievedChunk]:
     """Combine ranked result lists using Reciprocal Rank Fusion: sum(1 / (k + rank))."""
-    if _reject_bool_int(k, name="k") < 1:
+    if require_int(k, name="k") < 1:
         raise ValueError(f"k phải >= 1, nhận {k!r}.")
-    if top_n is not None and _reject_bool_int(top_n, name="top_n") < 0:
+    if top_n is not None and require_int(top_n, name="top_n") < 0:
         raise ValueError(f"top_n phải >= 0, nhận {top_n!r}.")
     if top_n == 0:
         return []
@@ -68,9 +69,9 @@ class HybridRetriever:
         only_effective: bool = True,
         candidate_multiplier: int = 2,
     ) -> None:
-        if _reject_bool_int(rrf_k, name="rrf_k") < 1:
+        if require_int(rrf_k, name="rrf_k") < 1:
             raise ValueError(f"rrf_k phải >= 1, nhận {rrf_k!r}.")
-        if _reject_bool_int(candidate_multiplier, name="candidate_multiplier") < 1:
+        if require_int(candidate_multiplier, name="candidate_multiplier") < 1:
             raise ValueError(f"candidate_multiplier phải >= 1, nhận {candidate_multiplier!r}.")
         self.dense = dense
         self.bm25 = bm25
@@ -85,9 +86,9 @@ class HybridRetriever:
         cohort: int | None = None,
     ) -> list[RetrievedChunk]:
         """Fetch candidates from dense & BM25 indexes and fuse them with RRF."""
-        _reject_bool_int(k, name="k")
+        require_int(k, name="k")
         if cohort is not None:
-            _reject_bool_int(cohort, name="cohort")
+            require_int(cohort, name="cohort")
 
         cleaned = query.strip()
         if not cleaned or k < 1:

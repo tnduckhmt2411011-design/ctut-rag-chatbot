@@ -75,7 +75,7 @@ def _rc(chunk_id: str, score: float = 0.5) -> RetrievedChunk:
 
 
 def _load_mini_corpus() -> list[Chunk]:
-    path = Path("tests/fixtures/mini_corpus/chunks.jsonl")
+    path = Path(__file__).resolve().parents[1] / "fixtures" / "mini_corpus" / "chunks.jsonl"
     return [
         record_to_chunk(json.loads(line))
         for line in path.read_text(encoding="utf-8").splitlines()

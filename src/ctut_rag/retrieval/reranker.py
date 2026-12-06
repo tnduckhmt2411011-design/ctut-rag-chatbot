@@ -5,8 +5,18 @@ import threading
 from collections.abc import Sequence
 from typing import Any
 
-from ctut_rag.retrieval.bm25 import _reject_bool_int
+from ctut_rag._validation import require_int
 from ctut_rag.retrieval.store import RetrievedChunk
+
+
+def _coerce_logit(value: Any) -> float:
+    if hasattr(value, "item") and callable(value.item):
+        return float(value.item())
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        if len(value) != 1:
+            raise ValueError(f"Mỗi logit reranker phải là 1 giá trị đơn, nhận {value!r}.")
+        return float(value[0])
+    return float(value)
 
 
 def _sigmoid(value: float) -> float:
@@ -57,11 +67,11 @@ class CrossEncoderReranker:
     ) -> None:
         if not model_name.strip():
             raise ValueError("model_name must be non-empty")
-        if _reject_bool_int(max_length, name="max_length") < 1:
+        if require_int(max_length, name="max_length") < 1:
             raise ValueError(f"max_length phải >= 1, nhận {max_length!r}.")
-        if _reject_bool_int(batch_size, name="batch_size") < 1:
+        if require_int(batch_size, name="batch_size") < 1:
             raise ValueError(f"batch_size phải >= 1, nhận {batch_size!r}.")
-        if torch_threads is not None and _reject_bool_int(torch_threads, name="torch_threads") < 1:
+        if torch_threads is not None and require_int(torch_threads, name="torch_threads") < 1:
             raise ValueError(f"torch_threads phải >= 1, nhận {torch_threads!r}.")
 
         self.model_name = model_name.strip()
@@ -70,7 +80,7 @@ class CrossEncoderReranker:
         self._torch_threads = torch_threads
         self._model: Any | None = model
         self._owns_model = model is None
-        self._lock = threading.Lock()
+        self._model_lock = threading.Lock()
         self._closed = False
 
     def __enter__(self) -> "CrossEncoderReranker":
@@ -79,19 +89,19 @@ class CrossEncoderReranker:
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
         self.close()
 
-    def _get_model(self) -> Any:
+    def _ensure_open(self) -> None:
         if self._closed:
             raise RuntimeError("CrossEncoderReranker is closed")
-        with self._lock:
-            if self._closed:
-                raise RuntimeError("CrossEncoderReranker is closed")
-            if self._model is None:
-                self._model = _load_cross_encoder(
-                    self.model_name,
-                    max_length=self._max_length,
-                    torch_threads=self._torch_threads,
-                )
-            return self._model
+
+    def _get_model_locked(self) -> Any:
+        self._ensure_open()
+        if self._model is None:
+            self._model = _load_cross_encoder(
+                self.model_name,
+                max_length=self._max_length,
+                torch_threads=self._torch_threads,
+            )
+        return self._model
 
     def _predict_raw(self, model: Any, pairs: list[tuple[str, str]]) -> Sequence[float]:
         predict_fn = model.predict
@@ -117,8 +127,9 @@ class CrossEncoderReranker:
         top_n: int = 5,
     ) -> list[RetrievedChunk]:
         """Score (query, candidate.text) pairs and return top-N candidates with sigmoid scores."""
-        if _reject_bool_int(top_n, name="top_n") < 0:
+        if require_int(top_n, name="top_n") < 0:
             raise ValueError(f"top_n phải >= 0, nhận {top_n!r}.")
+        self._ensure_open()
         cleaned = query.strip()
         if not cleaned or not candidates or top_n == 0:
             return []
@@ -132,8 +143,9 @@ class CrossEncoderReranker:
             deduped.append(item)
 
         pairs = [(cleaned, item.chunk.text) for item in deduped]
-        model = self._get_model()
-        raw_logits = self._predict_raw(model, pairs)
+        with self._model_lock:
+            model = self._get_model_locked()
+            raw_logits = self._predict_raw(model, pairs)
         if len(raw_logits) != len(deduped):
             raise ValueError(
                 f"Reranker trả về {len(raw_logits)} điểm cho {len(deduped)} cặp ứng viên."
@@ -141,7 +153,7 @@ class CrossEncoderReranker:
 
         scored = [
             (
-                _sigmoid(float(logit)),
+                _sigmoid(_coerce_logit(logit)),
                 idx,
                 item.chunk,
             )
@@ -152,7 +164,7 @@ class CrossEncoderReranker:
 
     def close(self) -> None:
         """Release underlying CrossEncoder model references to free RAM."""
-        with self._lock:
+        with self._model_lock:
             self._closed = True
             should_gc = self._owns_model and self._model is not None
             if self._owns_model:

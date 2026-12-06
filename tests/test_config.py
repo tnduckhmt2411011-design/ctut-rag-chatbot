@@ -17,6 +17,7 @@ ENV_KEYS = (
     "OLLAMA_MODEL",
     "RERANK_CANDIDATES",
     "MIN_SCORE",
+    "TORCH_THREADS",
     "LOG_CONSENT",
     "ADMIN_TOKEN",
 )
@@ -44,6 +45,7 @@ def test_default_settings_use_local_qdrant_and_disable_log_consent(
     assert settings.ollama_model == "qwen2.5:7b-instruct"
     assert settings.rerank_candidates == 15
     assert settings.min_score == 0.05
+    assert settings.torch_threads == 4
     assert settings.log_consent is False
     assert settings.gemini_api_key is None
     assert settings.admin_token is None
@@ -95,6 +97,7 @@ def test_whitespace_only_secrets_normalized_to_none(monkeypatch: pytest.MonkeyPa
     [
         ("RERANK_CANDIDATES", "0"),
         ("RERANK_CANDIDATES", "-2"),
+        ("TORCH_THREADS", "0"),
         ("MIN_SCORE", "-0.1"),
         ("MIN_SCORE", "1.5"),
         ("MIN_SCORE", "35"),

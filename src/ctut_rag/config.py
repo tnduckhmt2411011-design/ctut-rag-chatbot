@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     # Hiệu chuẩn trên tập dev (Task 9): k=15 đạt ~1.83s/câu CPU; min_score=0.05 (FP=8.0%)
     rerank_candidates: int = Field(default=15, ge=1)
     min_score: float = Field(default=0.05, ge=0.0, le=1.0, allow_inf_nan=False)
+    torch_threads: int = Field(default=4, ge=1)
     log_consent: bool = False
     admin_token: str | None = None
 

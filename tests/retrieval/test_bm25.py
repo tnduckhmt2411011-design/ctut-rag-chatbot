@@ -166,3 +166,45 @@ def json_valid(path: Path) -> bool:
 
     data = json.loads(path.read_text(encoding="utf-8"))
     return isinstance(data, dict) and len(data) >= 2
+
+
+def test_tokenize_vi_splits_ascii_code_subtokens_and_breaks_bigrams_on_punctuation() -> None:
+    ascii_code_tokens = tokenize_vi("238/2025/nd-cp")
+    for expected in ("238", "2025", "nd-cp", "nd", "cp"):
+        assert expected in ascii_code_tokens
+    assert "2025_nd-cp" not in ascii_code_tokens
+    assert "238_2025" not in ascii_code_tokens
+
+    dash_tokens = tokenize_vi("qd-dhktcn k21-k24")
+    for expected in ("qd", "dhktcn", "k21", "k24"):
+        assert expected in dash_tokens
+
+    assert "hoc_phi" not in tokenize_vi("hoc, phi")
+    assert "hoc_phi" not in tokenize_vi("hoc. phi")
+    assert "hoc_phi" in tokenize_vi("hoc phi")
+
+
+def test_bm25_handles_punctuation_only_small_corpus_and_invalid_utf8_cache(
+    tmp_path: Path,
+) -> None:
+    # Punctuation-only corpus must not crash with ZeroDivisionError
+    punct_idx = Bm25Index([_chunk("p1:0", "... --- ?!"), _chunk("p2:0", "() []")])
+    assert punct_idx.size == 2
+    assert punct_idx.search("học phí", k=5) == []
+
+    # Small corpus (N=2, df=N) must not invert rank due to negative IDF
+    small_chunks = [
+        _chunk("low:0", "học phí"),
+        _chunk("high:0", "học phí học phí học phí"),
+    ]
+    small_idx = Bm25Index(small_chunks)
+    hits = small_idx.search("học phí", k=2)
+    assert [h.chunk.id for h in hits] == ["high:0", "low:0"]
+    assert hits[0].score > hits[1].score > 0.0
+
+    # Corrupt non-UTF8 bytes in cache file must recover cleanly
+    bad_cache = tmp_path / "bm25_tokens.json"
+    bad_cache.write_bytes(b"\xff\xfe\x00\x80not-utf8")
+    recovered = Bm25Index(small_chunks, cache_path=bad_cache)
+    assert recovered.search("học phí", k=1)[0].chunk.id == "high:0"
+    assert json_valid(bad_cache)

@@ -9,19 +9,14 @@ from pathlib import Path
 from rank_bm25 import BM25Okapi
 from underthesea import word_tokenize
 
+from ctut_rag._validation import require_int
 from ctut_rag.ingest.models import Chunk
-from ctut_rag.retrieval.index_io import _atomic_write_text
+from ctut_rag.retrieval.index_io import atomic_write_text
 from ctut_rag.retrieval.store import RetrievedChunk
 
 _EDGE_PUNCT = string.punctuation + "“”‘’–—…«»•·"
 _SUBTOKEN_SPLIT = str.maketrans({"/": " ", "-": " ", "–": " ", "—": " "})
-_TOKENIZER_VERSION = "underthesea-vi-v1"
-
-
-def _reject_bool_int(value: int, *, name: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ValueError(f"{name} phải là số nguyên, không phải {type(value).__name__}.")
-    return value
+_TOKENIZER_VERSION = "underthesea-vi-v2"
 
 
 def strip_vietnamese_accents(text: str) -> str:
@@ -33,10 +28,18 @@ def strip_vietnamese_accents(text: str) -> str:
 
 
 def _append_token_variants(raw_tok: str, out: list[str], plain_folded: list[str]) -> None:
-    tok = raw_tok.lower().strip(_EDGE_PUNCT)
+    lowered = raw_tok.lower()
+    has_leading_punct = bool(lowered) and lowered[0] in _EDGE_PUNCT
+    has_trailing_punct = bool(lowered) and lowered[-1] in _EDGE_PUNCT
+    tok = lowered.strip(_EDGE_PUNCT)
     if not tok:
+        plain_folded.clear()
         return
+    if has_leading_punct:
+        plain_folded.clear()
+
     folded = strip_vietnamese_accents(tok)
+    has_sep = any(sep in folded for sep in ("/", "-", "–", "—"))
     out.append(tok)
     if "_" in tok:
         for part in tok.split("_"):
@@ -50,17 +53,20 @@ def _append_token_variants(raw_tok: str, out: list[str], plain_folded: list[str]
                 cleaned_part = part.strip(_EDGE_PUNCT)
                 if cleaned_part:
                     out.append(cleaned_part)
-    elif "_" not in tok:
+        plain_folded.clear()
+    elif "_" not in tok and not has_sep:
         # Collect consecutive standalone ASCII syllables to reconstruct compound queries ("hoc_phi")
         plain_folded.append(folded)
         if len(plain_folded) >= 2:
             out.append(f"{plain_folded[-2]}_{plain_folded[-1]}")
+        if has_trailing_punct:
+            plain_folded.clear()
         return
+    else:
+        plain_folded.clear()
 
-    plain_folded.clear()
-
-    # Also index code/reference parts like "336/2025" -> "336", "2025" for partial queries.
-    if any(sep in folded for sep in ("/", "-", "–", "—")):
+    # Also index code/reference parts like "336/2025", "nd-cp" -> "336", "2025", "nd", "cp".
+    if has_sep:
         for piece in folded.translate(_SUBTOKEN_SPLIT).split():
             cleaned_piece = piece.strip(_EDGE_PUNCT)
             if cleaned_piece and cleaned_piece != folded:
@@ -101,7 +107,7 @@ def _load_token_cache(cache_path: Path) -> tuple[dict[str, list[str]], bool]:
         return {}, False
     try:
         raw = json.loads(cache_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}, True
     if not isinstance(raw, dict):
         return {}, True
@@ -170,11 +176,20 @@ class Bm25Index:
                     tokenized.append(toks)
                     dirty = True
             if dirty:
-                _atomic_write_text(cache_path, json.dumps(cache, ensure_ascii=False))
+                atomic_write_text(cache_path, json.dumps(cache, ensure_ascii=False))
 
         self._chunks = chunk_list
         self._doc_token_sets = [frozenset(toks) for toks in tokenized]
-        self._bm25 = BM25Okapi(tokenized)
+        if not any(tokenized):
+            self._bm25 = None
+            return
+        bm25 = BM25Okapi(tokenized)
+        # Keep positive IDF floor so tiny corpora (df > N/2, average_idf <= 0) never invert rank.
+        eps_floor = max(bm25.epsilon * bm25.average_idf, 1e-6)
+        for term, idf_val in list(bm25.idf.items()):
+            if idf_val <= 0.0:
+                bm25.idf[term] = eps_floor
+        self._bm25 = bm25
 
     def search(
         self,
@@ -184,9 +199,9 @@ class Bm25Index:
         cohort: int | None = None,
     ) -> list[RetrievedChunk]:
         """Return top-k lexical matches filtered by effectiveness and student cohort."""
-        _reject_bool_int(k, name="k")
+        require_int(k, name="k")
         if cohort is not None:
-            _reject_bool_int(cohort, name="cohort")
+            require_int(cohort, name="cohort")
 
         cleaned = query.strip()
         if not cleaned or k < 1 or self._bm25 is None:

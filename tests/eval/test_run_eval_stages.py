@@ -1181,3 +1181,176 @@ def test_retrieve_stage_supports_reranker_and_mode_guards(tmp_path: Path) -> Non
         settings=cfg,
     )
     assert "BAAI/bge-reranker-v2-m3" in report_path.read_text(encoding="utf-8")
+
+
+def test_eval_stages_enforce_mode_rerank_chunk_meta_and_rrf_min_score_guards(
+    tmp_path: Path,
+) -> None:
+    from ctut_rag.config import Settings
+    from ctut_rag.retrieval.index_io import write_index_meta
+
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    idx_dir = tmp_path / "idx300"
+    write_index_meta({"embed_model": cfg.embed_model, "dim": 384, "max_tokens": 300}, idx_dir)
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "history": [],
+                "answer": "A1.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+            {
+                "id": "q2",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q2?",
+                "history": [],
+                "answer": "A2.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+        ],
+    )
+
+    # 1. Legacy contexts.jsonl missing retriever_mode/rerank_model cannot resume as hybrid
+    legacy_ctx = tmp_path / "legacy_ctx.jsonl"
+    _write_jsonl(
+        legacy_ctx,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "embed_model": cfg.embed_model,
+                "top_k": 5,
+                "rerank_candidates": cfg.rerank_candidates,
+                "retrieved_chunks": [],
+            }
+        ],
+    )
+    ret = FakeRetriever({"Q1?": [_sample_retrieved_chunk()], "Q2?": [_sample_retrieved_chunk()]})
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_retrieve_stage(
+            goldset,
+            legacy_ctx,
+            split="dev",
+            top_k=5,
+            retriever_mode="hybrid",
+            retriever=ret,
+            settings=cfg,
+        )
+
+    # 2. Retrieve records chunk_max_tokens from index_meta.json
+    ctx_hybrid_no_rerank = tmp_path / "ctx_hybrid_none.jsonl"
+    run_retrieve_stage(
+        goldset,
+        ctx_hybrid_no_rerank,
+        split="dev",
+        top_k=5,
+        limit=1,
+        retriever_mode="hybrid",
+        index_dir=idx_dir,
+        rerank_model="NONE",
+        retriever=ret,
+        settings=cfg,
+    )
+    row_saved = json.loads(ctx_hybrid_no_rerank.read_text(encoding="utf-8").splitlines()[0])
+    assert row_saved["rerank_model"] == "none"
+    assert row_saved["chunk_max_tokens"] == 300
+
+    # 3. Generate fails fast on hybrid + rerank_model="none" when min_score > 2/61
+    with pytest.raises(ValueError, match="RRF"):
+        run_generate_stage(
+            ctx_hybrid_no_rerank,
+            tmp_path / "ans_fail.jsonl",
+            backend="gemini",
+            top_k=5,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg,
+        )
+
+    # Generate succeeds when min_score=0.0 and normalizes explicit null rerank_model to "none"
+    row_saved["rerank_model"] = None
+    _write_jsonl(ctx_hybrid_no_rerank, [row_saved])
+    ans_path = tmp_path / "ans_hybrid_none.jsonl"
+    run_generate_stage(
+        ctx_hybrid_no_rerank,
+        ans_path,
+        backend="gemini",
+        top_k=5,
+        min_score=0.0,
+        llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+        settings=cfg,
+    )
+    ans_row = json.loads(ans_path.read_text(encoding="utf-8").splitlines()[0])
+    assert ans_row["retriever_mode"] == "hybrid"
+    assert ans_row["rerank_model"] == "none"
+    assert ans_row["chunk_max_tokens"] == 300
+
+    # Generate rejects mismatched retriever_mode on resume
+    ctx_dense = tmp_path / "ctx_dense.jsonl"
+    row_dense = dict(row_saved, id="q2", retriever_mode="dense")
+    _write_jsonl(ctx_dense, [row_dense])
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_generate_stage(
+            ctx_dense,
+            ans_path,
+            backend="gemini",
+            top_k=5,
+            min_score=0.0,
+            llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
+            settings=cfg,
+        )
+
+    # 4. Score renders retriever_mode, inherits chunk_max_tokens=300, handles "NONE" cleanly
+    report_path = tmp_path / "report_hybrid_none.md"
+    run_score_stage(
+        ans_path,
+        report_path,
+        judge_backend="ollama",
+        rerank_model="NONE",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg,
+    )
+    report_text = report_path.read_text(encoding="utf-8")
+    assert "**retriever_mode:** `hybrid`" in report_text
+    assert "**max_tokens (chunk):** `300`" in report_text
+    assert "**rerank_model:** `none`" in report_text
+
+    # Score rejects conflicting explicit rerank_model or mixed answers
+    with pytest.raises(ValueError, match="rerank_model"):
+        run_score_stage(
+            ans_path,
+            tmp_path / "report_bad.md",
+            judge_backend="ollama",
+            rerank_model="cross-encoder/other",
+            judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+            settings=cfg,
+        )
+    mixed_ans = tmp_path / "ans_mixed.jsonl"
+    _write_jsonl(mixed_ans, [ans_row, dict(ans_row, id="q2", retriever_mode="dense")])
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_score_stage(
+            mixed_ans,
+            tmp_path / "report_mixed.md",
+            judge_backend="ollama",
+            judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+            settings=cfg,
+        )

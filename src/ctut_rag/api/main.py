@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.config import Settings
-from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline
+from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
 from ctut_rag.llm.base import LLMError, Message, make_client
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
@@ -51,6 +51,7 @@ def create_app(
                 Embedder(
                     model_name=cfg.embed_model,
                     cache_dir=cfg.index_dir / "embed_cache",
+                    torch_threads=cfg.torch_threads,
                 )
             )
             store = stack.enter_context(VectorStore(cfg.qdrant_url))
@@ -63,17 +64,35 @@ def create_app(
                 )
             else:
                 bm25 = Bm25Index()
-            retriever = HybridRetriever(dense=dense, bm25=bm25)
+            retriever: Retriever = (
+                HybridRetriever(dense=dense, bm25=bm25) if bm25.size > 0 else dense
+            )
             reranker = (
-                stack.enter_context(CrossEncoderReranker(model_name=cfg.rerank_model))
+                stack.enter_context(
+                    CrossEncoderReranker(
+                        model_name=cfg.rerank_model,
+                        torch_threads=cfg.torch_threads,
+                    )
+                )
                 if cfg.rerank_model is not None
                 else None
             )
+            effective_min_score = cfg.min_score
+            if reranker is None and isinstance(retriever, HybridRetriever):
+                max_rrf = 2.0 / (retriever.rrf_k + 1)
+                if "min_score" not in cfg.model_fields_set:
+                    effective_min_score = 0.0
+                elif effective_min_score > max_rrf:
+                    raise ValueError(
+                        f"min_score={effective_min_score} vượt quá điểm RRF tối đa "
+                        f"({max_rrf:.4f}) khi tắt reranker (RERANK_MODEL=none); "
+                        f"hãy đặt MIN_SCORE=0.0 (hoặc <= {max_rrf:.4f}) hay bật RERANK_MODEL."
+                    )
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
                 llm=llm,
                 reranker=reranker,
-                min_score=cfg.min_score,
+                min_score=effective_min_score,
                 rerank_candidates=cfg.rerank_candidates,
             )
             try:
