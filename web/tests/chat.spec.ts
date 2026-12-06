@@ -530,3 +530,101 @@ test("ime_composing_enter_does_not_submit_chat", async ({ page }) => {
   expect(streamCalls).toBe(0);
 });
 
+test("calc_form_shows_quick_reference_then_collapses_with_milestone_scale", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.route("**/tools/gpa", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        gpa4: 3.8,
+        total_credits: 3,
+        classification: "Xuất sắc",
+        breakdown: [
+          {
+            name: "Giải tích 1",
+            credits: 3,
+            rounded_score10: 8.5,
+            letter: "A",
+            point4: 3.8,
+            counted: true,
+          },
+        ],
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+
+  const quickRef = page.locator(".quick-ref-card");
+  await expect(quickRef).toBeVisible();
+  await expect(quickRef).toContainText("Bảng tra nhanh quy chế CTUT");
+  await expect(quickRef).toContainText("QĐ 336/2025");
+  await expect(quickRef).toContainText("QĐ 447/2025");
+  await expect(quickRef).toContainText("3.8");
+
+  const categoryValues = await page
+    .getByLabel("Loại học phần 1")
+    .locator("option")
+    .evaluateAll((opts) => opts.map((o) => (o as HTMLOptionElement).value));
+  expect(categoryValues).toEqual([
+    "normal",
+    "gdtc",
+    "gdqp_an",
+    "condition",
+    "pass_only",
+    "exempt",
+  ]);
+
+  await page.getByLabel("Tên học phần 1").fill("Giải tích 1");
+  await page.getByLabel("Số tín chỉ 1").fill("3");
+  await page.getByLabel("Điểm hệ 10 1").fill("8.5");
+  await page.getByRole("button", { name: "Tính GPA" }).click();
+
+  await expect(page.getByText("3.80")).toBeVisible();
+  await expect(page.getByText("Xuất sắc")).toBeVisible();
+  const meter = page.getByRole("meter");
+  await expect(meter).toBeVisible();
+  await expect(meter).toHaveAttribute("aria-valuenow", "3.8");
+
+  const details = page.locator(".quick-ref-details");
+  await expect(details).toBeVisible();
+  await expect(details).not.toHaveAttribute("open", "");
+  await details.locator("summary").click();
+  await expect(details).toHaveAttribute("open", "");
+});
+
+test("responsive_narrow_320_and_long_inputs_have_no_overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.goto("/");
+
+  const chatOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(chatOverflow).toBe(false);
+
+  const tabBox = await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).boundingBox();
+  expect(tabBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await page
+    .getByLabel("Tên học phần 1")
+    .fill("Môn học chuyên ngành cực kỳ dài để kiểm tra tự xuống dòng trên màn hình hẹp 320px không bị tràn ngang");
+
+  const calcOverflow320 = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(calcOverflow320).toBe(false);
+
+  const gpaBtnBox = await page.getByRole("button", { name: "Tính GPA" }).boundingBox();
+  expect(gpaBtnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const calcOverflow390 = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(calcOverflow390).toBe(false);
+});
+
+

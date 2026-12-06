@@ -2,8 +2,33 @@
 
 import { useRef, useState } from "react";
 
+import {
+  CheckCircleIcon,
+  PlusIcon,
+  ShieldCheckIcon,
+  TrashIcon,
+  XCircleIcon,
+} from "@/components/Icons";
 import { checkScholarshipTool, computeGpaTool, type ToolCoursePayload } from "@/lib/api";
 import type { CourseCategory, CourseInputRow, GpaResult, ScholarshipResult } from "@/lib/types";
+
+interface GradeBandItem {
+  min: string;
+  letter: string;
+  point4: string;
+}
+
+const CTUT_GRADE_BANDS: GradeBandItem[] = [
+  { min: "≥ 9.5", letter: "A+", point4: "4.0" },
+  { min: "8.5–9.4", letter: "A", point4: "3.8" },
+  { min: "8.0–8.4", letter: "B+", point4: "3.5" },
+  { min: "7.0–7.9", letter: "B", point4: "3.0" },
+  { min: "6.5–6.9", letter: "C+", point4: "2.5" },
+  { min: "5.5–6.4", letter: "C", point4: "2.0" },
+  { min: "5.0–5.4", letter: "D+", point4: "1.5" },
+  { min: "4.0–4.9", letter: "D", point4: "1.0" },
+  { min: "< 4.0", letter: "F", point4: "0.0" },
+];
 
 function makeCourseRow(seed: number): CourseInputRow {
   return {
@@ -16,6 +41,33 @@ function makeCourseRow(seed: number): CourseInputRow {
   };
 }
 
+function QuickReferenceContent() {
+  return (
+    <div>
+      <p className="muted-note">
+        Thang điểm quy đổi 4 bậc theo <strong>QĐ 336/2025</strong> &amp; <strong>QĐ 400/2021</strong>{" "}
+        (đại học chính quy CTUT):
+      </p>
+      <div className="quick-ref-grid">
+        {CTUT_GRADE_BANDS.map((band) => (
+          <div key={band.letter} className="quick-ref-band">
+            <span>
+              <strong>{band.letter}</strong> ({band.min})
+            </span>
+            <span>{band.point4}</span>
+          </div>
+        ))}
+      </div>
+      <p className="muted-note">
+        Điều kiện học bổng KKHT (<strong>QĐ 447/2025</strong> &amp;{" "}
+        <strong>QĐ 342/2025</strong>): học kỳ chính đăng ký ≥ 12 TC, không môn thi lần 1 dưới
+        5.0 (hệ 10) hoặc 1.5 (hệ 4), không kỷ luật. Mức xét: Khá (GPA ≥ 2.50, ĐRL ≥ 65), Giỏi
+        (GPA ≥ 3.20, ĐRL ≥ 80), Xuất sắc (GPA ≥ 3.60, ĐRL ≥ 90).
+      </p>
+    </div>
+  );
+}
+
 export function CalcForm() {
   const nextRowIdRef = useRef(2);
   const [rows, setRows] = useState<CourseInputRow[]>(() => [makeCourseRow(1)]);
@@ -25,6 +77,7 @@ export function CalcForm() {
 
   const [gpaResult, setGpaResult] = useState<GpaResult | null>(null);
   const [scholarshipResult, setScholarshipResult] = useState<ScholarshipResult | null>(null);
+  const [refExpanded, setRefExpanded] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [loadingMode, setLoadingMode] = useState<"gpa" | "scholarship" | null>(null);
 
@@ -124,248 +177,318 @@ export function CalcForm() {
     }
   };
 
+  const hasResults = gpaResult !== null || scholarshipResult !== null;
+  const meterPct = gpaResult ? Math.max(0, Math.min(100, (gpaResult.gpa4 / 4) * 100)) : 0;
+
   return (
-    <section className="panel-card">
+    <section className="calc-scroll-region">
       <div className="notice-box notice-info">
-        <p>Số liệu trong biểu mẫu chỉ được xử lý trên máy chủ của dự án và không lưu lại.</p>
-        <p className="notice-subtext">
-          Tính toán tất định theo thang điểm QĐ 336/2025 &amp; điều kiện học bổng QĐ 447/2025, QĐ
-          342/2025 (không gọi LLM).
-        </p>
+        <ShieldCheckIcon size={18} className="notice-icon" />
+        <div className="notice-body">
+          <p>Số liệu trong biểu mẫu chỉ được xử lý trên máy chủ của dự án và không lưu lại.</p>
+          <p className="notice-subtext">
+            Tính toán tất định cho hệ đại học chính quy CTUT theo QĐ 336/2025, QĐ 400/2021 &amp; điều
+            kiện học bổng QĐ 447/2025, QĐ 342/2025 (không gọi LLM).
+          </p>
+        </div>
       </div>
 
-      <div className="calc-section">
-        <div className="section-header-row">
-          <h2>Danh sách học phần</h2>
-          <button type="button" className="btn-secondary" onClick={addRow}>
-            + Thêm học phần
-          </button>
-        </div>
+      <div className="calc-workbench">
+        <div className="calc-left-col">
+          <div className="calc-section">
+            <div className="section-header-row">
+              <h2>Danh sách học phần</h2>
+              <button type="button" className="btn-secondary" onClick={addRow}>
+                <PlusIcon size={16} />
+                <span>+ Thêm học phần</span>
+              </button>
+            </div>
 
-        <div className="course-list">
-          {rows.map((row, idx) => (
-            <div key={row.id} className="course-row-card">
-              <div className="course-field course-name">
-                <label htmlFor={`course-name-${row.id}`} className="field-label">
-                  Tên học phần {idx + 1}
-                </label>
-                <input
-                  id={`course-name-${row.id}`}
-                  type="text"
-                  className="text-input"
-                  placeholder="Ví dụ: Giải tích 1"
-                  value={row.name}
-                  onChange={(e) => updateRow(row.id, { name: e.target.value })}
-                />
-              </div>
+            <div className="course-list">
+              {rows.map((row, idx) => (
+                <div key={row.id} className="course-row-card">
+                  <div className="course-head-row">
+                    <div className="course-field">
+                      <label htmlFor={`course-name-${row.id}`} className="field-label">
+                        Tên học phần {idx + 1}
+                      </label>
+                      <input
+                        id={`course-name-${row.id}`}
+                        type="text"
+                        className="text-input"
+                        placeholder="Ví dụ: Giải tích 1"
+                        value={row.name}
+                        onChange={(e) => updateRow(row.id, { name: e.target.value })}
+                      />
+                    </div>
 
+                    {rows.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn-danger-outline"
+                        onClick={() => removeRow(row.id)}
+                        aria-label={`Xóa học phần ${idx + 1}`}
+                      >
+                        <TrashIcon size={15} />
+                        <span>Xóa</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="course-fields-row">
+                    <div className="course-field">
+                      <label htmlFor={`course-credits-${row.id}`} className="field-label">
+                        Số tín chỉ {idx + 1}
+                      </label>
+                      <input
+                        id={`course-credits-${row.id}`}
+                        type="number"
+                        min={1}
+                        className="text-input"
+                        value={row.credits}
+                        onChange={(e) => updateRow(row.id, { credits: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="course-field">
+                      <label htmlFor={`course-score-${row.id}`} className="field-label">
+                        Điểm hệ 10 {idx + 1}
+                      </label>
+                      <input
+                        id={`course-score-${row.id}`}
+                        type="number"
+                        min={0}
+                        max={10}
+                        step="0.1"
+                        className="text-input"
+                        placeholder="0.0–10.0"
+                        value={row.score10}
+                        onChange={(e) => updateRow(row.id, { score10: e.target.value })}
+                      />
+                    </div>
+
+                    <div className="course-field">
+                      <label htmlFor={`course-category-${row.id}`} className="field-label">
+                        Loại học phần {idx + 1}
+                      </label>
+                      <select
+                        id={`course-category-${row.id}`}
+                        className="select-input"
+                        value={row.category}
+                        onChange={(e) =>
+                          updateRow(row.id, { category: e.target.value as CourseCategory })
+                        }
+                      >
+                        <option value="normal">Bình thường</option>
+                        <option value="gdtc">Giáo dục thể chất</option>
+                        <option value="gdqp_an">GDQP - An ninh</option>
+                        <option value="condition">Học phần điều kiện</option>
+                        <option value="pass_only">Chỉ đạt (P)</option>
+                        <option value="exempt">Miễn công nhận (R)</option>
+                      </select>
+                    </div>
+
+                    <div className="course-field">
+                      <label htmlFor={`course-attempt-${row.id}`} className="field-label">
+                        Lần học {idx + 1}
+                      </label>
+                      <input
+                        id={`course-attempt-${row.id}`}
+                        type="number"
+                        min={1}
+                        className="text-input"
+                        value={row.attempt}
+                        onChange={(e) => updateRow(row.id, { attempt: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="scholarship-params">
+            <h3>Thông số xét học bổng KKHT (tùy chọn)</h3>
+            <div className="param-grid">
               <div className="course-field">
-                <label htmlFor={`course-credits-${row.id}`} className="field-label">
-                  Số tín chỉ {idx + 1}
+                <label htmlFor="conduct-score" className="field-label">
+                  Điểm rèn luyện (0–100)
                 </label>
                 <input
-                  id={`course-credits-${row.id}`}
-                  type="number"
-                  min={1}
-                  className="text-input"
-                  value={row.credits}
-                  onChange={(e) => updateRow(row.id, { credits: e.target.value })}
-                />
-              </div>
-
-              <div className="course-field">
-                <label htmlFor={`course-score-${row.id}`} className="field-label">
-                  Điểm hệ 10 {idx + 1}
-                </label>
-                <input
-                  id={`course-score-${row.id}`}
+                  id="conduct-score"
                   type="number"
                   min={0}
-                  max={10}
-                  step="0.1"
+                  max={100}
                   className="text-input"
-                  placeholder="0.0–10.0"
-                  value={row.score10}
-                  onChange={(e) => updateRow(row.id, { score10: e.target.value })}
+                  value={conductScore}
+                  onChange={(e) => setConductScore(e.target.value)}
                 />
               </div>
 
               <div className="course-field">
-                <label htmlFor={`course-category-${row.id}`} className="field-label">
-                  Loại học phần {idx + 1}
-                </label>
-                <select
-                  id={`course-category-${row.id}`}
-                  className="select-input"
-                  value={row.category}
-                  onChange={(e) =>
-                    updateRow(row.id, { category: e.target.value as CourseCategory })
-                  }
-                >
-                  <option value="normal">Bình thường</option>
-                  <option value="gdtc">Giáo dục thể chất</option>
-                  <option value="gdqp_an">GDQP - An ninh</option>
-                  <option value="condition">Học phần điều kiện</option>
-                </select>
-              </div>
-
-              <div className="course-field">
-                <label htmlFor={`course-attempt-${row.id}`} className="field-label">
-                  Lần học {idx + 1}
+                <label htmlFor="semester-credits" className="field-label">
+                  Số tín chỉ đăng ký học kỳ
                 </label>
                 <input
-                  id={`course-attempt-${row.id}`}
+                  id="semester-credits"
                   type="number"
-                  min={1}
+                  min={0}
                   className="text-input"
-                  value={row.attempt}
-                  onChange={(e) => updateRow(row.id, { attempt: e.target.value })}
+                  value={semesterCredits}
+                  onChange={(e) => setSemesterCredits(e.target.value)}
                 />
               </div>
 
-              {rows.length > 1 && (
-                <button
-                  type="button"
-                  className="btn-danger-outline"
-                  onClick={() => removeRow(row.id)}
-                  aria-label={`Xóa học phần ${idx + 1}`}
-                >
-                  Xóa
-                </button>
+              <label className="consent-toggle discipline-check">
+                <input
+                  type="checkbox"
+                  checked={hasDiscipline}
+                  onChange={(e) => setHasDiscipline(e.target.checked)}
+                />
+                <span>Đang bị kỷ luật từ mức khiển trách trở lên</span>
+              </label>
+            </div>
+          </div>
+
+          {errorMsg && (
+            <div className="error-banner" role="alert">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="calc-actions">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={loadingMode !== null}
+              onClick={() => void handleComputeGpa()}
+            >
+              {loadingMode === "gpa" ? "Đang tính GPA..." : "Tính GPA"}
+            </button>
+            <button
+              type="button"
+              className="btn-teal"
+              disabled={loadingMode !== null}
+              onClick={() => void handleCheckScholarship()}
+            >
+              {loadingMode === "scholarship" ? "Đang kiểm tra..." : "Kiểm tra học bổng"}
+            </button>
+          </div>
+        </div>
+
+        <aside className="calc-summary-col">
+          {!hasResults ? (
+            <div className="quick-ref-card">
+              <h3>Bảng tra nhanh quy chế CTUT</h3>
+              <QuickReferenceContent />
+            </div>
+          ) : (
+            <>
+              {gpaResult && (
+                <div className="result-card">
+                  <h3>Kết quả GPA hệ 4</h3>
+                  <div className="metric-highlight">
+                    <span className="metric-big">{gpaResult.gpa4.toFixed(2)}</span>
+                    <span className="metric-badge">{gpaResult.classification}</span>
+                  </div>
+                  <p className="muted-note">Tổng tín chỉ tính điểm: {gpaResult.total_credits}</p>
+
+                  <div
+                    className="gpa-meter"
+                    role="meter"
+                    aria-label="Thước mốc xếp loại GPA và học bổng"
+                    aria-valuemin={0}
+                    aria-valuemax={4}
+                    aria-valuenow={gpaResult.gpa4}
+                  >
+                    <div className="gpa-meter-track">
+                      <div className="gpa-meter-fill" style={{ width: `${meterPct}%` }} />
+                      <div
+                        className="gpa-meter-thumb"
+                        style={{ left: `${meterPct}%` }}
+                        title={`GPA ${gpaResult.gpa4.toFixed(2)} / 4.00`}
+                      />
+                    </div>
+                    <div className="gpa-meter-ticks">
+                      <span>0</span>
+                      <span title="Trung bình từ 2.00">2.00 TB</span>
+                      <span title="Khá từ 2.50">2.50 Khá</span>
+                      <span title="Giỏi từ 3.20">3.20 Giỏi</span>
+                      <span title="Xuất sắc từ 3.60">3.60 XS</span>
+                      <span>4.00</span>
+                    </div>
+                  </div>
+
+                  <div className="breakdown-table-wrap">
+                    <table className="breakdown-table">
+                      <thead>
+                        <tr>
+                          <th>Học phần</th>
+                          <th>TC</th>
+                          <th>Chữ</th>
+                          <th>Hệ 4</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {gpaResult.breakdown.map((item, i) => (
+                          <tr key={`${item.name}-${i}`}>
+                            <td>{item.name}</td>
+                            <td>{item.credits}</td>
+                            <td>{item.letter ?? "–"}</td>
+                            <td>
+                              {!item.counted
+                                ? item.reason === "superseded_retake"
+                                  ? "Học lại (bỏ qua)"
+                                  : "Loại trừ"
+                                : item.point4 !== null
+                                  ? item.point4.toFixed(1)
+                                  : "Loại trừ"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               )}
-            </div>
-          ))}
-        </div>
-      </div>
 
-      <div className="scholarship-params">
-        <h3>Thông số xét học bổng KKHT (tùy chọn)</h3>
-        <div className="param-grid">
-          <div className="course-field">
-            <label htmlFor="conduct-score" className="field-label">
-              Điểm rèn luyện (0–100)
-            </label>
-            <input
-              id="conduct-score"
-              type="number"
-              min={0}
-              max={100}
-              className="text-input"
-              value={conductScore}
-              onChange={(e) => setConductScore(e.target.value)}
-            />
-          </div>
-
-          <div className="course-field">
-            <label htmlFor="semester-credits" className="field-label">
-              Số tín chỉ đăng ký học kỳ
-            </label>
-            <input
-              id="semester-credits"
-              type="number"
-              min={0}
-              className="text-input"
-              value={semesterCredits}
-              onChange={(e) => setSemesterCredits(e.target.value)}
-            />
-          </div>
-
-          <label className="consent-toggle discipline-check">
-            <input
-              type="checkbox"
-              checked={hasDiscipline}
-              onChange={(e) => setHasDiscipline(e.target.checked)}
-            />
-            <span>Đang bị kỷ luật từ mức khiển trách trở lên</span>
-          </label>
-        </div>
-      </div>
-
-      {errorMsg && (
-        <div className="error-banner" role="alert">
-          {errorMsg}
-        </div>
-      )}
-
-      <div className="calc-actions">
-        <button
-          type="button"
-          className="btn-primary"
-          disabled={loadingMode !== null}
-          onClick={() => void handleComputeGpa()}
-        >
-          {loadingMode === "gpa" ? "Đang tính GPA..." : "Tính GPA"}
-        </button>
-        <button
-          type="button"
-          className="btn-teal"
-          disabled={loadingMode !== null}
-          onClick={() => void handleCheckScholarship()}
-        >
-          {loadingMode === "scholarship" ? "Đang kiểm tra..." : "Kiểm tra học bổng"}
-        </button>
-      </div>
-
-      {(gpaResult || scholarshipResult) && (
-        <div className="results-grid">
-          {gpaResult && (
-            <div className="result-card">
-              <h3>Kết quả GPA hệ 4</h3>
-              <div className="metric-highlight">
-                <span className="metric-big">{gpaResult.gpa4.toFixed(2)}</span>
-                <span className="metric-badge">{gpaResult.classification}</span>
-              </div>
-              <p className="muted-note">Tổng tín chỉ tính điểm: {gpaResult.total_credits}</p>
-              <div className="breakdown-table-wrap">
-                <table className="breakdown-table">
-                  <thead>
-                    <tr>
-                      <th>Học phần</th>
-                      <th>TC</th>
-                      <th>Chữ</th>
-                      <th>Hệ 4</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {gpaResult.breakdown.map((item, i) => (
-                      <tr key={`${item.name}-${i}`}>
-                        <td>{item.name}</td>
-                        <td>{item.credits}</td>
-                        <td>{item.letter ?? "–"}</td>
-                        <td>
-                          {!item.counted
-                            ? item.reason === "superseded_retake"
-                              ? "Học lại (bỏ qua)"
-                              : "Loại trừ"
-                            : item.point4 !== null
-                              ? item.point4.toFixed(1)
-                              : "Loại trừ"}
-                        </td>
-                      </tr>
+              {scholarshipResult && (
+                <div className="result-card">
+                  <h3>Kết quả xét học bổng KKHT</h3>
+                  <div className="scholarship-status-row">
+                    {scholarshipResult.eligible ? (
+                      <CheckCircleIcon size={18} className="status-pass" />
+                    ) : (
+                      <XCircleIcon size={18} className="status-fail" />
+                    )}
+                    <p
+                      className={scholarshipResult.eligible ? "status-pass" : "status-fail"}
+                      style={{ margin: 0 }}
+                    >
+                      {scholarshipResult.eligible
+                        ? `Đủ điều kiện — Mức ${scholarshipResult.tier ?? ""}`
+                        : "Chưa đủ điều kiện xét học bổng"}
+                    </p>
+                  </div>
+                  <ul className="reason-list">
+                    {scholarshipResult.reasons.map((reason, i) => (
+                      <li key={i}>{reason}</li>
                     ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+                  </ul>
+                </div>
+              )}
 
-          {scholarshipResult && (
-            <div className="result-card">
-              <h3>Kết quả xét học bổng KKHT</h3>
-              <p className={scholarshipResult.eligible ? "status-pass" : "status-fail"}>
-                {scholarshipResult.eligible
-                  ? `Đủ điều kiện — Mức ${scholarshipResult.tier ?? ""}`
-                  : "Chưa đủ điều kiện xét học bổng"}
-              </p>
-              <ul className="reason-list">
-                {scholarshipResult.reasons.map((reason, i) => (
-                  <li key={i}>{reason}</li>
-                ))}
-              </ul>
-            </div>
+              <details
+                className="quick-ref-details"
+                onToggle={(e) => setRefExpanded(e.currentTarget.open)}
+              >
+                <summary>Xem lại bảng quy đổi &amp; ngưỡng học bổng</summary>
+                {refExpanded && <QuickReferenceContent />}
+              </details>
+            </>
           )}
-        </div>
-      )}
+        </aside>
+      </div>
     </section>
   );
 }
