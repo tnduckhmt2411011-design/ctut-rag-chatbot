@@ -258,3 +258,38 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - Nâng cấp `_UsageTrackingLLM` cộng dồn nhiều lượt gọi, bổ sung kiểm tra đồng nhất `split`/`top_k`/`embed_model`/`min_score` và khóa `--allow-test-split` trên cả 3 stage, tạo `_LazyJudgeClient` (`num_ctx=8192`) tránh khởi tạo HTTP client khi cache hit 100%, chuẩn hóa `contexts` bằng `prompts.py:format_chunk_block()`, tăng `max_context_chars=16000` và bổ sung quy tắc chấm từ chối trung thực vào `FAITHFULNESS_SYSTEM_PROMPT`.
   - Kiểm chứng sau gia cố (gồm cả 2 điểm Minor ở Pass 2: kiểm tra sớm `embed_model`/`rerank_candidates` khi resume và chịu lỗi `null` tường minh trong JSONL): `tests/eval` → **`30 passed`**, toàn bộ suite → **`227 passed`**, `ruff check .` → clean, `validate_manifest.py` OK.
 
+---
+
+# Báo cáo Truy xuất Hybrid, Reranker & Hiệu chuẩn Ngưỡng (`PBI-09` / Task 9)
+
+## 10. Hybrid Search (BM25 + RRF), Cross-Encoder Reranker và hiệu chuẩn `min_score` (Task 9)
+
+- **Kiến trúc triển khai (`src/ctut_rag/retrieval/{bm25.py,hybrid.py,reranker.py}`):**
+  - Thêm `rank-bm25>=0.2.2` (`0.2.2`) và `underthesea>=6.8` (`9.5.0` + `underthesea-core==3.3.2`) vào `pyproject.toml`/`uv.lock` với **`0`** gói `nvidia-`/`triton`/`cuda-` (`torch==2.15.0+cpu`, `tesserocr` hoạt động bình thường).
+  - `tokenize_vi()` dùng `underthesea.word_tokenize(..., format="text")` giữ cụm từ ghép tiếng Việt (`học_phí`, `bảo_lưu`), tách phụ âm `đ/Đ → d/D`, sinh biến thể bỏ dấu + 2-gram ASCII liên tiếp để truy vấn không dấu khớp trực tiếp từ ghép có dấu; `Bm25Index` lọc `only_effective` và `cohort` trước khi lấy top-`k`, kèm cache đĩa nguyên tử `bm25_tokens.json` (rút thời gian nạp BM25 từ `54.47s` xuống **`1.56s`**).
+  - `rrf_fuse()` hợp nhất theo công thức $1/(k + \text{rank})$ có khử trùng `chunk_id` trong từng danh sách; `HybridRetriever` hợp nhất `DenseRetriever` và `Bm25Index`; `CrossEncoderReranker` nạp trễ trên CPU và ép `activation_fn=torch.nn.Identity()` để tránh lỗi double-sigmoid trong `sentence-transformers==6.3.0`, chuẩn hóa logit qua sigmoid ổn định số học vào `[0, 1]`.
+  - Tích hợp `HybridRetriever` + `CrossEncoderReranker` vào `api/main.py` (`lifespan`) và hỗ trợ `--retriever-mode hybrid`, `--index-dir`, `--rerank-model`, `--rerank-candidates` trong `eval/run_eval.py`.
+- **Đo hiệu năng CPU & RAM (Windows 11, 16 GB RAM, CPU-only, `4,283` chunk `500` tok, `n=10` câu `dev`):**
+  - `BM25Index`: build lạnh `54.467s` (`Peak=850.1 MB`), nạp ấm từ `bm25_tokens.json` **`1.559s`** (`Peak=737.6 MB`).
+  - `Embedder.embed_query` (`e5-small`): `avg=13.1 ms`, `p95=22.5 ms`; `HybridRetriever(k=30)`: `avg=122.6 ms`, `p95=197.4 ms` (`Peak=1,777.5 MB`).
+  - `BAAI/bge-reranker-v2-m3` (`568M` XLM-R-Large): **`k=15` `avg=22.299s` (`p95=30.054s`)**, `k=30` `avg=42.509s` (`p95=56.543s`), `Peak=4,635.3 MB` → **loại trên CPU** vì vượt xa ngưỡng `3s` và phá vỡ KPI API `< 6s`.
+  - **`cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`** (`118M` 384d, huấn luyện mMARCO có tiếng Việt): **`k=15` `avg=1.833s` (`p95=2.212s`)**, `k=30` `avg=3.608s` (`p95=4.455s` `> 3.0s`), **`Peak=2,739.2 MB`** (nhanh hơn **12.2×**, tiết kiệm `1.9 GB` RAM) → chốt mặc định `rerank_model="cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"`, `rerank_candidates=15`.
+- **Ablation 6 cấu hình trên `split="dev"` (`n=87` hợp lệ) và đối chứng `k=30`:**
+
+| Cấu hình (`max_tokens`, `reranker`, `k`) | Chunks | Recall@5 | MRR | `policy` | `procedure` | `multi_turn` | `calc` | `variant` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline Dense (`500`, `none`) | 4,283 | 47.13% | 0.3580 | 69.2% | 72.2% | 58.3% | 25.0% | 0.0% |
+| Hybrid `300`, `none` | 7,191 | 54.02% | 0.4136 | 69.2% | 61.1% | 75.0% | 33.3% | 26.3% |
+| Hybrid `500`, `none` | 4,283 | 56.32% | 0.4096 | 76.9% | 66.7% | 66.7% | 33.3% | 26.3% |
+| Hybrid `800`, `none` | 2,877 | 55.17% | 0.4046 | 73.1% | 66.7% | 50.0% | 33.3% | 36.8% |
+| **Hybrid `300`, `mmarco-mMiniLMv2`, `k=15` (CHỌN)** | **7,191** | **65.52%** | **0.4874** | **73.1%** | **72.2%** | 83.3% | **41.7%** | **52.6%** |
+| Hybrid `500`, `mmarco-mMiniLMv2`, `k=15` | 4,283 | 64.37% | 0.4883 | 65.4% | 72.2% | 91.7% | 33.3% | 57.9% |
+| Hybrid `800`, `mmarco-mMiniLMv2`, `k=15` | 2,877 | 59.77% | 0.4335 | 73.1% | 66.7% | 58.3% | 33.3% | 52.6% |
+| *Đối chứng:* Hybrid `300`, `mmarco-mMiniLMv2`, `k=30` | 7,191 | 66.67% | 0.4692 | 76.9% | 77.8% | 91.7% | 41.7% | 42.1% |
+
+- **Hiệu chuẩn `min_score` và kết quả đầy đủ 3 giai đoạn (`eval/reports/hybrid_rerank.md`, `split="dev"`, `n=112`):**
+  - Quét ngưỡng `0.02..0.95` cho thấy các câu OOS tra cứu cá nhân (`dev-oos-04/05/06/08/12`) có điểm chủ đề cao (`0.50–0.98`) còn biến thể không dấu `variant` có trung vị thấp (`0.0895`) nên đặt ngưỡng an toàn **`min_score = 0.05`** để giữ **`FP = 7/87` (`8.0% ≤ 10%`)** đồng thời chặn cứng **`8/25` (`32.0%`)** OOS (`Refusal Acc = 78.57%`, cộng thêm `14` câu LLM từ chối mềm → tổng **`22/25 = 88.0%`** OOS bị từ chối).
+  - Nâng cấp `data/index/` sang chỉ mục thắng **`max_tokens=300`** (`7,191` chunk, `validate_goldset() = 0` lỗi); chạy đủ `--stage generate` (`gemini/gemini-3.5-flash-lite`) và `--stage score` (`ollama/qwen2.5:7b-instruct`, đã tắt hẳn tiến trình sau khi chấm): **`Recall@5 = 65.52%` (`+18.39 pp`)**, **`MRR = 0.4874` (`+0.1294`)**, **`Faithfulness = 73.20%` (`71/97`, `judge_errors=0`, `+45.52 pp` sau khi áp dụng 4 bản vá judge ở PR #8)**, latency Gemini `avg=2.004s / p95=4.712s`, giảm `34.9%` input token (`235,492` vs `361,870`), nhiễu CTĐT trên câu trượt giảm còn `20/30` (`66.7%`).
+  - **Quyết định Pivot Gate:** **`Recall@5 (dev) = 65.52% ≥ 60%` → ĐÃ VƯỢT QUA Pivot Gate Tuần 6**, mở khóa lộ trình triển khai Task 11–12 ngay sau Task 10.
+
+

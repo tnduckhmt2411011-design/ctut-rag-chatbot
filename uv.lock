@@ -425,9 +425,11 @@ dependencies = [
     { name = "pymupdf" },
     { name = "python-docx" },
     { name = "qdrant-client" },
+    { name = "rank-bm25" },
     { name = "sentence-transformers" },
     { name = "torch", version = "2.15.0", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.15.0+cpu", source = { registry = "https://download.pytorch.org/whl/cpu" }, marker = "sys_platform != 'darwin'" },
+    { name = "underthesea" },
     { name = "uvicorn" },
 ]
 
@@ -455,8 +457,10 @@ requires-dist = [
     { name = "pymupdf", specifier = ">=2.2" },
     { name = "python-docx", specifier = ">=1.2.0" },
     { name = "qdrant-client", specifier = ">=1.20.0" },
+    { name = "rank-bm25", specifier = ">=0.2.2" },
     { name = "sentence-transformers", specifier = ">=6.3.0" },
     { name = "torch", specifier = ">=2.2", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "underthesea", specifier = ">=6.8" },
     { name = "uvicorn", specifier = ">=0.32" },
 ]
 
@@ -2113,6 +2117,39 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/ce/c4/93ed52c49c2347184f908c692ebb7c1f06303805910774c3282ac68033db/unclecode_litellm-1.81.13.tar.gz", hash = "sha256:db70e34e3e859c0a07f02cb02eaa644f8fa4b4ecc5e2f3be9a58bd7d1c3feedc", size = 16678208, upload-time = "2026-03-24T14:46:31.915Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/43/85/7b1e0bc5827bcb23dc572b17c447fb5825340f36a9e4405d4b777b862e0c/unclecode_litellm-1.81.13-py3-none-any.whl", hash = "sha256:5e1fbedbed92333b48e7371e0bacf86d1288020451bf34351703c3b159591399", size = 18008619, upload-time = "2026-03-24T14:46:28.009Z" },
+]
+
+[[package]]
+name = "underthesea"
+version = "9.5.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "click" },
+    { name = "huggingface-hub" },
+    { name = "joblib" },
+    { name = "pyyaml" },
+    { name = "requests" },
+    { name = "tqdm" },
+    { name = "underthesea-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/2d/84/a30d22b98e9b0f48d41c0a4534618fdeb1e7f9cbe60bc3ab2ff603bd237a/underthesea-9.5.0.tar.gz", hash = "sha256:ad6261e9fa5a26f6314ec283513260f82ac227844a2811c520ee62b6d967a4f4", size = 7219950, upload-time = "2026-05-17T11:13:02.244Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ef/d5/9d81c3d04ad8aac071115bbc8e1870741308d6dadffd201be7a6fde0329f/underthesea-9.5.0-py3-none-any.whl", hash = "sha256:81400f41b75ceff6f80c52b4ad043806c80f5899ec555d8e6374d468a59bce56", size = 7273326, upload-time = "2026-05-17T11:12:59.674Z" },
+]
+
+[[package]]
+name = "underthesea-core"
+version = "3.3.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/f1/62/a67e1ce6a0a7cf5a050d5debe3f4e1dad511bdf625fc4b169721c27da4be/underthesea_core-3.3.2.tar.gz", hash = "sha256:7019f8f6d13f14556c032c63a9e5f77e107426654edce5e92d6513bb8ee8141a", size = 683496, upload-time = "2026-05-24T10:21:39.137Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8c/de/b19289d9081acf3b7037239153badf669bd33ed6ff17969bf6f1e5fb74ab/underthesea_core-3.3.2-cp312-cp312-macosx_10_12_x86_64.whl", hash = "sha256:2492b6c8fbc4988c792e43de610b9dbb0435978122f75554c7ec0aa3f1a25ec3", size = 1398519, upload-time = "2026-05-24T10:21:11.648Z" },
+    { url = "https://files.pythonhosted.org/packages/67/64/9f79208b2f9b317f2ff9d5cf4a7364b1579731aefa1eb816da232323322d/underthesea_core-3.3.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:94cbf2375aed5b7585a5afb668a7b64cd7f82e5079442a603964200455ea74a4", size = 1352304, upload-time = "2026-05-24T10:21:12.982Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/79/9e9c3605970c1d74bff3d07d7f2fcf7ee3aa035abc88c3a045f0a0760eb0/underthesea_core-3.3.2-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:18b0b73872d3f848e93087eeefec5e79d2bc1e5b9173d5603b2ddd2ec2971916", size = 1519981, upload-time = "2026-05-24T10:21:14.096Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/2b/160f57cf05774636d08f06895a7c761515f6245df20fae5d2954e30ae5ab/underthesea_core-3.3.2-cp312-cp312-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:a80ddbedbb3e2092ea9a5c3fba09fb1c66c5ebbc7695c42a4b789933ef58f99b", size = 1525120, upload-time = "2026-05-24T10:21:15.394Z" },
+    { url = "https://files.pythonhosted.org/packages/db/34/2a740cb22bb7846a2d78e88322cf0014e99dc659ba8692a4ce7d20609e14/underthesea_core-3.3.2-cp312-cp312-musllinux_1_2_aarch64.whl", hash = "sha256:cdf03f7217e85e9fcac0e897c7add61b723589c32f9abf3f6b84189ae89e1527", size = 1693676, upload-time = "2026-05-24T10:21:17.041Z" },
+    { url = "https://files.pythonhosted.org/packages/61/8e/2d4343ab58631a5ca78b24d2ee6e5ce8e4dd35dda2879af5355c695e189b/underthesea_core-3.3.2-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:edb0c930493ec24623918255041623dd30d80dc1197a4d2d2466af2d5290ecb1", size = 1777354, upload-time = "2026-05-24T10:21:18.308Z" },
+    { url = "https://files.pythonhosted.org/packages/2d/27/01ea9e5955771b6a57a57d94a4fe426912710883a7b9bf3b9e4c71a9d7ed/underthesea_core-3.3.2-cp312-cp312-win_amd64.whl", hash = "sha256:c003ea761dddaf8cb502fdd4cace58a53797083cfaac8fce2b5b2877a479c4e5", size = 1234061, upload-time = "2026-05-24T10:21:19.502Z" },
 ]
 
 [[package]]

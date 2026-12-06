@@ -202,9 +202,9 @@ class RagPipeline:
         retriever: Retriever,
         llm: LLMClient,
         reranker: Reranker | None = None,
-        min_score: float = 0.35,
+        min_score: float = 0.05,
         top_k: int = 5,
-        rerank_candidates: int = 30,
+        rerank_candidates: int = 15,
     ) -> None:
         if (
             isinstance(min_score, bool)

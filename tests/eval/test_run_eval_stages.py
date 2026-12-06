@@ -1068,3 +1068,116 @@ def test_resume_checks_embed_rerank_and_handles_explicit_nulls(tmp_path: Path) -
             llm=FakeLLM("gemini/m", replies=["Đáp [1]."]),
             settings=cfg_b,
         )
+
+
+def test_retrieve_stage_supports_reranker_and_mode_guards(tmp_path: Path) -> None:
+    from ctut_rag.config import Settings
+
+    class _FakeReranker:
+        model_name = "BAAI/bge-reranker-v2-m3"
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, int, int]] = []
+
+        def rerank(
+            self,
+            query: str,
+            candidates: list[RetrievedChunk],
+            top_n: int = 5,
+        ) -> list[RetrievedChunk]:
+            self.calls.append((query, len(candidates), top_n))
+            return [
+                RetrievedChunk(chunk=item.chunk, score=0.91 - idx * 0.1)
+                for idx, item in enumerate(reversed(candidates))
+            ][:top_n]
+
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Học phí bao nhiêu?",
+                "history": [],
+                "answer": "A.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            }
+        ],
+    )
+    c1 = _sample_retrieved_chunk("doc-other", "Điều 1")
+    c2 = _sample_retrieved_chunk("doc-1", "Điều 8")
+    ret = FakeRetriever({"Học phí bao nhiêu?": [c1, c2]})
+    rer = _FakeReranker()
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    ctx_path = tmp_path / "contexts_hybrid.jsonl"
+
+    summary = run_retrieve_stage(
+        goldset,
+        ctx_path,
+        split="dev",
+        top_k=2,
+        retriever_mode="hybrid",
+        rerank_candidates=10,
+        retriever=ret,
+        reranker=rer,
+        settings=cfg,
+    )
+    assert summary["recall_at_k"] == pytest.approx(1.0)
+    assert ret.calls == [("Học phí bao nhiêu?", 10, None)]
+    assert rer.calls == [("Học phí bao nhiêu?", 2, 2)]
+    saved_ctx = json.loads(ctx_path.read_text(encoding="utf-8").splitlines()[0])
+    assert saved_ctx["retriever_mode"] == "hybrid"
+    assert saved_ctx["rerank_model"] == "BAAI/bge-reranker-v2-m3"
+    assert saved_ctx["rerank_candidates"] == 10
+    assert saved_ctx["retrieved_chunks"][0]["doc_id"] == "doc-1"
+
+    # Resume with different retriever_mode or rerank_model must error
+    with pytest.raises(ValueError, match="retriever_mode"):
+        run_retrieve_stage(
+            goldset,
+            ctx_path,
+            split="dev",
+            top_k=2,
+            retriever_mode="dense",
+            rerank_candidates=10,
+            reranker=rer,
+            settings=cfg,
+        )
+    with pytest.raises(ValueError, match="rerank_model"):
+        run_retrieve_stage(
+            goldset,
+            ctx_path,
+            split="dev",
+            top_k=2,
+            retriever_mode="hybrid",
+            rerank_model="none",
+            rerank_candidates=10,
+            retriever=ret,
+            settings=cfg,
+        )
+
+    ans_path = tmp_path / "ans_hybrid.jsonl"
+    run_generate_stage(
+        ctx_path,
+        ans_path,
+        backend="gemini",
+        top_k=2,
+        min_score=0.25,
+        llm=FakeLLM("gemini/m", replies=["Học phí theo Điều 8 [1]."]),
+        settings=cfg,
+    )
+    report_path = tmp_path / "hybrid.md"
+    run_score_stage(
+        ans_path,
+        report_path,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg,
+    )
+    assert "BAAI/bge-reranker-v2-m3" in report_path.read_text(encoding="utf-8")

@@ -20,7 +20,7 @@ data/feedback.jsonl
 
 # Eval intermediate caches & outputs
 eval/cache*.jsonl
-eval/contexts.jsonl
+eval/contexts*.jsonl
 eval/answers_*.jsonl
 
 # Frontend

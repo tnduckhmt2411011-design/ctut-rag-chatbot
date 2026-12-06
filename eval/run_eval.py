@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from ctut_rag.config import Settings
-from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
+from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Reranker, Retriever
 from ctut_rag.generation.prompts import format_chunk_block
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import (
@@ -23,7 +23,11 @@ from ctut_rag.llm.base import (
 )
 from ctut_rag.llm.ollama import OllamaClient
 from ctut_rag.retrieval._serde import chunk_to_record, record_to_chunk
+from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
+from ctut_rag.retrieval.hybrid import HybridRetriever
+from ctut_rag.retrieval.index_io import load_chunks
+from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 from eval.cache import CachingLLM
 from eval.judge import judge_faithfulness
@@ -428,7 +432,12 @@ def run_retrieve_stage(
     top_k: int = 5,
     limit: int | None = None,
     allow_test_split: bool = False,
+    retriever_mode: str = "dense",
+    index_dir: Path | None = None,
+    rerank_model: str | None = None,
+    rerank_candidates: int | None = None,
     retriever: Retriever | None = None,
+    reranker: Reranker | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
     """Run retrieval stage only (no LLM generate/judge), write ``contexts.jsonl`` & Recall/MRR."""
@@ -438,10 +447,29 @@ def run_retrieve_stage(
         raise ValueError(
             "Không được phép chạy --split test trước Task 17 (trừ khi truyền --allow-test-split)."
         )
+    selected_mode = retriever_mode.strip().lower()
+    if selected_mode not in ("dense", "hybrid"):
+        raise ValueError(f"retriever_mode không hợp lệ: {retriever_mode!r}")
     top_k = _validate_positive_int(top_k, "top_k")
     validated_limit = _validate_optional_limit(limit)
 
     cfg = settings or Settings()
+    active_index_dir = index_dir or cfg.index_dir
+    active_qdrant_url = (
+        str(active_index_dir / "qdrant") if index_dir is not None else cfg.qdrant_url
+    )
+    effective_rerank_cands = (
+        _validate_positive_int(rerank_candidates, "rerank_candidates")
+        if rerank_candidates is not None
+        else cfg.rerank_candidates
+    )
+    cleaned_rerank = rerank_model.strip() if isinstance(rerank_model, str) else ""
+    if cleaned_rerank.lower() == "none":
+        cleaned_rerank = ""
+    if not cleaned_rerank and reranker is not None:
+        cleaned_rerank = str(getattr(reranker, "model_name", "custom"))
+    rerank_label = cleaned_rerank or "none"
+
     gold_items = [row for row in _load_jsonl(goldset_path) if row.get("split") == split]
     if validated_limit is not None:
         gold_items = gold_items[:validated_limit]
@@ -470,11 +498,23 @@ def run_retrieve_stage(
             row_rc = row.get("rerank_candidates")
             if (
                 row_rc is not None
-                and _validate_positive_int(row_rc, "rerank_candidates") != cfg.rerank_candidates
+                and _validate_positive_int(row_rc, "rerank_candidates") != effective_rerank_cands
             ):
                 raise ValueError(
                     f"Không thể resume {out_path}: rerank_candidates hiện có "
-                    f"({row_rc!r}) khác {cfg.rerank_candidates!r}."
+                    f"({row_rc!r}) khác {effective_rerank_cands!r}."
+                )
+            row_mode = row.get("retriever_mode")
+            if row_mode is not None and str(row_mode) != selected_mode:
+                raise ValueError(
+                    f"Không thể resume {out_path}: retriever_mode hiện có "
+                    f"({row_mode!r}) khác {selected_mode!r}."
+                )
+            row_rm = row.get("rerank_model")
+            if row_rm is not None and str(row_rm) != rerank_label:
+                raise ValueError(
+                    f"Không thể resume {out_path}: rerank_model hiện có "
+                    f"({row_rm!r}) khác {rerank_label!r}."
                 )
             rid = row.get("id")
             if isinstance(rid, str):
@@ -489,12 +529,27 @@ def run_retrieve_stage(
                 embedder = stack.enter_context(
                     Embedder(
                         model_name=cfg.embed_model,
-                        cache_dir=cfg.index_dir / "embed_cache",
+                        cache_dir=active_index_dir / "embed_cache",
                     )
                 )
-                store = stack.enter_context(VectorStore(cfg.qdrant_url))
-                active_retriever = DenseRetriever(embedder=embedder, store=store)
+                store = stack.enter_context(VectorStore(active_qdrant_url))
+                dense = DenseRetriever(embedder=embedder, store=store)
+                if selected_mode == "hybrid":
+                    bm25 = Bm25Index(
+                        load_chunks(active_index_dir),
+                        cache_path=active_index_dir / "bm25_tokens.json",
+                    )
+                    active_retriever = HybridRetriever(dense=dense, bm25=bm25)
+                else:
+                    active_retriever = dense
 
+            active_reranker = reranker
+            if active_reranker is None and cleaned_rerank:
+                active_reranker = stack.enter_context(
+                    CrossEncoderReranker(model_name=cleaned_rerank, torch_threads=4)
+                )
+
+            fetch_k = max(effective_rerank_cands, top_k) if active_reranker is not None else top_k
             for item in pending:
                 cohort_raw = item.get("cohort")
                 cohort = (
@@ -502,7 +557,15 @@ def run_retrieve_stage(
                     if isinstance(cohort_raw, int) and not isinstance(cohort_raw, bool)
                     else None
                 )
-                retrieved = active_retriever.retrieve(str(item["question"]), k=top_k, cohort=cohort)
+                retrieved = active_retriever.retrieve(
+                    str(item["question"]), k=fetch_k, cohort=cohort
+                )
+                if active_reranker is not None:
+                    retrieved = active_reranker.rerank(
+                        str(item["question"]), retrieved, top_n=top_k
+                    )
+                else:
+                    retrieved = list(retrieved[:top_k])
                 record = {
                     "id": item["id"],
                     "split": item["split"],
@@ -517,8 +580,10 @@ def run_retrieve_stage(
                     "variant_of": item.get("variant_of"),
                     "cohort": cohort,
                     "embed_model": cfg.embed_model,
+                    "retriever_mode": selected_mode,
+                    "rerank_model": rerank_label,
                     "top_k": top_k,
-                    "rerank_candidates": cfg.rerank_candidates,
+                    "rerank_candidates": effective_rerank_cands,
                     "retrieved_chunks": _serialize_retrieved_chunks(retrieved),
                 }
                 _append_jsonl_row(out_path, record)
@@ -763,6 +828,8 @@ def run_generate_stage(
                     "generator": active_llm.model_id,
                     "generator_backend": selected_backend,
                     "embed_model": row_embed_model,
+                    "retriever_mode": row.get("retriever_mode", "dense"),
+                    "rerank_model": row.get("rerank_model", "none"),
                     "top_k": top_k,
                     "rerank_candidates": row_rerank_cands,
                     "min_score": effective_min_score,
@@ -1156,11 +1223,16 @@ def run_score_stage(
         }
         if top_k == 5:
             summary["recall_at_5"] = retrieval_summary["recall_at_k"]
+        effective_rerank_model = (
+            rerank_model
+            if rerank_model != "none"
+            else _resolve_row_str(first_row, "rerank_model", "none")
+        )
         header = {
             "git_sha": _git_short_sha(),
             "split": _resolve_row_str(first_row, "split", "dev"),
             "embed_model": _resolve_row_str(first_row, "embed_model", cfg.embed_model),
-            "rerank_model": rerank_model,
+            "rerank_model": effective_rerank_model,
             "generator": generator_label,
             "judge": active_judge.model_id,
             "max_tokens": chunk_max_tokens,
@@ -1201,7 +1273,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--min-score", type=float)
     parser.add_argument("--chunk-max-tokens", type=int, default=500)
+    parser.add_argument("--retriever-mode", choices=("dense", "hybrid"), default="dense")
+    parser.add_argument("--index-dir", type=Path)
     parser.add_argument("--rerank-model", default="none")
+    parser.add_argument("--rerank-candidates", type=int)
     parser.add_argument("--scored-items-out", type=Path)
     return parser
 
@@ -1217,6 +1292,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             top_k=args.top_k,
             limit=args.limit,
             allow_test_split=args.allow_test_split,
+            retriever_mode=args.retriever_mode,
+            index_dir=args.index_dir,
+            rerank_model=args.rerank_model,
+            rerank_candidates=args.rerank_candidates,
         )
         return 0
     if args.stage == "generate":

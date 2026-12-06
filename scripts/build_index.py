@@ -87,7 +87,7 @@ def _build_parser(settings: Settings) -> argparse.ArgumentParser:
         help="Qdrant URL or path (defaults to settings.qdrant_url or <index-dir>/qdrant).",
     )
     parser.add_argument("--model", type=str, default=settings.embed_model)
-    parser.add_argument("--max-tokens", type=_positive_int, default=500)
+    parser.add_argument("--max-tokens", type=_positive_int, default=300)
     parser.add_argument("--overlap-tokens", type=int, default=40)
     parser.add_argument("--batch-size", type=_positive_int, default=16)
     parser.add_argument("--threads", type=_positive_int, default=4)

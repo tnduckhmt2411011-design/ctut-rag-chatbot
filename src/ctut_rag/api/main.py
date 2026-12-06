@@ -10,7 +10,11 @@ from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, Sour
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline
 from ctut_rag.llm.base import LLMError, Message, make_client
+from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
+from ctut_rag.retrieval.hybrid import HybridRetriever
+from ctut_rag.retrieval.index_io import load_chunks
+from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import VectorStore
 
 LLM_OVERLOAD_MESSAGE = "Hệ thống đang quá tải, vui lòng thử lại sau."
@@ -50,10 +54,25 @@ def create_app(
                 )
             )
             store = stack.enter_context(VectorStore(cfg.qdrant_url))
-            retriever = DenseRetriever(embedder=embedder, store=store)
+            dense = DenseRetriever(embedder=embedder, store=store)
+            chunks_path = cfg.index_dir / "chunks.jsonl"
+            if chunks_path.is_file():
+                bm25 = Bm25Index(
+                    load_chunks(cfg.index_dir),
+                    cache_path=cfg.index_dir / "bm25_tokens.json",
+                )
+            else:
+                bm25 = Bm25Index()
+            retriever = HybridRetriever(dense=dense, bm25=bm25)
+            reranker = (
+                stack.enter_context(CrossEncoderReranker(model_name=cfg.rerank_model))
+                if cfg.rerank_model is not None
+                else None
+            )
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
                 llm=llm,
+                reranker=reranker,
                 min_score=cfg.min_score,
                 rerank_candidates=cfg.rerank_candidates,
             )
