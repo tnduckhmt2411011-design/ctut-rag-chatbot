@@ -8,8 +8,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
+from ctut_rag.api.session import SessionStore
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
+from ctut_rag.generation.rewrite import load_abbreviations
 from ctut_rag.llm.base import LLMError, Message, make_client
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
@@ -29,9 +31,18 @@ def get_pipeline(request: Request) -> RagPipeline:
     return pipeline
 
 
+def get_session_store(request: Request) -> SessionStore:
+    """Resolve the active ``SessionStore`` attached to FastAPI state."""
+    store = getattr(request.app.state, "session_store", None)
+    if store is None:
+        raise RuntimeError("SessionStore chưa được khởi tạo trên app.state.")
+    return store
+
+
 def create_app(
     pipeline: RagPipeline | None = None,
     settings: Settings | None = None,
+    session_store: SessionStore | None = None,
 ) -> FastAPI:
     """Create the FastAPI application, wiring lazy lifespan initialization when needed."""
 
@@ -90,12 +101,14 @@ def create_app(
                         f"({max_rrf:.6f}) khi tắt reranker (RERANK_MODEL=none); "
                         f"hãy đặt MIN_SCORE=0.0 (hoặc <= {safe_max:.4f}) hay bật RERANK_MODEL."
                     )
+            abbreviations = load_abbreviations()
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
                 llm=llm,
                 reranker=reranker,
                 min_score=effective_min_score,
                 rerank_candidates=cfg.rerank_candidates,
+                abbreviations=abbreviations,
             )
             try:
                 yield
@@ -106,6 +119,9 @@ def create_app(
         title="CTUT RAG Chatbot API",
         version="0.1.0",
         lifespan=lifespan,
+    )
+    app_instance.state.session_store = (
+        session_store if session_store is not None else SessionStore()
     )
     if pipeline is not None:
         app_instance.state.pipeline = pipeline
@@ -139,13 +155,24 @@ def create_app(
     def chat(
         payload: ChatRequest,
         rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
+        store: Annotated[SessionStore, Depends(get_session_store)],
     ) -> ChatResponse:
-        history = [Message(role=item.role, content=item.content) for item in payload.history]
+        store.purge_expired()
+        reused_sid = (
+            payload.session_id
+            if payload.session_id is not None and store.has_session(payload.session_id)
+            else None
+        )
+        history = store.get(reused_sid) if reused_sid is not None else []
+
         result = rag_pipeline.answer(
             payload.question,
             history=history,
             cohort=payload.cohort,
         )
+        active_session_id = reused_sid if reused_sid is not None else store.new_session()
+        store.append(active_session_id, Message(role="user", content=payload.question))
+        store.append(active_session_id, Message(role="assistant", content=result.text))
         return ChatResponse(
             answer=result.text,
             sources=[
@@ -161,6 +188,7 @@ def create_app(
                 for src in result.sources
             ],
             refused=result.refused,
+            session_id=active_session_id,
         )
 
     return app_instance

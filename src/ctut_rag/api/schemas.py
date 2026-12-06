@@ -1,28 +1,15 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
-
-
-class ChatMessage(BaseModel):
-    """Single historical chat turn accepted by ``POST /chat``."""
-
-    role: Literal["user", "assistant"]
-    content: str
-
-    @field_validator("content")
-    @classmethod
-    def _non_empty_content(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("Nội dung tin nhắn lịch sử không được rỗng.")
-        return cleaned
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ChatRequest(BaseModel):
-    """Request payload for ``POST /chat``."""
+    """Request payload for ``POST /chat`` (server-managed sessions; no client history)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     question: str
-    history: list[ChatMessage] = Field(default_factory=list)
+    session_id: str | None = None
     cohort: int | None = Field(default=None, ge=1990, le=2100)
 
     @field_validator("cohort", mode="before")
@@ -30,6 +17,13 @@ class ChatRequest(BaseModel):
     def _reject_bool_cohort(cls, value: object) -> object:
         if isinstance(value, bool):
             raise ValueError("cohort phải là số nguyên, không phải boolean.")
+        return value
+
+    @field_validator("session_id", mode="before")
+    @classmethod
+    def _normalize_session_id(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip() or None
         return value
 
     @field_validator("question")
@@ -59,6 +53,7 @@ class ChatResponse(BaseModel):
     answer: str
     sources: list[SourceResponse]
     refused: bool
+    session_id: str
 
 
 class HealthResponse(BaseModel):

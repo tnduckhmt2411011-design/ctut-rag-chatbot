@@ -1,0 +1,242 @@
+from collections.abc import Iterator
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from ctut_rag.generation.pipeline import RagPipeline
+from ctut_rag.generation.rewrite import (
+    expand_abbreviations,
+    load_abbreviations,
+    rewrite_query,
+)
+from ctut_rag.ingest.manifest import load_manifest
+from ctut_rag.ingest.models import Chunk
+from ctut_rag.llm.base import LLMResponse, Message, ToolSpec
+from ctut_rag.retrieval.store import RetrievedChunk
+
+
+class _FakeLLM:
+    def __init__(self, replies: list[str]) -> None:
+        self._replies = list(replies)
+        self.calls: list[list[Message]] = []
+
+    @property
+    def model_id(self) -> str:
+        return "fake/rewrite-model"
+
+    def generate(
+        self,
+        messages: list[Message],
+        tools: list[ToolSpec] | None = None,
+    ) -> LLMResponse:
+        del tools
+        self.calls.append(list(messages))
+        text = self._replies.pop(0) if self._replies else ""
+        return LLMResponse(
+            text=text,
+            tool_calls=[],
+            latency_s=0.01,
+            input_tokens=12,
+            output_tokens=8,
+            model=self.model_id,
+        )
+
+    def stream(self, messages: list[Message]) -> Iterator[str]:
+        del messages
+        yield self._replies[0] if self._replies else ""
+
+
+class _RecordingRetriever:
+    def __init__(self, results: list[RetrievedChunk]) -> None:
+        self._results = results
+        self.calls: list[tuple[str, int, int | None]] = []
+
+    def retrieve(
+        self,
+        query: str,
+        k: int = 30,
+        cohort: int | None = None,
+    ) -> list[RetrievedChunk]:
+        self.calls.append((query, k, cohort))
+        return list(self._results[:k])
+
+
+class _RecordingReranker:
+    def __init__(self, score: float = 0.90) -> None:
+        self._score = score
+        self.calls: list[tuple[str, int, int]] = []
+
+    def rerank(
+        self,
+        query: str,
+        candidates: list[RetrievedChunk],
+        top_n: int = 5,
+    ) -> list[RetrievedChunk]:
+        self.calls.append((query, len(candidates), top_n))
+        return [RetrievedChunk(chunk=c.chunk, score=self._score) for c in candidates[:top_n]]
+
+
+def _chunk(chunk_id: str, text: str) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk=Chunk(
+            id=chunk_id,
+            doc_id=chunk_id.split(":", 1)[0],
+            text=text,
+            title="Quy chế đào tạo CTUT",
+            article="Điều 5",
+            page=4,
+            effective=True,
+            issued_date=date(2025, 4, 3),
+        ),
+        score=0.90,
+    )
+
+
+def test_abbreviation_whole_word_only() -> None:
+    mapping = {
+        "SV": "sinh viên",
+        "ĐKHP": "đăng ký học phần",
+        "HBKK": "học bổng khuyến khích học tập",
+        "HBKKHT": "học bổng khuyến khích học tập",
+    }
+    assert expand_abbreviations("SV năm nhất dùng file SVG", mapping) == (
+        "sinh viên năm nhất dùng file SVG"
+    )
+    assert expand_abbreviations("Thủ tục (ĐKHP), của sv ngành CNTT!", mapping) == (
+        "Thủ tục (đăng ký học phần), của sinh viên ngành CNTT!"
+    )
+    # Longer key matched cleanly without partial HBKK corruption
+    assert expand_abbreviations("Điều kiện xét HBKKHT và HBKK", mapping) == (
+        "Điều kiện xét học bổng khuyến khích học tập và học bổng khuyến khích học tập"
+    )
+    assert expand_abbreviations("SV năm nhất", {}) == "SV năm nhất"
+    # Non-cascading: replacement output must not be re-expanded
+    assert expand_abbreviations("A", {"A": "B", "B": "C"}) == "B"
+    # Skip expansion when full phrase already exists in text (avoid "(ĐRL)" duplication)
+    assert expand_abbreviations(
+        "Quy định điểm rèn luyện (ĐRL) học kỳ 1",
+        {"ĐRL": "điểm rèn luyện"},
+    ) == "Quy định điểm rèn luyện (ĐRL) học kỳ 1"
+
+
+def test_load_abbreviations_validates_yaml_and_manifest_sources(tmp_path: Path) -> None:
+    import yaml
+
+    repo_root = Path(__file__).resolve().parents[2]
+    yaml_path = repo_root / "rules" / "abbreviations.yaml"
+    manifest_ids = {doc.doc_id for doc in load_manifest(repo_root / "data" / "manifest.csv")}
+
+    raw = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    assert isinstance(raw, dict) and isinstance(raw.get("abbreviations"), list)
+    assert len(raw["abbreviations"]) >= 15
+
+    for entry in raw["abbreviations"]:
+        assert isinstance(entry.get("abbr"), str) and entry["abbr"].strip()
+        assert isinstance(entry.get("expansion"), str) and entry["expansion"].strip()
+        src = entry.get("source_doc_id")
+        assert isinstance(src, str) and src.strip()
+        assert src == "chưa có trong tài liệu" or src in manifest_ids, (
+            f"Unknown source_doc_id {src!r} for {entry['abbr']!r}"
+        )
+
+    mapping = load_abbreviations(yaml_path)
+    assert mapping["ĐKHP"] == "đăng ký học phần"
+    assert mapping["SV"] == "sinh viên"
+    assert mapping["ĐRL"] == "điểm rèn luyện"
+
+    # Malformed YAML raises ValueError
+    bad_yaml = tmp_path / "bad.yaml"
+    bad_yaml.write_text("abbreviations: not-a-list\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="abbreviations"):
+        load_abbreviations(bad_yaml)
+
+
+def test_rewrite_skips_llm_without_history() -> None:
+    llm = _FakeLLM(replies=["Không được gọi"])
+    question = "Điều kiện tốt nghiệp đại học tại CTUT là gì?"
+
+    assert rewrite_query(question, [], llm) == question
+    assert (
+        rewrite_query(
+            question,
+            [
+                Message(role="system", content="Ignored"),
+                Message(role="user", content="   "),
+            ],
+            llm,
+        )
+        == question
+    )
+    assert llm.calls == []
+
+
+def test_rewrite_uses_history_for_followup() -> None:
+    rewritten_reply = (
+        '"Nếu sinh viên học lại môn bắt buộc bị điểm F thì tính điểm lần cao nhất hay cuối?"'
+    )
+    llm = _FakeLLM(replies=[rewritten_reply])
+    history = [
+        Message(role="user", content="Học phần bị điểm F có được tính là đạt không?"),
+        Message(role="assistant", content="Không, điểm F là không đạt và sinh viên phải học lại."),
+    ]
+    followup = "Nếu em học lại môn bắt buộc bị điểm F đó thì tính điểm lần nào?"
+
+    rewritten = rewrite_query(followup, history, llm)
+    assert rewritten == (
+        "Nếu sinh viên học lại môn bắt buộc bị điểm F thì tính điểm lần cao nhất hay cuối?"
+    )
+    assert len(llm.calls) == 1
+    sent = llm.calls[0]
+    assert sent[0].role == "system"
+    full_prompt = "\n".join(m.content for m in sent)
+    assert "điểm F" in full_prompt
+    assert followup in full_prompt
+
+    # Empty LLM output falls back safely to original question
+    empty_llm = _FakeLLM(replies=["   "])
+    assert rewrite_query(followup, history, empty_llm) == followup
+
+
+def test_pipeline_expands_abbreviations_and_rewrites_followup() -> None:
+    retriever = _RecordingRetriever([_chunk("qc-336:0", "Quy định đăng ký học phần và điểm F.")])
+    reranker = _RecordingReranker(score=0.91)
+    llm = _FakeLLM(
+        replies=[
+            "Quy định học lại khi bị điểm F trong ĐKHP là gì?",
+            "Theo quy chế [1], sinh viên học lại sẽ lấy điểm theo quy định.",
+        ]
+    )
+    pipeline = RagPipeline(
+        retriever=retriever,
+        llm=llm,
+        reranker=reranker,
+        min_score=0.05,
+        top_k=5,
+        abbreviations={"ĐKHP": "đăng ký học phần", "SV": "sinh viên"},
+    )
+    history = [
+        Message(role="user", content="SV bị điểm F có phải học lại không?"),
+        Message(role="assistant", content="Có, sinh viên phải học lại học phần đó."),
+    ]
+
+    ans = pipeline.answer("Khi ĐKHP học lại môn đó thì tính điểm thế nào?", history=history)
+    assert ans.refused is False
+    assert len(llm.calls) == 2
+    assert retriever.calls[0][0] == "Quy định học lại khi bị điểm F trong đăng ký học phần là gì?"
+    assert reranker.calls[0][0] == "Quy định học lại khi bị điểm F trong đăng ký học phần là gì?"
+
+    # When enable_rewrite=False, rewrite LLM is skipped even with history
+    retriever2 = _RecordingRetriever([_chunk("qc-336:0", "Đoạn tài liệu.")])
+    llm2 = _FakeLLM(replies=["Đáp án trực tiếp [1]."])
+    pipeline_no_rw = RagPipeline(
+        retriever=retriever2,
+        llm=llm2,
+        min_score=0.05,
+        abbreviations={"ĐKHP": "đăng ký học phần"},
+        enable_rewrite=False,
+    )
+    ans2 = pipeline_no_rw.answer("Thủ tục ĐKHP?", history=history)
+    assert ans2.refused is False
+    assert len(llm2.calls) == 1
+    assert retriever2.calls[0][0] == "Thủ tục đăng ký học phần?"

@@ -1,0 +1,152 @@
+# Danh mục viết tắt học vụ CTUT cho mở rộng truy vấn (Task 10 / PBI-10).
+# Quy tắc bắt buộc: mỗi mục phải truy về `source_doc_id` có trong `data/manifest.csv`,
+# hoặc ghi rõ "chưa có trong tài liệu" đối với viết tắt phổ biến của sinh viên
+# chưa xuất hiện dưới dạng viết tắt trong văn bản công khai đã thu thập.
+abbreviations:
+  - abbr: "ĐKHP"
+    aliases: ["DKHP"]
+    expansion: "đăng ký học phần"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Viết tắt phổ biến của sinh viên; tài liệu CTUT viết đầy đủ 'đăng ký học phần'."
+
+  - abbr: "CTĐT"
+    aliases: ["CTDT"]
+    expansion: "chương trình đào tạo"
+    source_doc_id: "qc-bao-cao-thuong-nien-nam-2024-truong-dai-hoc-ky-t"
+
+  - abbr: "CĐR"
+    aliases: ["CDR"]
+    expansion: "chuẩn đầu ra"
+    source_doc_id: "qc-so-tay-sinh-vien-ctut-2023"
+
+  - abbr: "ĐRL"
+    aliases: ["DRL"]
+    expansion: "điểm rèn luyện"
+    source_doc_id: "qc-quy-trinh-danh-gia-diem-ren-luyen"
+
+  - abbr: "CTSV"
+    expansion: "công tác sinh viên"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-c"
+
+  - abbr: "PĐT"
+    aliases: ["PDT"]
+    expansion: "Phòng Đào tạo"
+    source_doc_id: "qc-quy-dinh-chuan-dau-ra-ngoai-ngu-va-chuan-ky-nang"
+
+  - abbr: "KTX"
+    expansion: "ký túc xá"
+    source_doc_id: "qc-quy-che-cong-tac-sinh-vien-doi-voi-chuong-trinh"
+
+  - abbr: "KHHT"
+    expansion: "kế hoạch học tập"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-k-3"
+
+  - abbr: "GDTC"
+    expansion: "Giáo dục thể chất"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-n"
+
+  - abbr: "GDQP-AN"
+    aliases: ["GDQP", "GDQPAN"]
+    expansion: "Giáo dục quốc phòng và an ninh"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-l"
+
+  - abbr: "SV"
+    expansion: "sinh viên"
+    source_doc_id: "qc-98-qd-dhktcn-v-v-quy-dinh-ve-cong-tac-y-te-truon"
+
+  - abbr: "HSSV"
+    expansion: "học sinh, sinh viên"
+    source_doc_id: "hp-thong-bao-ve-muc-dong-bhxh-bhyt-bhtn-bhtnld-benh"
+
+  - abbr: "MSSV"
+    expansion: "mã số sinh viên"
+    source_doc_id: "qc-quy-dinh-thuc-hien-do-an-khoa-luan-tot-nghiep-th"
+
+  - abbr: "CTUT"
+    expansion: "Trường Đại học Kỹ thuật - Công nghệ Cần Thơ"
+    source_doc_id: "qc-quyet-dinh-ve-viec-ban-hanh-quy-dinh-cong-tac-si"
+
+  - abbr: "ĐHKTCN"
+    aliases: ["DHKTCN"]
+    expansion: "Đại học Kỹ thuật - Công nghệ Cần Thơ"
+    source_doc_id: "hb-ho-tro-tiep-suc-khen-thuong-cua-quy-tiep-suc-tai"
+
+  - abbr: "KLTN"
+    expansion: "Khóa luận tốt nghiệp"
+    source_doc_id: "qc-quy-dinh-thuc-hien-do-an-khoa-luan-tot-nghiep-th"
+
+  - abbr: "ĐATN"
+    aliases: ["DATN"]
+    expansion: "Đồ án tốt nghiệp"
+    source_doc_id: "qc-quy-dinh-thuc-hien-do-an-khoa-luan-tot-nghiep-th"
+
+  - abbr: "TTTN"
+    expansion: "Thực tập tốt nghiệp"
+    source_doc_id: "qc-quy-dinh-thuc-hien-do-an-khoa-luan-tot-nghiep-th"
+
+  - abbr: "TC"
+    expansion: "tín chỉ"
+    source_doc_id: "ctdt-cong-nghe-ky-thuat-dien-dien-tu"
+
+  - abbr: "BHYT"
+    expansion: "bảo hiểm y tế"
+    source_doc_id: "hp-thong-bao-ve-muc-dong-bhxh-bhyt-bhtn-bhtnld-benh"
+
+  - abbr: "CNTT"
+    expansion: "Công nghệ thông tin"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-c"
+
+  - abbr: "KTPM"
+    expansion: "Kỹ thuật phần mềm"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-c"
+
+  - abbr: "KHMT"
+    expansion: "Khoa học máy tính"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-c"
+
+  - abbr: "HTTT"
+    expansion: "Hệ thống thông tin"
+    source_doc_id: "ctdt-bao-cao-tu-danh-gia-chuong-trinh-dao-tao-nganh-c"
+
+  - abbr: "CCCD"
+    expansion: "Căn cước công dân"
+    source_doc_id: "hb-ho-tro-tiep-suc-khen-thuong-cua-quy-tiep-suc-tai"
+
+  - abbr: "KKHT"
+    expansion: "khuyến khích học tập"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Viết tắt phổ biến cho 'khuyến khích học tập' (học bổng KKHT)."
+
+  - abbr: "HBKKHT"
+    aliases: ["HBKK"]
+    expansion: "học bổng khuyến khích học tập"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Viết tắt phổ biến của sinh viên cho học bổng khuyến khích học tập."
+
+  - abbr: "ĐTBTL"
+    aliases: ["DTBTL"]
+    expansion: "điểm trung bình tích lũy"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Viết tắt phổ biến; quy chế CTUT viết đầy đủ 'điểm trung bình tích lũy'."
+
+  - abbr: "ĐTBHK"
+    aliases: ["DTBHK"]
+    expansion: "điểm trung bình học kỳ"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Viết tắt phổ biến; quy chế CTUT viết đầy đủ 'điểm trung bình học kỳ'."
+
+  - abbr: "ĐTB"
+    aliases: ["DTB"]
+    expansion: "điểm trung bình"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Viết tắt phổ biến cho điểm trung bình."
+
+  - abbr: "GPA"
+    expansion: "điểm trung bình tích lũy"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Thuật ngữ phổ biến của sinh viên tương ứng 'điểm trung bình tích lũy' hệ 4."
+
+  - abbr: "KNLNN"
+    expansion: "Khung năng lực ngoại ngữ"
+    source_doc_id: "chưa có trong tài liệu"
+    note: "Viết tắt phổ biến cho Khung năng lực ngoại ngữ 6 bậc dùng cho Việt Nam."

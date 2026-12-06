@@ -292,4 +292,36 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - Nâng cấp `data/index/` sang chỉ mục thắng **`max_tokens=300`** (`7,191` chunk, `validate_goldset() = 0` lỗi); chạy đủ `--stage generate` (`gemini/gemini-3.5-flash-lite`) và `--stage score` (`ollama/qwen2.5:7b-instruct`, đã tắt hẳn tiến trình sau khi chấm): **`Recall@5 = 65.52%` (`+18.39 pp`)**, **`MRR = 0.4874` (`+0.1294`)**, **`Faithfulness = 73.20%` (`71/97`, `judge_errors=0`, `+45.52 pp` sau khi áp dụng 4 bản vá judge ở PR #8)**, latency Gemini `avg=2.004s / p95=4.712s`, giảm `34.9%` input token (`235,492` vs `361,870`), nhiễu CTĐT trên câu trượt giảm còn `20/30` (`66.7%`).
   - **Quyết định Pivot Gate:** **`Recall@5 (dev) = 65.52% ≥ 60%` → ĐÃ VƯỢT QUA Pivot Gate Tuần 6**, mở khóa lộ trình triển khai Task 11–12 ngay sau Task 10.
 
+---
+
+# Báo cáo Viết lại Câu hỏi Đa lượt & Phiên Hội thoại (`PBI-10` / Task 10)
+
+## 11. Mở rộng viết tắt CTUT, Query Rewriting & `SessionStore` trên máy chủ (Task 10)
+
+- **Kiến trúc triển khai (`rules/abbreviations.yaml`, `src/ctut_rag/generation/rewrite.py`, `src/ctut_rag/api/session.py`):**
+  - Khai báo tường minh `pyyaml>=6.0` (`6.0.4`) trong `pyproject.toml`/`uv.lock` với `0` gói GPU (`torch==2.15.0+cpu`, `tesserocr` giữ nguyên).
+  - Xây dựng `rules/abbreviations.yaml` gồm **`32` mục viết tắt (`45` khóa kèm biến thể không dấu)**: `24` mục truy vết trực tiếp về `source_doc_id` trong `data/manifest.csv` (`CTĐT`, `CĐR`, `ĐRL`, `CTSV`, `PĐT`, `KTX`, `KHHT`, `GDTC`, `GDQP-AN`, `SV`, `HSSV`, `MSSV`, `CTUT`, `ĐHKTCN`, `KLTN`, `ĐATN`, `TTTN`, `TC`, `BHYT`, `CNTT`, `KTPM`, `KHMT`, `HTTT`, `CCCD`) và `8` mục viết tắt sinh viên phổ biến ghi minh bạch `source_doc_id: "chưa có trong tài liệu"` (`ĐKHP`, `KKHT`, `HBKKHT`/`HBKK`, `ĐTBTL`, `ĐTBHK`, `ĐTB`, `GPA`, `KNLNN`).
+  - `expand_abbreviations()` thay thế **đúng nguyên từ** (`(?<!\w)...(?!\w)` không phân biệt hoa thường, một lượt không lồng chuỗi, ưu tiên khóa dài trước, tự bỏ qua nếu cụm mở rộng đã xuất hiện trong câu để tránh lặp dạng `điểm rèn luyện (điểm rèn luyện)`).
+  - `rewrite_query()` bỏ qua hoàn toàn LLM khi không có lịch sử hội thoại hợp lệ; với lượt nối tiếp, gọi LLM viết lại thành 1 câu hỏi độc lập ngắn gọn giữ ngữ cảnh lượt trước mà không tự thêm tên trường dài dòng.
+  - `SessionStore` lưu phiên trong RAM an toàn đa luồng (`threading.Lock` + `OrderedDict`), sinh `session_id` bằng `secrets.token_urlsafe(16)`, hết hạn theo `ttl_seconds` (`1800s`), giữ tối đa `max_messages` (`10`) tin nhắn gần nhất, loại phiên cũ nhất khi vượt `max_sessions` (`1000`).
+  - **Đổi schema `POST /chat` (`src/ctut_rag/api/{schemas.py,main.py}`):** loại bỏ hoàn toàn `history` khỏi request (`extra="forbid"` chặn payload cũ/tiêm vai `system`), nhận `{question, session_id?, cohort?}` và trả thêm `session_id` do server cấp; gọi `purge_expired()` ở mỗi request, luôn cấp `session_id` mới cho `session_id` lạ/hết hạn (chống session fixation), và chỉ ghi lượt vào session sau khi `RagPipeline.answer()` thành công (lỗi 503 không tạo phiên rỗng).
+- **Đánh giá thực nghiệm trên `split="dev"` (`data/index/` `max_tokens=300`, Hybrid + `mmarco-mMiniLMv2` `k=15`, rewrite qua `gemini/gemini-3.5-flash-lite` giữ `0` RAM LLM local, base SHA `1600ac8`):**
+
+| Phạm vi đo (`split="dev"`) | Trước Task 10 (Hybrid + Rerank) | Sau Task 10 (Abbreviations + Rewrite) | Chênh lệch |
+|---|---:|---:|---:|
+| **Nhóm `multi_turn` (`n=12`) — Recall@5** | 83.33% (`10/12`) | **91.67%** (`11/12`) | **+8.33 pp** |
+| **Nhóm `multi_turn` (`n=12`) — MRR** | 0.5139 | **0.7361** | **+0.2222** |
+| **Toàn tập `dev` (`n=87` hợp lệ) — Recall@5** | 65.52% (`57/87`) | **71.26%** (`62/87`) | **+5.74 pp** *(+24.13 pp vs Baseline)* |
+| **Toàn tập `dev` (`n=87` hợp lệ) — MRR** | 0.4874 | **0.5423** | **+0.0549** |
+| Nhóm `policy` có dấu (`n=26`) | 73.1% / `MRR 0.607` | 73.1% / `MRR 0.599` | `0.0 pp` |
+| Nhóm `procedure` có dấu (`n=18`) | 72.2% / `MRR 0.630` | 72.2% / `MRR 0.630` | `0.0 pp` |
+| Nhóm `calc` (`n=12`) | 41.7% (`5/12`) / `MRR 0.333` | **75.0%** (`9/12`) / **`MRR 0.468`** | **+33.3 pp** *(nhờ mở rộng `GPA`/`ĐRL`/`KKHT`)* |
+| Nhóm `variant` không dấu (`n=19`) | 52.6% / `MRR 0.269` | 52.6% / **`MRR 0.306`** | `MRR +0.037` |
+| Cổng cứng `min_score=0.05` (`IN_FP` / `OOS_TP`) | `FP=8.0%` (`7/87`), `TP=32.0%` (`8/25`) | `FP=9.2%` (`8/87 ≤ 10%`), `TP=24.0%` (`6/25`) | Giữ `FP ≤ 10%` |
+
+- **Phát hiện thực nghiệm đáng chú ý:**
+  - Lần chạy nháp v1 phát hiện prompt nhắc tên trường đầy đủ khiến LLM chèn `"tại Trường Đại học Kỹ thuật - Công nghệ Cần Thơ (CTUT)"` và bước mở rộng viết tắt lặp lại tên trường hai lần, làm nhiễu BM25 kéo trượt `dev-mt-02` (`Recall@5=83.33%`, `MRR=0.6944`). Sau khi bổ sung quy tắc chống lặp cụm đã tồn tại trong `expand_abbreviations()` và tinh gọn `REWRITE_SYSTEM_PROMPT`, `multi_turn` v2 tăng mạnh lên **`Recall@5=91.67%` (`11/12`)** và **`MRR=0.7361`** (cứu được cả `dev-mt-08` và `dev-mt-09`, đẩy `dev-mt-03`, `dev-mt-05`, `dev-mt-10` lên hạng `#1`).
+  - Riêng trên `29` câu không phải `multi_turn` có viết tắt, mở rộng `GPA` → `điểm trung bình tích lũy`, `ĐRL` → `điểm rèn luyện`, `KKHT` → `khuyến khích học tập` giúp nhóm `calc` tăng vọt từ `41.7%` lên **`75.0%`** mà không tốn thêm bất kỳ lượt gọi LLM nào.
+
+
 

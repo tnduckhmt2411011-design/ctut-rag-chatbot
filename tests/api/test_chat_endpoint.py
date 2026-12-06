@@ -112,17 +112,14 @@ def test_chat_endpoint_returns_schema() -> None:
             "/chat",
             json={
                 "question": "Mức khen thưởng được xét khi nào?",
-                "history": [
-                    {"role": "user", "content": "Chào trợ lý"},
-                    {"role": "assistant", "content": "Chào bạn, tôi có thể hỗ trợ gì?"},
-                ],
                 "cohort": 2025,
             },
         )
 
     assert response.status_code == 200
     body = response.json()
-    assert set(body.keys()) == {"answer", "sources", "refused"}
+    assert set(body.keys()) == {"answer", "sources", "refused", "session_id"}
+    assert isinstance(body["session_id"], str) and len(body["session_id"]) >= 16
     assert body["refused"] is False
     assert "[2]" in body["answer"]
     assert len(body["sources"]) == 2
@@ -143,7 +140,7 @@ def test_chat_endpoint_returns_schema() -> None:
     assert body["sources"][1]["page"] == 5
     assert body["sources"][1]["cited"] is True
     assert retriever.calls == [("Mức khen thưởng được xét khi nào?", 5, 2025)]
-    assert [m.role for m in llm.calls[0]] == ["system", "user", "assistant", "user"]
+    assert [m.role for m in llm.calls[0]] == ["system", "user"]
 
 
 def test_chat_endpoint_rejects_empty_question() -> None:
@@ -162,16 +159,21 @@ def test_chat_endpoint_rejects_empty_question() -> None:
 
 
 def test_chat_returns_503_vietnamese_message_on_llm_error() -> None:
+    from ctut_rag.api.session import SessionStore
+
+    store = SessionStore(ttl_seconds=1800)
     retriever = FakeRetriever([_sample_chunk()])
     llm = FakeLLM(error=LLMError("upstream secret detail GEMINI_FAIL", status_code=503))
     pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
-    app = create_app(pipeline=pipeline)
+    app = create_app(pipeline=pipeline, session_store=store)
 
     with TestClient(app) as client:
         response = client.post("/chat", json={"question": "Học phí học kỳ này?"})
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Hệ thống đang quá tải, vui lòng thử lại sau."}
+    # Failed turn must not allocate an orphan session or leak messages
+    assert store.active_count == 0
 
 
 def test_chat_returns_503_when_llm_returns_empty_text() -> None:
@@ -197,13 +199,8 @@ def test_chat_422_validation_error_strips_raw_input() -> None:
         response = client.post(
             "/chat",
             json={
-                "history": [
-                    {
-                        "role": "user",
-                        "content": "Em co diem Giai tich 8.5, MSSV 2100123",
-                    }
-                ],
-                "cohort": 2025,
+                "question": "Em co diem Giai tich 8.5, MSSV 2100123",
+                "cohort": "khong-hop-le-8.5-2100123",
             },
         )
 
@@ -247,7 +244,7 @@ def test_health_endpoint_returns_ok() -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_chat_endpoint_rejects_system_role_in_history() -> None:
+def test_chat_endpoint_rejects_client_supplied_history() -> None:
     retriever = FakeRetriever([_sample_chunk()])
     llm = FakeLLM()
     pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
@@ -265,6 +262,89 @@ def test_chat_endpoint_rejects_system_role_in_history() -> None:
     assert response.status_code == 422
     assert retriever.calls == []
     assert llm.calls == []
+
+
+def test_chat_returns_server_issued_session_id() -> None:
+    from ctut_rag.api.session import SessionStore
+
+    retriever = FakeRetriever([_sample_chunk()])
+    llm = FakeLLM(reply="Theo quy chế [1].")
+    pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
+    store = SessionStore(ttl_seconds=1800)
+    app = create_app(pipeline=pipeline, session_store=store)
+
+    with TestClient(app) as client:
+        r1 = client.post("/chat", json={"question": "GPA Xuất sắc là bao nhiêu?"})
+        assert r1.status_code == 200
+        sid = r1.json()["session_id"]
+        assert isinstance(sid, str) and len(sid) >= 16
+        assert store.has_session(sid)
+
+        r2 = client.post(
+            "/chat",
+            json={"question": "Còn loại Giỏi thì sao?", "session_id": sid},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["session_id"] == sid
+
+    # Turn 2 triggered rewrite + answer with turn 1 history in messages
+    assert len(llm.calls) == 3  # turn1 answer + turn2 rewrite + turn2 answer
+    final_roles = [m.role for m in llm.calls[-1]]
+    assert final_roles == ["system", "user", "assistant", "user"]
+    assert len(store.get(sid)) == 4
+
+
+def test_expired_sessions_purged_on_next_request() -> None:
+    from ctut_rag.api.session import SessionStore
+
+    now = 500.0
+    store = SessionStore(ttl_seconds=60, clock=lambda: now)
+    stale_sid = store.new_session()
+    store.append(stale_sid, Message(role="user", content="Lịch sử cũ"))
+
+    retriever = FakeRetriever([_sample_chunk()])
+    llm = FakeLLM(reply="Theo quy chế [1].")
+    pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
+    app = create_app(pipeline=pipeline, session_store=store)
+
+    now = 600.0  # past TTL
+    with TestClient(app) as client:
+        resp = client.post(
+            "/chat",
+            json={"question": "Học phí kỳ này?", "session_id": stale_sid},
+        )
+
+    assert resp.status_code == 200
+    new_sid = resp.json()["session_id"]
+    assert new_sid != stale_sid
+    assert store.has_session(stale_sid) is False
+    assert store.has_session(new_sid) is True
+    assert store.active_count == 1
+    assert len(llm.calls) == 1  # fresh history -> no rewrite call
+
+
+def test_unknown_session_id_starts_fresh_history() -> None:
+    from ctut_rag.api.session import SessionStore
+
+    store = SessionStore(ttl_seconds=1800)
+    retriever = FakeRetriever([_sample_chunk()])
+    llm = FakeLLM(reply="Theo quy chế [1].")
+    pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
+    app = create_app(pipeline=pipeline, session_store=store)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/chat",
+            json={"question": "Hỏi quy chế?", "session_id": "unknown-client-id-123"},
+        )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["session_id"] != "unknown-client-id-123"
+    assert store.has_session("unknown-client-id-123") is False
+    assert store.has_session(body["session_id"]) is True
+    assert len(llm.calls) == 1  # fresh history -> no rewrite call
+    assert [m.role for m in llm.calls[0]] == ["system", "user"]
 
 
 def test_lifespan_initializes_and_releases_qdrant_lock_on_shutdown(tmp_path: Path) -> None:
