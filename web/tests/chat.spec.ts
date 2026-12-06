@@ -1,0 +1,265 @@
+import { expect, test } from "@playwright/test";
+
+function buildSseBody(events: Array<{ event: string; data: unknown }>): string {
+  return events
+    .map((item) => `event: ${item.event}\ndata: ${JSON.stringify(item.data)}\n\n`)
+    .join("");
+}
+
+test("renders_streamed_answer_and_sources", async ({ page }) => {
+  await page.route("**/chat/stream", async (route) => {
+    const body = buildSseBody([
+      { event: "token", data: { text: "Theo Điều 9 [1], " } },
+      { event: "token", data: { text: "GPA >= 3.60 xếp loại Xuất sắc." } },
+      {
+        event: "sources",
+        data: {
+          sources: [
+            {
+              doc_id: "qc-336",
+              title: "Quy chế đào tạo trình độ đại học 2025",
+              article: "Điều 9",
+              page: 10,
+              source_url: "https://ctuet.edu.vn/qc-336.pdf",
+              snippet: "Điều 9: Từ 3.60 đến 4.00 xếp loại Xuất sắc.",
+              cited: true,
+            },
+            {
+              doc_id: "hb-447",
+              title: "Quy định học bổng KKHT 2025",
+              article: "Điều 2",
+              page: 2,
+              source_url: "javascript:alert(1)",
+              snippet: "Điều kiện xét học bổng khuyến khích học tập.",
+              cited: false,
+            },
+          ],
+        },
+      },
+      {
+        event: "done",
+        data: { session_id: "sess-1", message_id: "msg-101", refused: false },
+      },
+    ]);
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body,
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("GPA bao nhiêu đạt loại Xuất sắc?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByText("Theo Điều 9 [1], GPA >= 3.60 xếp loại Xuất sắc.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Quy chế đào tạo trình độ đại học 2025/ })).toBeVisible();
+  const relatedChip = page.getByRole("button", { name: /Quy định học bổng KKHT 2025/ });
+  await expect(relatedChip).toContainText("liên quan");
+
+  await page.getByRole("button", { name: /Quy chế đào tạo trình độ đại học 2025/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("Điều 9: Từ 3.60 đến 4.00 xếp loại Xuất sắc.");
+  await expect(dialog.getByRole("link", { name: /Mở tài liệu gốc/ })).toHaveAttribute(
+    "href",
+    "https://ctuet.edu.vn/qc-336.pdf",
+  );
+  await dialog.getByRole("button", { name: "Đóng" }).click();
+  await expect(dialog).toBeHidden();
+
+  await relatedChip.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("link")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Đóng" }).click();
+  await expect(dialog).toBeHidden();
+});
+
+test("shows_reference_only_disclaimer_always", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.goto("/");
+  const disclaimer =
+    "Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường";
+  await expect(page.getByText(disclaimer)).toBeVisible();
+
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await expect(page.getByText(disclaimer)).toBeVisible();
+
+  await page.getByRole("tab", { name: "Hỏi đáp quy chế" }).click();
+  await expect(page.getByText(disclaimer)).toBeVisible();
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});
+
+test("calc_form_posts_to_tools_endpoint_not_chat", async ({ page }) => {
+  let chatCalls = 0;
+  let gpaCalls = 0;
+  let scholarshipCalls = 0;
+
+  await page.route("**/chat*", async (route) => {
+    chatCalls += 1;
+    await route.abort();
+  });
+  await page.route("**/tools/gpa", async (route) => {
+    gpaCalls += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        gpa4: 3.8,
+        total_credits: 3,
+        classification: "Xuất sắc",
+        breakdown: [
+          {
+            name: "Giải tích 1",
+            credits: 3,
+            rounded_score10: 8.5,
+            letter: "A",
+            point4: 3.8,
+            counted: true,
+          },
+        ],
+      }),
+    });
+  });
+  await page.route("**/tools/scholarship", async (route) => {
+    scholarshipCalls += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        eligible: true,
+        tier: "Giỏi",
+        reasons: ["Đạt đủ điều kiện học bổng loại Giỏi."],
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+
+  await page.getByLabel("Tên học phần 1").fill("Giải tích 1");
+  await page.getByLabel("Số tín chỉ 1").fill("3");
+  await page.getByLabel("Điểm hệ 10 1").fill("8.5");
+
+  await page.getByRole("button", { name: "Tính GPA" }).click();
+  await expect(page.getByText("3.80")).toBeVisible();
+  await expect(page.getByText("Xuất sắc")).toBeVisible();
+
+  await page.getByLabel("Điểm rèn luyện (0–100)").fill("85");
+  await page.getByLabel("Số tín chỉ đăng ký học kỳ").fill("15");
+  await page.getByRole("button", { name: "Kiểm tra học bổng" }).click();
+  await expect(page.getByText(/Đủ điều kiện.*Giỏi/)).toBeVisible();
+
+  expect(chatCalls).toBe(0);
+  expect(gpaCalls).toBe(1);
+  expect(scholarshipCalls).toBe(1);
+});
+
+test("shows_form_vs_chat_privacy_notices", async ({ page }) => {
+  await page.goto("/");
+  await expect(
+    page.getByText(
+      "Số liệu bạn gõ vào khung chat có thể được gửi tới dịch vụ AI bên thứ ba để xử lý",
+    ),
+  ).toBeVisible();
+
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await expect(
+    page.getByText(
+      "Số liệu trong biểu mẫu chỉ được xử lý trên máy chủ của dự án và không lưu lại",
+    ),
+  ).toBeVisible();
+});
+
+test("consent_checkbox_default_off", async ({ page }) => {
+  await page.goto("/");
+  const consentCheckbox = page.getByLabel(/Đồng ý lưu góp ý ẩn danh/i);
+  await expect(consentCheckbox).not.toBeChecked();
+});
+
+test("cohort_select_sent_with_chat_request", async ({ page }) => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  await page.route("**/chat/stream", async (route) => {
+    capturedBodies.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Áp dụng theo QĐ 336/2025 cho khóa 2025 [1]." } },
+        { event: "sources", data: { sources: [] } },
+        { event: "done", data: { session_id: "sess-c", message_id: "msg-c", refused: false } },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Chọn khóa").selectOption("2025");
+  await page.getByLabel("Câu hỏi của bạn").fill("Thang điểm GPA khóa 2025?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByText("Áp dụng theo QĐ 336/2025 cho khóa 2025 [1].")).toBeVisible();
+  expect(capturedBodies[0]?.cohort).toBe(2025);
+});
+
+test("feedback_button_sends_request", async ({ page }) => {
+  const chatPayloads: Array<Record<string, unknown>> = [];
+  const feedbackPayloads: Array<Record<string, unknown>> = [];
+  await page.route("**/chat/stream", async (route) => {
+    chatPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Sinh viên xem Điều 9." } },
+        { event: "sources", data: { sources: [] } },
+        { event: "done", data: { session_id: "sess-fb", message_id: "msg-fb-9", refused: false } },
+      ]),
+    });
+  });
+  await page.route("**/feedback", async (route) => {
+    feedbackPayloads.push(route.request().postDataJSON() as Record<string, unknown>);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ recorded: true, message_id: "msg-fb-9" }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel(/Đồng ý lưu góp ý ẩn danh/i).check();
+  await page.getByLabel("Câu hỏi của bạn").fill("Điều 9 quy định gì?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Sinh viên xem Điều 9.")).toBeVisible();
+  expect(chatPayloads[0]?.consent).toBe(false);
+
+  await page.getByLabel("Góp ý thêm (tùy chọn)").fill("Trả lời đúng trọng tâm");
+  await page.getByRole("button", { name: "Hữu ích" }).click();
+
+  await expect(page.getByText("Đã ghi nhận phản hồi.")).toBeVisible();
+  expect(feedbackPayloads[0]).toEqual({
+    message_id: "msg-fb-9",
+    rating: "up",
+    comment: "Trả lời đúng trọng tâm",
+    consent: true,
+  });
+  expect(feedbackPayloads[0]).not.toHaveProperty("question");
+});
+
+test("responsive_mobile_layout_has_no_overflow", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const hasHorizontalOverflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(hasHorizontalOverflow).toBe(false);
+});

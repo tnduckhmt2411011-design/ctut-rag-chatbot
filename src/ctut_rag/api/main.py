@@ -1,18 +1,23 @@
 import ipaddress
+import json
 import math
 import threading
 import time
+import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import ExitStack, asynccontextmanager
+from itertools import chain
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
 
 from ctut_rag._validation import require_int
+from ctut_rag.api.feedback import FeedbackRequest, FeedbackResponse, save_feedback
 from ctut_rag.api.safe_logging import log_event
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.api.session import SessionStore
@@ -32,6 +37,7 @@ from ctut_rag.tools.rules import GradingRules, load_rules
 
 LLM_OVERLOAD_MESSAGE = "Hệ thống đang quá tải, vui lòng thử lại sau."
 RATE_LIMIT_MESSAGE = "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau một phút."
+FEEDBACK_ERROR_MESSAGE = "Không thể lưu phản hồi lúc này."
 
 
 class RateLimitExceededError(Exception):
@@ -137,6 +143,79 @@ def enforce_rate_limit(request: Request) -> None:
         raise RateLimitExceededError(RATE_LIMIT_MESSAGE)
 
 
+def _resolve_session_history(
+    store: SessionStore,
+    session_id: str | None,
+) -> tuple[str | None, list[Message]]:
+    if session_id is not None:
+        loaded = store.get_if_active(session_id, purge=True)
+        reused_sid = session_id if loaded is not None else None
+        return reused_sid, (loaded if loaded is not None else [])
+    store.purge_expired()
+    return None, []
+
+
+def _persist_chat_turn(
+    store: SessionStore,
+    reused_sid: str | None,
+    *,
+    payload: ChatRequest,
+    answer_text: str,
+    refused: bool,
+    settings: Settings,
+    log_path: Path | None,
+    endpoint: str,
+) -> str:
+    # Never persist blocked prompt-injection text into session history so subsequent
+    # turns remain isolated from attacker instructions.
+    if answer_text == PROMPT_INJECTION_REPLY:
+        active_session_id = reused_sid if reused_sid is not None else store.new_session()
+    else:
+        active_session_id = store.record_turn(
+            reused_sid,
+            [
+                Message(role="user", content=payload.question),
+                Message(role="assistant", content=answer_text),
+            ],
+        )
+    try:
+        log_event(
+            {
+                "endpoint": endpoint,
+                "question": "[BLOCKED_INJECTION]"
+                if answer_text == PROMPT_INJECTION_REPLY
+                else payload.question,
+                "refused": refused,
+                "cohort": payload.cohort,
+            },
+            settings=settings,
+            consent=payload.consent,
+            log_path=log_path,
+        )
+    except OSError:
+        pass
+    return active_session_id
+
+
+def _to_source_responses(sources: Sequence[Any]) -> list[SourceResponse]:
+    return [
+        SourceResponse(
+            doc_id=src.doc_id,
+            title=src.title,
+            article=src.article,
+            page=src.page,
+            source_url=src.source_url,
+            snippet=src.snippet,
+            cited=src.cited,
+        )
+        for src in sources
+    ]
+
+
+def _sse_frame(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
 def create_app(
     pipeline: RagPipeline | None = None,
     settings: Settings | None = None,
@@ -146,6 +225,8 @@ def create_app(
     rate_limiter: RateLimiter | None = None,
     trust_proxy: bool | None = None,
     log_path: Path | None = None,
+    feedback_path: Path | None = None,
+    cors_origins: Sequence[str] | None = None,
 ) -> FastAPI:
     """Create the FastAPI application, wiring lazy lifespan initialization when needed."""
     active_settings = (
@@ -158,6 +239,14 @@ def create_app(
         if trust_proxy is not None
         else (bool(settings.trust_proxy) if settings is not None else False)
     )
+    if cors_origins is not None:
+        resolved_cors_origins = [o.strip().rstrip("/") for o in cors_origins if o.strip()]
+    elif settings is not None:
+        resolved_cors_origins = settings.cors_origin_list()
+    elif pipeline is not None:
+        resolved_cors_origins = active_settings.cors_origin_list()
+    else:
+        resolved_cors_origins = Settings().cors_origin_list()
 
     @asynccontextmanager
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
@@ -257,6 +346,7 @@ def create_app(
     app_instance.state.trust_proxy = resolved_trust_proxy
     app_instance.state.runtime_settings = active_settings
     app_instance.state.log_path = log_path
+    app_instance.state.feedback_path = feedback_path
     if pipeline is not None:
         app_instance.state.pipeline = pipeline
     if rules is not None:
@@ -264,6 +354,13 @@ def create_app(
     elif pipeline is not None and pipeline.rules is not None:
         app_instance.state.rules = pipeline.rules
 
+    app_instance.add_middleware(
+        CORSMiddleware,
+        allow_origins=resolved_cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "X-Admin-Token"],
+    )
     app_instance.include_router(tools_router, dependencies=[Depends(enforce_rate_limit)])
 
     @app_instance.exception_handler(RateLimitExceededError)
@@ -307,67 +404,108 @@ def create_app(
         rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
         store: Annotated[SessionStore, Depends(get_session_store)],
     ) -> ChatResponse:
-        if payload.session_id is not None:
-            loaded = store.get_if_active(payload.session_id, purge=True)
-            reused_sid = payload.session_id if loaded is not None else None
-            history = loaded if loaded is not None else []
-        else:
-            store.purge_expired()
-            reused_sid = None
-            history = []
-
+        reused_sid, history = _resolve_session_history(store, payload.session_id)
         result = rag_pipeline.answer(
             payload.question,
             history=history,
             cohort=payload.cohort,
         )
-        # Never persist blocked prompt-injection text into session history so subsequent
-        # turns remain isolated from attacker instructions.
-        if result.text == PROMPT_INJECTION_REPLY:
-            active_session_id = reused_sid if reused_sid is not None else store.new_session()
-        else:
-            active_session_id = store.record_turn(
-                reused_sid,
-                [
-                    Message(role="user", content=payload.question),
-                    Message(role="assistant", content=result.text),
-                ],
-            )
         runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
         event_log_path: Path | None = getattr(request.app.state, "log_path", None)
-        try:
-            log_event(
-                {
-                    "endpoint": "/chat",
-                    "question": "[BLOCKED_INJECTION]"
-                    if result.text == PROMPT_INJECTION_REPLY
-                    else payload.question,
-                    "refused": result.refused,
-                    "cohort": payload.cohort,
-                },
-                settings=runtime_cfg,
-                consent=payload.consent,
-                log_path=event_log_path,
-            )
-        except OSError:
-            pass
+        active_session_id = _persist_chat_turn(
+            store,
+            reused_sid,
+            payload=payload,
+            answer_text=result.text,
+            refused=result.refused,
+            settings=runtime_cfg,
+            log_path=event_log_path,
+            endpoint="/chat",
+        )
         return ChatResponse(
             answer=result.text,
-            sources=[
-                SourceResponse(
-                    doc_id=src.doc_id,
-                    title=src.title,
-                    article=src.article,
-                    page=src.page,
-                    source_url=src.source_url,
-                    snippet=src.snippet,
-                    cited=src.cited,
-                )
-                for src in result.sources
-            ],
+            sources=_to_source_responses(result.sources),
             refused=result.refused,
             session_id=active_session_id,
         )
+
+    @app_instance.post(
+        "/chat/stream",
+        dependencies=[Depends(enforce_rate_limit)],
+        response_model=None,
+    )
+    def chat_stream(
+        payload: ChatRequest,
+        request: Request,
+        rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
+        store: Annotated[SessionStore, Depends(get_session_store)],
+    ) -> StreamingResponse:
+        reused_sid, history = _resolve_session_history(store, payload.session_id)
+        runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
+        event_log_path: Path | None = getattr(request.app.state, "log_path", None)
+        event_iter = rag_pipeline.stream_answer(
+            payload.question,
+            history=history,
+            cohort=payload.cohort,
+        )
+        try:
+            first_event = next(event_iter)
+        except StopIteration:
+            raise LLMError("LLM trả về phản hồi rỗng.") from None
+
+        def _event_generator() -> Iterator[str]:
+            try:
+                for event_name, event_data in chain([first_event], event_iter):
+                    if event_name == "token":
+                        yield _sse_frame("token", {"text": event_data})
+                    elif event_name == "sources":
+                        source_items = [
+                            item.model_dump() for item in _to_source_responses(event_data)
+                        ]
+                        yield _sse_frame("sources", {"sources": source_items})
+                    elif event_name == "done":
+                        active_session_id = _persist_chat_turn(
+                            store,
+                            reused_sid,
+                            payload=payload,
+                            answer_text=event_data.text,
+                            refused=event_data.refused,
+                            settings=runtime_cfg,
+                            log_path=event_log_path,
+                            endpoint="/chat/stream",
+                        )
+                        yield _sse_frame(
+                            "done",
+                            {
+                                "session_id": active_session_id,
+                                "message_id": uuid.uuid4().hex,
+                                "refused": event_data.refused,
+                            },
+                        )
+            except LLMError:
+                yield _sse_frame("error", {"detail": LLM_OVERLOAD_MESSAGE})
+
+        return StreamingResponse(
+            _event_generator(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app_instance.post(
+        "/feedback",
+        response_model=FeedbackResponse,
+        dependencies=[Depends(enforce_rate_limit)],
+    )
+    def feedback(
+        payload: FeedbackRequest,
+        request: Request,
+    ) -> FeedbackResponse | JSONResponse:
+        fb_path: Path | None = getattr(request.app.state, "feedback_path", None)
+        try:
+            recorded = save_feedback(payload, feedback_path=fb_path)
+        except OSError:
+            return JSONResponse(status_code=503, content={"detail": FEEDBACK_ERROR_MESSAGE})
+        return FeedbackResponse(recorded=recorded, message_id=payload.message_id)
 
     return app_instance
 

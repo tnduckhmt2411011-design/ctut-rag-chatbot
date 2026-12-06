@@ -396,3 +396,22 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 | **Faithfulness trên `7` câu `dev-seed-*` lọt qua LLM** | – | **28.57%** (`2/7` câu `dev-seed-02, 34`) | `5/7` còn lại nói *"chưa có thông tin"* nhưng nhắc tài liệu lân cận |
 
 - **Ghi chú phân tích `7` câu còn lại:** `5/7` câu `dev-seed-*` lọt qua cổng cứng (`05, 23, 38, 41, 43`) trả lời trung thực rằng tài liệu hiện tại chưa hướng dẫn phần được hỏi, tuy nhiên khi đối chiếu các văn bản liên quan cạnh đó (như thẻ sinh viên vs thẻ BHYT, tuần sinh hoạt công dân vs nơi nộp bài thu hoạch) vẫn bị judge `qwen2.5:7b-instruct` chấm nghiêm khắc thành `false`. Toàn bộ `15/15` câu tra cứu cá nhân (`dev-oos-01..08`) và câu ngoài học vụ (`dev-oos-09..15`) đã bị chặn tuyệt đối trước khi tới LLM.
+
+---
+
+# Báo cáo Giao diện Web Next.js, SSE & Phản hồi (`PBI-14` / Task 14)
+
+## 15. Kiến trúc API streaming `/chat/stream`, `/feedback` và giao diện web responsive (`web/`)
+
+- **Backend SSE, CORS & Feedback (`src/ctut_rag/api/{main.py,feedback.py}`, `src/ctut_rag/generation/pipeline.py`, `src/ctut_rag/config.py`):**
+  - Tách bước chuẩn bị chung `_prepare_turn()` dùng lại bởi cả `RagPipeline.answer()` và `RagPipeline.stream_answer()` (bảo toàn nguyên thứ tự 9 bước, giữ đường dẫn `calc` đi qua `generate(..., tools=TOOL_SPECS)`).
+  - `POST /chat/stream` nạp sự kiện đầu tiên trước khi mở `StreamingResponse` (lỗi tiền luồng trả HTTP `503`, lỗi giữa luồng phát `event: error` và không ghi lượt dở dang vào `SessionStore`), phát lần lượt `token` → `sources` (gắn `cited`) → `done` (`session_id`, `message_id`, `refused`), áp dụng cùng `RateLimiter` (`20` req/phút/IP) và `log_event()` opt-in.
+  - `POST /feedback` (`{message_id, rating ∈ {"up","down"}, comment, consent}`) mặc định `consent=false` không ghi đĩa; khi `consent=true`, chỉ lưu `timestamp_utc`, `message_id`, `rating` và `redact_for_log(comment)` vào `data/feedback.jsonl` (từ chối `question` / trường lạ bằng HTTP `422` tước `input`/`ctx`).
+  - Cấu hình `CORSMiddleware` từ `Settings.cors_origins` (mặc định `http://localhost:3000,http://127.0.0.1:3000`, `allow_credentials=False`).
+- **Frontend Next.js 15 / TypeScript (`web/`):**
+  - `web/src/components/{ChatWindow,MessageBubble,SourceList,CalcForm,CohortSelect}.tsx` với `output: "standalone"`.
+  - Hai thông báo quyền riêng tư tách biệt đúng kiến trúc: khung chat nêu rõ số liệu gõ vào chat có thể được gửi tới dịch vụ AI bên thứ ba (kèm checkbox đồng ý lưu góp ý mặc định tắt và tách biệt `consent: false` khỏi log `/chat/stream`), còn `CalcForm` gọi thẳng `/tools/gpa` và `/tools/scholarship` (không qua LLM) và nêu rõ số liệu chỉ xử lý trên máy chủ dự án và không lưu lại.
+  - Luôn hiển thị dải nhắc *"Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường."* ở cả hai tab; modal nguồn kiểm tra giao thức `http:`/`https:` trước khi tạo liên kết mở tài liệu gốc và gán nhãn `"liên quan"` cho nguồn `cited=false`.
+- **Kiểm thử & Ảnh chụp màn hình:**
+  - Backend TDD: `tests/api/test_stream.py` (`5` tests) + `tests/api/test_feedback.py` (`5` tests).
+  - Frontend TDD (`web/tests/chat.spec.ts`): `8/8` kịch bản Playwright Chromium PASSED (`0` `console.error`, `0` `pageerror`, `0` tràn ngang ở mobile `390x844`), `npx tsc --noEmit` & `npm run build` sạch; ảnh chụp sản phẩm production lưu tại `docs/screenshots/{chat-desktop,calc-desktop,chat-mobile}.png`.
