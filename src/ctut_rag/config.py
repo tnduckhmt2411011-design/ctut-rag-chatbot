@@ -36,6 +36,18 @@ class Settings(BaseSettings):
     log_consent: bool = False
     trust_proxy: bool = False
     admin_token: str | None = None
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
+
+    def cors_origin_list(self) -> list[str]:
+        """Parse comma-separated allowed CORS origins into a deduplicated list."""
+        seen: set[str] = set()
+        origins: list[str] = []
+        for token in self.cors_origins.split(","):
+            cleaned = token.strip().rstrip("/")
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                origins.append(cleaned)
+        return origins
 
     @field_validator("gemini_api_key", "admin_token", mode="before")
     @classmethod

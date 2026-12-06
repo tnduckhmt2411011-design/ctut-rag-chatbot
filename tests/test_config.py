@@ -21,6 +21,7 @@ ENV_KEYS = (
     "LOG_CONSENT",
     "TRUST_PROXY",
     "ADMIN_TOKEN",
+    "CORS_ORIGINS",
 )
 
 
@@ -51,6 +52,7 @@ def test_default_settings_use_local_qdrant_and_disable_log_consent(
     assert settings.trust_proxy is False
     assert settings.gemini_api_key is None
     assert settings.admin_token is None
+    assert settings.cors_origin_list() == ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 
 def test_settings_override_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,6 +85,7 @@ def test_env_example_loads_blank_secrets_as_none(monkeypatch: pytest.MonkeyPatch
 
     assert settings.gemini_api_key is None
     assert settings.admin_token is None
+    assert settings.cors_origin_list() == ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 
 def test_whitespace_only_secrets_normalized_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,6 +97,7 @@ def test_whitespace_only_secrets_normalized_to_none(monkeypatch: pytest.MonkeyPa
 
     assert settings.gemini_api_key is None
     assert settings.admin_token is None
+    assert settings.cors_origin_list() == ["http://localhost:3000", "http://127.0.0.1:3000"]
 
 
 @pytest.mark.parametrize(
@@ -130,3 +134,13 @@ def test_rerank_model_none_and_blank_normalized(
     settings = Settings(_env_file=None)
     assert settings.rerank_model is None
     assert Settings(_env_file=None, rerank_model="").rerank_model is None
+
+
+def test_cors_origins_env_override_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_settings_env(monkeypatch)
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        " https://a.example/ , https://b.example , https://a.example , ",
+    )
+    settings = Settings(_env_file=None)
+    assert settings.cors_origin_list() == ["https://a.example", "https://b.example"]

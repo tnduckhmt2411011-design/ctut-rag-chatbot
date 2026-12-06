@@ -1,15 +1,16 @@
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from ctut_rag._validation import require_int
 from ctut_rag.generation.guardrails import (
     CHITCHAT_REPLY,
     PERSONAL_LOOKUP_REPLY,
     PROMPT_INJECTION_REPLY,
+    Intent,
     classify_intent,
     is_prompt_injection,
     sanitize_context,
@@ -116,6 +117,16 @@ class Answer:
     refused: bool
 
 
+@dataclass(slots=True)
+class _PreparedTurn:
+    """Intermediate validated, retrieved, and sanitized state shared by answer & stream_answer."""
+
+    early_answer: Answer | None = None
+    intent: Intent | None = None
+    prompt_chunks: list[RetrievedChunk] = None  # type: ignore[assignment]
+    messages: list[Message] = None  # type: ignore[assignment]
+
+
 def _parse_safe_int(token: str) -> int | None:
     stripped = token.strip()
     if not stripped:
@@ -202,6 +213,14 @@ def _chunk_to_source(chunk: Chunk, *, cited: bool) -> Source:
     )
 
 
+def _build_sources(answer_text: str, prompt_chunks: list[RetrievedChunk]) -> list[Source]:
+    cited_set = set(extract_cited_indices(answer_text, max_index=len(prompt_chunks)))
+    return [
+        _chunk_to_source(item.chunk, cited=(idx in cited_set))
+        for idx, item in enumerate(prompt_chunks, start=1)
+    ]
+
+
 class RagPipeline:
     """End-to-end RAG orchestrator: retrieve → optional rerank → threshold → generate → cite."""
 
@@ -275,13 +294,14 @@ class RagPipeline:
                 cleaned_history.append(Message(role="assistant", content=sanitized_a))
         return cleaned_history
 
-    def answer(
+    def _prepare_turn(
         self,
         question: str,
+        *,
         history: list[Message] | None = None,
         cohort: int | None = None,
-    ) -> Answer:
-        """Answer a student question grounded in retrieved CTUT documents, or refuse cleanly."""
+    ) -> _PreparedTurn:
+        """Execute steps 1–7 of the fixed RAG pipeline and return messages or early refusal."""
         if cohort is not None:
             require_int(cohort, name="cohort")
 
@@ -289,17 +309,28 @@ class RagPipeline:
         if not cleaned:
             raise ValueError("Câu hỏi không được rỗng.")
 
-        intent = None
+        intent: Intent | None = None
         if self.enable_guardrails:
             if is_prompt_injection(cleaned):
-                return Answer(text=PROMPT_INJECTION_REPLY, sources=[], refused=True)
+                return _PreparedTurn(
+                    early_answer=Answer(text=PROMPT_INJECTION_REPLY, sources=[], refused=True)
+                )
             intent = classify_intent(cleaned)
             if intent == "personal_lookup":
-                return Answer(text=PERSONAL_LOOKUP_REPLY, sources=[], refused=True)
+                return _PreparedTurn(
+                    early_answer=Answer(text=PERSONAL_LOOKUP_REPLY, sources=[], refused=True),
+                    intent=intent,
+                )
             if intent == "out_of_scope":
-                return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+                return _PreparedTurn(
+                    early_answer=Answer(text=REFUSAL_TEXT, sources=[], refused=True),
+                    intent=intent,
+                )
             if intent == "chitchat":
-                return Answer(text=CHITCHAT_REPLY, sources=[], refused=False)
+                return _PreparedTurn(
+                    early_answer=Answer(text=CHITCHAT_REPLY, sources=[], refused=False),
+                    intent=intent,
+                )
 
         safe_history = self._filter_safe_history(history)
         expanded = (
@@ -312,15 +343,15 @@ class RagPipeline:
         else:
             retrieval_query = expanded
 
-        if self.reranker is not None:
-            fetch_k = max(self.rerank_candidates, self.top_k)
-        else:
-            fetch_k = self.top_k
+        fetch_k = max(self.rerank_candidates, self.top_k) if self.reranker else self.top_k
         retrieved = self.retriever.retrieve(retrieval_query, k=fetch_k, cohort=cohort)
         allow_calc_without_threshold = intent == "calc" and self.rules is not None
         if not retrieved:
             if not allow_calc_without_threshold:
-                return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+                return _PreparedTurn(
+                    early_answer=Answer(text=REFUSAL_TEXT, sources=[], refused=True),
+                    intent=intent,
+                )
             selected: list[RetrievedChunk] = []
         else:
             if self.reranker is not None:
@@ -331,14 +362,20 @@ class RagPipeline:
 
             if not selected:
                 if not allow_calc_without_threshold:
-                    return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+                    return _PreparedTurn(
+                        early_answer=Answer(text=REFUSAL_TEXT, sources=[], refused=True),
+                        intent=intent,
+                    )
             else:
                 best_score = max(
                     (item.score for item in selected if math.isfinite(item.score)),
                     default=float("-inf"),
                 )
                 if best_score < self.min_score and not allow_calc_without_threshold:
-                    return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+                    return _PreparedTurn(
+                        early_answer=Answer(text=REFUSAL_TEXT, sources=[], refused=True),
+                        intent=intent,
+                    )
 
         prompt_chunks = (
             [
@@ -351,19 +388,80 @@ class RagPipeline:
             if self.enable_guardrails
             else selected
         )
-
         messages = build_messages(cleaned, prompt_chunks, history=safe_history, cohort=cohort)
-        response = self._generate_with_tools(messages)
+        return _PreparedTurn(
+            early_answer=None,
+            intent=intent,
+            prompt_chunks=prompt_chunks,
+            messages=messages,
+        )
+
+    def answer(
+        self,
+        question: str,
+        history: list[Message] | None = None,
+        cohort: int | None = None,
+    ) -> Answer:
+        """Answer a student question grounded in retrieved CTUT documents, or refuse cleanly."""
+        prep = self._prepare_turn(question, history=history, cohort=cohort)
+        if prep.early_answer is not None:
+            return prep.early_answer
+
+        response = self._generate_with_tools(prep.messages)
         answer_text = response.text.strip()
         if not answer_text:
             raise LLMError("LLM trả về phản hồi rỗng.")
 
-        cited_set = set(extract_cited_indices(answer_text, max_index=len(prompt_chunks)))
-        sources = [
-            _chunk_to_source(item.chunk, cited=(idx in cited_set))
-            for idx, item in enumerate(prompt_chunks, start=1)
-        ]
+        sources = _build_sources(answer_text, prep.prompt_chunks)
         return Answer(text=answer_text, sources=sources, refused=False)
+
+    def stream_answer(
+        self,
+        question: str,
+        history: list[Message] | None = None,
+        cohort: int | None = None,
+    ) -> Iterator[tuple[str, Any]]:
+        """Yield ``token``, ``sources``, and final ``done`` events for one question."""
+        prep = self._prepare_turn(question, history=history, cohort=cohort)
+        if prep.early_answer is not None:
+            yield ("token", prep.early_answer.text)
+            yield ("sources", list(prep.early_answer.sources))
+            yield ("done", prep.early_answer)
+            return
+
+        if self.rules is not None and (prep.intent == "calc" or not self.enable_guardrails):
+            response = self._generate_with_tools(prep.messages)
+            answer_text = response.text.strip()
+            if not answer_text:
+                raise LLMError("LLM trả về phản hồi rỗng.")
+            sources = _build_sources(answer_text, prep.prompt_chunks)
+            yield ("token", answer_text)
+            yield ("sources", sources)
+            yield ("done", Answer(text=answer_text, sources=sources, refused=False))
+            return
+
+        parts: list[str] = []
+        pending_ws: list[str] = []
+        saw_visible_text = False
+        for chunk in self.llm.stream(prep.messages):
+            if not chunk:
+                continue
+            parts.append(chunk)
+            if not saw_visible_text:
+                pending_ws.append(chunk)
+                if chunk.strip():
+                    saw_visible_text = True
+                    yield ("token", "".join(pending_ws))
+                    pending_ws.clear()
+            else:
+                yield ("token", chunk)
+
+        answer_text = "".join(parts).strip()
+        if not answer_text:
+            raise LLMError("LLM trả về phản hồi rỗng.")
+        sources = _build_sources(answer_text, prep.prompt_chunks)
+        yield ("sources", sources)
+        yield ("done", Answer(text=answer_text, sources=sources, refused=False))
 
     def _generate_with_tools(self, messages: list[Message]) -> LLMResponse:
         if self.rules is None:
