@@ -1,3 +1,12 @@
+from ctut_rag.generation.guardrails import (
+    CHITCHAT_REPLY,
+    PERSONAL_LOOKUP_REPLY,
+    PROMPT_INJECTION_REPLY,
+    Intent,
+    classify_intent,
+    is_prompt_injection,
+    sanitize_context,
+)
 from ctut_rag.generation.pipeline import (
     Answer,
     DenseRetriever,
@@ -21,7 +30,11 @@ from ctut_rag.generation.rewrite import (
 
 __all__ = [
     "Answer",
+    "CHITCHAT_REPLY",
     "DenseRetriever",
+    "Intent",
+    "PERSONAL_LOOKUP_REPLY",
+    "PROMPT_INJECTION_REPLY",
     "REFUSAL_TEXT",
     "RagPipeline",
     "Reranker",
@@ -29,9 +42,12 @@ __all__ = [
     "SYSTEM_PROMPT",
     "Source",
     "build_messages",
+    "classify_intent",
     "expand_abbreviations",
     "extract_cited_indices",
     "format_context",
+    "is_prompt_injection",
     "load_abbreviations",
     "rewrite_query",
+    "sanitize_context",
 ]

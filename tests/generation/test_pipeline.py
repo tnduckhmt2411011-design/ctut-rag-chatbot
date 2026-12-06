@@ -234,11 +234,12 @@ def test_refuses_when_top_score_below_min_score() -> None:
     llm = FakeLLM(reply="Không bao giờ được gọi.")
     pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
 
-    answer = pipeline.answer("Mật khẩu wifi ký túc xá là gì?")
+    answer = pipeline.answer("Quy định chuyển đổi tín chỉ song ngành tại CTUT?")
 
     assert answer.refused is True
     assert answer.text == REFUSAL_TEXT
     assert answer.sources == []
+    assert len(retriever.calls) == 1
     assert llm.calls == []
 
 

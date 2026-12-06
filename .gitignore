@@ -16,6 +16,7 @@ build/
 data/raw/
 data/processed/
 data/index/
+data/logs/
 data/feedback.jsonl
 
 # Eval intermediate caches & outputs
