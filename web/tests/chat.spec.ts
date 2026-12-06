@@ -374,3 +374,159 @@ test("handles_crlf_split_across_sse_chunks", async ({ page }) => {
   await expect(page.getByText("Xin chào!")).toBeVisible();
   await expect(page.getByRole("button", { name: "Hữu ích" })).toBeVisible();
 });
+
+test("renders_markdown_tables_lists_and_inline_citation_opens_drawer", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.route("**/chat/stream", async (route) => {
+    const mdText = [
+      "### Xếp loại học bổng KKHT",
+      "",
+      "Sinh viên đạt **mức Giỏi** theo [1] (bỏ qua [99]) và không bấm [link](javascript:alert(1)).",
+      "",
+      "- Đăng ký tối thiểu 12 tín chỉ [2]",
+      "- Không có môn dưới 5.0",
+      "",
+      "| Mức | GPA | ĐRL |",
+      "| --- | --- | --- |",
+      "| Xuất sắc | 3.60 | 90 |",
+      "| Giỏi | 3.20 | 80 |",
+    ].join("\n");
+
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: mdText } },
+        {
+          event: "sources",
+          data: {
+            sources: [
+              {
+                doc_id: "hb-447",
+                title: "Quy chế đào tạo trình độ đại học 2025",
+                article: "Điều 2",
+                page: 2,
+                source_url: "https://ctuet.edu.vn/hb-447.pdf",
+                snippet: "Sinh viên học kỳ chính đăng ký tối thiểu 12 tín chỉ.",
+                cited: true,
+              },
+              {
+                doc_id: "rl-342",
+                title: "Hướng dẫn đánh giá rèn luyện 2025",
+                article: "Điều 9",
+                page: 5,
+                source_url: "https://ctuet.edu.vn/rl-342.pdf",
+                snippet: "Điểm rèn luyện từ 80 đến 89 đạt loại Tốt.",
+                cited: true,
+              },
+            ],
+          },
+        },
+        {
+          event: "done",
+          data: { session_id: "sess-md", message_id: "msg-md", refused: false },
+        },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Học bổng KKHT xét thế nào?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByRole("heading", { name: "Xếp loại học bổng KKHT" })).toBeVisible();
+  await expect(page.locator(".md-table")).toBeVisible();
+  await expect(page.locator(".md-table tbody tr")).toHaveCount(2);
+  await expect(page.locator(".md-list li")).toHaveCount(2);
+  await expect(page.locator(".md-content a")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /\[99\]/ })).toHaveCount(0);
+
+  // Source chip selector stays unambiguous vs inline [1]
+  await expect(page.getByRole("button", { name: /Quy chế đào tạo trình độ đại học 2025/ })).toBeVisible();
+
+  const inlineBtn = page.getByRole("button", { name: "Xem nguồn [1]" });
+  await inlineBtn.click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("hb-447");
+
+  await dialog.getByRole("button", { name: "Nguồn [2]" }).click();
+  await expect(dialog).toContainText("rl-342");
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(inlineBtn).toBeFocused();
+
+  // Re-open drawer, switch tab -> auto-closes; switch back -> thread persists
+  await inlineBtn.click();
+  await expect(dialog).toBeVisible();
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await expect(dialog).toBeHidden();
+  await page.getByRole("tab", { name: "Hỏi đáp quy chế" }).click();
+  await expect(page.getByRole("heading", { name: "Xếp loại học bổng KKHT" })).toBeVisible();
+});
+
+test("sidebar_topic_prefills_composer_without_sending", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  let streamCalls = 0;
+  await page.route("**/chat/stream", async (route) => {
+    streamCalls += 1;
+    await route.abort();
+  });
+
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await page.locator(".sidebar-topics").getByRole("button", { name: /Học bổng KKHT/ }).click();
+
+  await expect(page.locator("#panel-chat")).toBeVisible();
+  const input = page.getByLabel("Câu hỏi của bạn");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(/học bổng/i);
+  expect(streamCalls).toBe(0);
+});
+
+test("pre_token_stream_error_rolls_back_and_restores_question", async ({ page }) => {
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 503,
+      contentType: "application/json",
+      body: JSON.stringify({ detail: "Hệ thống đang quá tải, vui lòng thử lại sau." }),
+    });
+  });
+
+  await page.goto("/");
+  const input = page.getByLabel("Câu hỏi của bạn");
+  await input.fill("Quy chế đóng học phí?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.locator(".error-banner")).toContainText("Hệ thống đang quá tải");
+  await expect(input).toHaveValue("Quy chế đóng học phí?");
+  await expect(page.locator(".msg-row")).toHaveCount(0);
+});
+
+test("ime_composing_enter_does_not_submit_chat", async ({ page }) => {
+  let streamCalls = 0;
+  await page.route("**/chat/stream", async (route) => {
+    streamCalls += 1;
+    await route.abort();
+  });
+
+  await page.goto("/");
+  const input = page.getByLabel("Câu hỏi của bạn");
+  await input.fill("Tiếng Việt");
+  await input.evaluate((el) => {
+    el.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        isComposing: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+
+  await expect(input).toHaveValue("Tiếng Việt");
+  expect(streamCalls).toBe(0);
+});
+

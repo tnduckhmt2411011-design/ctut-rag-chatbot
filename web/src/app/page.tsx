@@ -39,7 +39,10 @@ export default function HomePage() {
             className="tab-panel"
             hidden={activeTab !== "chat"}
           >
-            <ChatWindow />
+            <ChatWindow
+              isActive={activeTab === "chat"}
+              externalDraft={draftRequest}
+            />
           </div>
           <div
             id="panel-calc"
