@@ -28,6 +28,7 @@
 - Bản local chạy bằng Ollama trên CPU nên **chậm**: chạy eval local trên tập con (xem Task 15). Latency local ghi kèm cấu hình máy và **không so trực tiếp** với API.
 - Các con số KPI, tên model và ước lượng tài nguyên trong spec/plan là **mục tiêu/gợi ý cần kiểm chứng**; KPI chốt lại sau baseline (Task 8).
 - Quy tắc quy chế (thang điểm, ngưỡng học bổng, từ viết tắt) nằm trong `rules/*.yaml`, không hard-code và **không dùng giá trị mặc định suy đoán**. Mọi mục trong `rules/grading.yaml` và `rules/abbreviations.yaml` bắt buộc ghi rõ `source_doc_id`, `article` (Điều/Khoản) và `cohort_applicable` truy về file trong `data/raw/`; mục nào chưa có văn bản phải ghi `"chưa có trong tài liệu"` và hàm tính từ chối tính (`RuleNotVerifiedError`). Dữ liệu số ở Task 11–12 chỉ được dùng làm fixture giả lập trong `tests/`.
+  - **Khóa/ngành quy chế tính điểm áp dụng (đối chiếu Task 11 trên `data/raw/`):** Đại học chính quy CTUT — khóa tuyển sinh từ **2025 trở đi** theo **QĐ 336/QĐ-ĐHKTCN ngày 03/04/2025** (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin`, Điều 2 khoản 4 điểm g, Điều 8 khoản 3–4, Điều 9 khoản 1–4); cùng thang điểm quy đổi (`A+ = 4.0`, `A = 3.8`, `B+ = 3.5`...) và xếp loại với khóa **2021–2024** theo **QĐ 400/QĐ-ĐHKTCN ngày 01/09/2021** (`qc-quyet-dinh-ve-viec-ban-hanh-quy-che-dao-tao-trin-2`, Điều 2, 9, 10). Công cụ tính điểm chỉ hỗ trợ hệ đại học chính quy theo các quy chế này và UI hiển thị rõ phạm vi áp dụng.
 - LLM không tự tính số học; mọi phép tính qua `ctut_rag.tools`.
 - Mọi lần gọi LLM qua `LLMClient` (Task 6) để đổi Gemini ↔ Ollama không sửa pipeline.
 - Câu trả lời phải có trích dẫn; không có nguồn đủ điểm → từ chối bằng `REFUSAL_TEXT`.
@@ -320,12 +321,12 @@ docs/prd.md  docs/report.md  docs/demo-script.md  docs/roadmap-scrum-12-weeks.md
   - `compute_gpa(courses: list[Course], rules: GradingRules) -> GpaResult`
   - `InvalidInputError(ValueError)`, `RuleNotVerifiedError(ValueError)`
 
-- [ ] **Step 1:** **Điều kiện vào task:** mốc Task 8 Step 7 đã qua. Đối chiếu quy chế CTUT trong `data/raw`, điền `rules/grading.yaml` và bắt buộc ghi rõ `source_doc_id`, `article` (Điều/Khoản) và `cohort_applicable` truy về file trong `data/raw/`. Ghi **khóa/ngành quy chế áp dụng** vào Global Constraints; công cụ chỉ hỗ trợ khóa đó và UI hiển thị rõ điều này. Nếu không có văn bản trong `data/raw/`, ghi `"chưa có trong tài liệu"` (`verified: false`) và **tuyệt đối không điền thang điểm giả định**.
-- [ ] **Step 2: Viết test lỗi** (**mọi số liệu thang điểm trong test dưới đây là dữ liệu giả lập trong `tests/` để kiểm chứng toán học**, không đại diện quy chế CTUT thật; nếu quy chế CTUT trong `data/raw/` có ví dụ mẫu thì bổ sung thêm test đối chiếu trực tiếp): `test_score_to_grade_boundaries`, `test_gpa_weighted_by_credits`, `test_condition_courses_excluded` (vẫn có trong breakdown), `test_retake_highest_policy`, `test_retake_latest_policy`, `test_unverified_rule_raises_error` (khi YAML có `"chưa có trong tài liệu"` hoặc `verified=false` → raise `RuleNotVerifiedError`), `test_invalid_input_rejected` (`score10=10.5`, `-1`, `credits=0`, danh sách rỗng → `InvalidInputError` thông điệp tiếng Việt nêu môn sai), `test_classification_label`.
-- [ ] **Step 3:** Chạy → FAIL.
-- [ ] **Step 4:** Implement thuần Python, không gọi LLM, không I/O ngoài `load_rules`.
-- [ ] **Step 5:** `pytest tests/tools/test_gpa.py -v` → PASS.
-- [ ] **Step 6: Commit** `feat: deterministic gpa calculator driven by rules yaml`.
+- [x] **Step 1:** **Điều kiện vào task:** mốc Task 8 Step 7 đã qua. Đối chiếu quy chế CTUT trong `data/raw`, điền `rules/grading.yaml` và bắt buộc ghi rõ `source_doc_id`, `article` (Điều/Khoản) và `cohort_applicable` truy về file trong `data/raw/`. Ghi **khóa/ngành quy chế áp dụng** vào Global Constraints; công cụ chỉ hỗ trợ khóa đó và UI hiển thị rõ điều này. Nếu không có văn bản trong `data/raw/`, ghi `"chưa có trong tài liệu"` (`verified: false`) và **tuyệt đối không điền thang điểm giả định**. *(Pivot Gate Task 9 đã vượt `65.52% >= 60%`, Task 10 nâng lên `71.26%`; đối chiếu trực tiếp ảnh PDF QĐ 336/2025 và QĐ 400/2021 — xác nhận thang điểm đặc thù CTUT `A = 3.8`, `A+ = 4.0`, làm tròn điểm học phần 1 chữ số thập phân & GPA 2 chữ số thập phân.)*
+- [x] **Step 2: Viết test lỗi** (**mọi số liệu thang điểm trong test dưới đây là dữ liệu giả lập trong `tests/` để kiểm chứng toán học**, không đại diện quy chế CTUT thật; nếu quy chế CTUT trong `data/raw/` có ví dụ mẫu thì bổ sung thêm test đối chiếu trực tiếp): `test_score_to_grade_boundaries`, `test_gpa_weighted_by_credits`, `test_condition_courses_excluded` (vẫn có trong breakdown), `test_retake_highest_policy`, `test_retake_latest_policy`, `test_unverified_rule_raises_error` (khi YAML có `"chưa có trong tài liệu"` hoặc `verified=false` → raise `RuleNotVerifiedError`), `test_invalid_input_rejected` (`score10=10.5`, `-1`, `credits=0`, danh sách rỗng → `InvalidInputError` thông điệp tiếng Việt nêu môn sai), `test_classification_label`.
+- [x] **Step 3:** Chạy → FAIL.
+- [x] **Step 4:** Implement thuần Python, không gọi LLM, không I/O ngoài `load_rules`.
+- [x] **Step 5:** `pytest tests/tools/test_gpa.py -v` → PASS.
+- [x] **Step 6: Commit** `feat: deterministic gpa calculator driven by rules yaml`.
 
 ---
 
