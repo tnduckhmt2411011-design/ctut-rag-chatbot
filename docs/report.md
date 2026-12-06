@@ -377,7 +377,7 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
      - `out_of_scope` trả `REFUSAL_TEXT` (`refused=True`, `0` LLM); `chitchat` chào hỏi ngắn gọn (`refused=False`, `0` LLM).
      - Cho phép `intent == "calc"` khi đã nạp `rules` đi tiếp tới vòng function calling dù ngữ cảnh tài liệu dưới `min_score` (giúp không từ chối nhầm câu tính điểm thuần túy như `dev-calc-05`).
   3. Mở rộng viết tắt + viết lại câu hỏi đa lượt → 4–5. Hybrid search + Rerank → 6. Ngưỡng `min_score=0.05`.
-  4. `sanitize_context()` lọc câu/dòng mang chỉ thị tiêm lệnh khỏi bản sao các chunk truy xuất **trước** `build_messages()`, kết hợp Quy tắc 8 trong `SYSTEM_PROMPT` coi ngữ cảnh và câu hỏi là dữ liệu không đáng tin cậy.
+  7. `sanitize_context()` (chuẩn hóa + lọc cả câu/mệnh đề/comment HTML/block chỉ thị nhiều dòng) làm sạch bản sao các chunk truy xuất **trước** `build_messages()` và `Source.snippet`, không lưu lượt prompt injection vào `SessionStore`, kết hợp lọc lịch sử và Quy tắc 8 trong `SYSTEM_PROMPT`.
 - **Bảo vệ quyền riêng tư khi ghi log (`src/ctut_rag/api/{safe_logging.py,schemas.py,main.py}`):**
   - `redact_for_log()` che email (`[REDACTED_EMAIL]`), số điện thoại Việt Nam (`[REDACTED_PHONE]`), MSSV / chuỗi ID 7–12 chữ số (`[REDACTED_ID]`, bảo toàn số hiệu văn bản như `QĐ 336/2025`), và số đứng cạnh `điểm`/`tín chỉ`/`GPA`/`ĐRL`/`score10`/`credits` (`[REDACTED_NUM]`).
   - `log_event()` từ chối (`ValueError`) nếu payload chứa khóa `tool_arguments` ở bất kỳ độ sâu nào, và chỉ ghi JSONL khi **cả** `Settings.log_consent=True` **lẫn** `request.consent=True` (tuyệt đối giữ mặc định `false`); `RequestValidationError` 422 tiếp tục tước `input`/`ctx` khỏi response và log.

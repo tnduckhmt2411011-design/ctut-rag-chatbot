@@ -1,3 +1,4 @@
+import ipaddress
 import math
 import threading
 import time
@@ -11,11 +12,13 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from ctut_rag._validation import require_int
 from ctut_rag.api.safe_logging import log_event
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.api.session import SessionStore
 from ctut_rag.api.tools_router import router as tools_router
 from ctut_rag.config import Settings
+from ctut_rag.generation.guardrails import PROMPT_INJECTION_REPLY
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
 from ctut_rag.generation.rewrite import load_abbreviations
 from ctut_rag.llm.base import LLMError, Message, make_client
@@ -55,6 +58,8 @@ class RateLimiter:
             or window_seconds <= 0
         ):
             raise ValueError("window_seconds phải là số thực > 0.")
+        if require_int(max_keys, name="max_keys") < 1:
+            raise ValueError("max_keys phải >= 1.")
         self.max_requests = max_requests
         self.window_seconds = float(window_seconds)
         self._clock = clock
@@ -87,13 +92,19 @@ class RateLimiter:
 
 
 def _resolve_client_ip(request: Request, *, trust_proxy: bool) -> str:
-    """Extract client IP, reading X-Forwarded-For ONLY when ``trust_proxy`` is enabled."""
+    """Extract validated client IP, reading X-Forwarded-For ONLY when edge proxy is trusted."""
     if trust_proxy:
+        # Edge proxy must overwrite/strip spoofed X-Forwarded-For before forwarding.
         forwarded = request.headers.get("x-forwarded-for")
         if forwarded:
-            first = forwarded.split(",", 1)[0].strip()
-            if first:
-                return first
+            for token in forwarded.split(","):
+                candidate = token.strip()
+                if not candidate:
+                    continue
+                try:
+                    return str(ipaddress.ip_address(candidate))
+                except ValueError:
+                    continue
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -310,26 +321,36 @@ def create_app(
             history=history,
             cohort=payload.cohort,
         )
-        active_session_id = store.record_turn(
-            reused_sid,
-            [
-                Message(role="user", content=payload.question),
-                Message(role="assistant", content=result.text),
-            ],
-        )
+        # Never persist blocked prompt-injection text into session history so subsequent
+        # turns remain isolated from attacker instructions.
+        if result.text == PROMPT_INJECTION_REPLY:
+            active_session_id = reused_sid if reused_sid is not None else store.new_session()
+        else:
+            active_session_id = store.record_turn(
+                reused_sid,
+                [
+                    Message(role="user", content=payload.question),
+                    Message(role="assistant", content=result.text),
+                ],
+            )
         runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
         event_log_path: Path | None = getattr(request.app.state, "log_path", None)
-        log_event(
-            {
-                "endpoint": "/chat",
-                "question": payload.question,
-                "refused": result.refused,
-                "cohort": payload.cohort,
-            },
-            settings=runtime_cfg,
-            consent=payload.consent,
-            log_path=event_log_path,
-        )
+        try:
+            log_event(
+                {
+                    "endpoint": "/chat",
+                    "question": "[BLOCKED_INJECTION]"
+                    if result.text == PROMPT_INJECTION_REPLY
+                    else payload.question,
+                    "refused": result.refused,
+                    "cohort": payload.cohort,
+                },
+                settings=runtime_cfg,
+                consent=payload.consent,
+                log_path=event_log_path,
+            )
+        except OSError:
+            pass
         return ChatResponse(
             answer=result.text,
             sources=[

@@ -1,7 +1,8 @@
 import json
 import re
 import threading
-from collections.abc import Mapping, Sequence
+import unicodedata
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -14,18 +15,29 @@ _LOG_LOCK = threading.Lock()
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\w)(?:\+84|0)(?:[\s.\-]?\d){8,10}(?!\w)")
 _MSSV_RE = re.compile(
-    r"(?i)\b(?:mssv|ma\s*sv|mã\s*sv|mã\s*sinh\s*viên)\s*[:#\-]?\s*[A-Za-z0-9\-]{4,16}\b"
+    r"(?i)\b(?:mssv|mã\s*sv|ma\s*sv|mã\s*số\s*sinh\s*viên|ma\s*so\s*sinh\s*vien|"
+    r"mã\s*sinh\s*viên|ma\s*sinh\s*vien)"
+    r"(?:\s+(?:của\s+)?(?:em|tôi|mình|sv|sinh\s+viên))?"
+    r"(?:\s*(?:[:=#\-]|\blà\b))?\s*"
+    r"(?=[A-Za-z0-9\-]*\d)[A-Za-z0-9\-]{4,16}\b"
 )
 _STANDALONE_ID_RE = re.compile(r"(?<![\w/\-\.])\d{7,12}(?![\w/\-\.])")
 _GRADE_PREFIX_RE = re.compile(
-    r"(?i)(\b(?:điểm(?:\s+(?:thi|rèn\s+luyện|tổng\s+kết|trung\s+bình))?|"
-    r"diem(?:\s+(?:thi|ren\s+luyen|tong\s+ket|trung\s+binh))?|"
+    r"(?i)(\b(?:"
+    r"điểm(?:\s+(?:trung\s+bình(?:\s+(?:học\s+kỳ|tích\s+lũy))?|thi(?:\s+(?:lần\s+\d+|kết\s+thúc))?|"
+    r"rèn\s+luyện|tổng\s+kết|môn(?:\s+[^\W\d_]+){1,4})?)?|"
+    r"diem(?:\s+(?:trung\s+binh(?:\s+(?:hoc\s+ky|tich\s+luy))?|thi(?:\s+(?:lan\s+\d+|ket\s+thuc))?|"
+    r"ren\s+luyen|tong\s+ket|mon(?:\s+[^\W\d_]+){1,4})?)?|"
     r"gpa4?|đtb(?:tl|hk)?|dtbtl|dtbhk|đrl|drl|tín\s+chỉ|tin\s+chi|"
-    r"score10|score|point4|credits?|conduct_score|semester_credits|attempt)"
-    r"\s*[:=\-]?\s*)([-+]?\d+(?:[.,]\d+)?)(?!\w)"
+    r"score10|score|point4|credits?|conduct_score|semester_credits|attempt"
+    r")(?:\s*(?:[:=\-]|là|đạt|được|la|dat|duoc))?\s*)([-+]?\d+(?:[.,]\d+)?)(?!\w)"
 )
 _GRADE_POSTFIX_RE = re.compile(
     r"(?i)(?<![\w/\-.])([-+]?\d+(?:[.,]\d+)?)(\s*(?:điểm|diem|tín\s+chỉ|tin\s+chi|tc|credits?|đrl|drl))\b"
+)
+_TC_FOLLOWED_SCORE_RE = re.compile(
+    r"(?i)(\b\d+\s*(?:tín\s+chỉ|tin\s+chi|tc)\b(?:\s*[,;:\-]|\s+(?:đạt|được|la|là|duoc|dat))?\s*)"
+    r"([-+]?\d+(?:[.,]\d+)?)(?!\w)"
 )
 
 
@@ -33,10 +45,12 @@ def redact_for_log(text: str) -> str:
     """Redact emails, phone numbers, student IDs, and numbers next to grade/credit labels."""
     if not text:
         return ""
-    masked = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+    normalized = unicodedata.normalize("NFC", text)
+    masked = _EMAIL_RE.sub("[REDACTED_EMAIL]", normalized)
     masked = _PHONE_RE.sub("[REDACTED_PHONE]", masked)
     masked = _MSSV_RE.sub("[REDACTED_ID]", masked)
     masked = _STANDALONE_ID_RE.sub("[REDACTED_ID]", masked)
+    masked = _TC_FOLLOWED_SCORE_RE.sub(r"\1[REDACTED_NUM]", masked)
     masked = _GRADE_POSTFIX_RE.sub(r"[REDACTED_NUM]\2", masked)
     masked = _GRADE_PREFIX_RE.sub(r"\1[REDACTED_NUM]", masked)
     return masked
@@ -49,22 +63,30 @@ def _contains_forbidden_key(obj: Any) -> bool:
                 return True
             if _contains_forbidden_key(v):
                 return True
-    elif isinstance(obj, Sequence) and not isinstance(obj, (str, bytes, bytearray)):
-        return any(_contains_forbidden_key(item) for item in obj)
+    elif isinstance(obj, Collection) and not isinstance(obj, (str, bytes, bytearray)):
+        for item in obj:
+            if isinstance(item, str) and item.strip().casefold() == _FORBIDDEN_KEY:
+                return True
+            if _contains_forbidden_key(item):
+                return True
     return False
 
 
 def _redact_value(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
     if isinstance(value, str):
         return redact_for_log(value)
     if isinstance(value, Mapping):
         return {
-            (redact_for_log(k) if isinstance(k, str) else k): _redact_value(v)
+            (redact_for_log(k) if isinstance(k, str) else redact_for_log(str(k))): _redact_value(
+                v
+            )
             for k, v in value.items()
         }
-    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+    if isinstance(value, Collection) and not isinstance(value, (str, bytes, bytearray)):
         return [_redact_value(item) for item in value]
-    return value
+    return redact_for_log(str(value))
 
 
 def log_event(

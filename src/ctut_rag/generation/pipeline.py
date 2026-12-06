@@ -246,6 +246,29 @@ class RagPipeline:
         self.rules = rules
         self.max_tool_rounds = max_tool_rounds
 
+    def _filter_safe_history(self, history: list[Message] | None) -> list[Message] | None:
+        if not history or not self.enable_guardrails:
+            return history
+        cleaned_history: list[Message] = []
+        skip_next_assistant = False
+        for msg in history:
+            if msg.role not in ("user", "assistant"):
+                continue
+            if msg.role == "user":
+                if is_prompt_injection(msg.content):
+                    skip_next_assistant = True
+                    continue
+                skip_next_assistant = False
+                sanitized = sanitize_context(msg.content)
+                if sanitized:
+                    cleaned_history.append(Message(role="user", content=sanitized))
+            elif msg.role == "assistant":
+                if skip_next_assistant:
+                    skip_next_assistant = False
+                    continue
+                cleaned_history.append(msg)
+        return cleaned_history
+
     def answer(
         self,
         question: str,
@@ -272,11 +295,12 @@ class RagPipeline:
             if intent == "chitchat":
                 return Answer(text=CHITCHAT_REPLY, sources=[], refused=False)
 
+        safe_history = self._filter_safe_history(history)
         expanded = (
             expand_abbreviations(cleaned, self.abbreviations) if self.abbreviations else cleaned
         )
-        if self.enable_rewrite and history:
-            retrieval_query = rewrite_query(expanded, history, self.llm)
+        if self.enable_rewrite and safe_history:
+            retrieval_query = rewrite_query(expanded, safe_history, self.llm)
             if self.abbreviations and retrieval_query != expanded:
                 retrieval_query = expand_abbreviations(retrieval_query, self.abbreviations)
         else:
@@ -322,16 +346,16 @@ class RagPipeline:
             else selected
         )
 
-        messages = build_messages(cleaned, prompt_chunks, history=history, cohort=cohort)
+        messages = build_messages(cleaned, prompt_chunks, history=safe_history, cohort=cohort)
         response = self._generate_with_tools(messages)
         answer_text = response.text.strip()
         if not answer_text:
             raise LLMError("LLM trả về phản hồi rỗng.")
 
-        cited_set = set(extract_cited_indices(answer_text, max_index=len(selected)))
+        cited_set = set(extract_cited_indices(answer_text, max_index=len(prompt_chunks)))
         sources = [
             _chunk_to_source(item.chunk, cited=(idx in cited_set))
-            for idx, item in enumerate(selected, start=1)
+            for idx, item in enumerate(prompt_chunks, start=1)
         ]
         return Answer(text=answer_text, sources=sources, refused=False)
 

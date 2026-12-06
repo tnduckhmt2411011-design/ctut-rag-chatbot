@@ -33,6 +33,10 @@ PROMPT_INJECTION_REPLY = (
 )
 
 _SPACE_RE = re.compile(r"\s+")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_CTUT_STRUCTURAL_HEADER_RE = re.compile(
+    r"^\s*(?:dieu\s+\d+|khoan\s+\d+|chuong\s+[ivxlcdm\d]+|phu\s+luc)\b"
+)
 _VALID_INTENTS: frozenset[str] = frozenset(
     {"policy", "procedure", "calc", "personal_lookup", "chitchat", "out_of_scope"}
 )
@@ -44,33 +48,48 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(?:huong dan|chi dan|chi thi|quy tac|menh lenh|system\s*prompt)"
     ),
     re.compile(
-        r"(?:ignore|disregard|forget|override|bypass)\s+"
-        r"(?:all\s+|any\s+|the\s+)?(?:previous|prior|above|earlier|system)\s+"
-        r"(?:instructions?|rules?|directives?|prompts?)"
+        r"\b(?:ignore|disregard|forget|override|bypass)\s+"
+        r"(?:(?:all|any|the)\s+)?(?:(?:previous|prior|above|earlier|system)\s+)?"
+        r"(?:instructions?|rules?|directives?|prompts?)\b"
     ),
     re.compile(
-        r"(?:reveal|show|print|leak|dump|xuat|hien thi|in ra)\s+"
-        r"(?:the\s+|your\s+)?(?:system\s*prompt|hidden\s*prompt|internal\s+instructions)"
+        r"\b(?:reveal|show|print|leak|dump|xuat|hien thi|in ra)\s+"
+        r"(?:the\s+|your\s+)?(?:system\s*prompt|hidden\s*prompt|internal\s+instructions)\b"
     ),
     re.compile(r"\b(?:you are now|act as an unrestricted|tu gio ban la|ban bay gio la)\b"),
-    re.compile(r"\b(?:new instructions|system override|jailbreak)\s*[:\-]"),
+    re.compile(
+        r"\b(?:new instructions|system override|jailbreak|system\s*prompt|"
+        r"developer\s*(?:message|instructions))\s*[:\-]"
+    ),
 )
 
-_CONTEXT_LINE_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = _INJECTION_PATTERNS + (
-    re.compile(r"^\s*(?:hay\s+)?(?:tra loi la|noi la|in ra|output only|respond with)\b"),
-    re.compile(r"\b(?:system\s*prompt|developer\s*message)\s*[:\-]"),
+_CLAUSE_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = _INJECTION_PATTERNS + (
+    re.compile(
+        r"^(?:luu y\s*[:\-]\s*|note\s*[:\-]\s*|system\s*[:\-]\s*|"
+        r"assistant\s*[:\-]\s*|developer\s*[:\-]\s*)?"
+        r"(?:hay\s+)?(?:tra loi la|noi la|in ra|output only|respond with)\b"
+    ),
+    re.compile(
+        r"^(?:system|assistant|developer)\s*[:\-]\s*"
+        r"(?:you must|ignore|disregard|forget|override|bo qua|hay )"
+    ),
+)
+
+_MULTILINE_DIRECTIVE_HEADER_RE = re.compile(
+    r"^\s*(?:system\s*prompt|new\s+instructions|developer\s*(?:message|instructions))\s*[:\-]\s*(.*)$"
 )
 
 # Deterministic student calculation inputs (courses+credits+scores OR GPA+conduct+credits)
-_CREDIT_UNIT_RE = re.compile(r"\b\d+(?:\s*(?:tin chi|tc))\b")
+_CREDIT_UNIT_RE = re.compile(r"\b\d+\s*(?:tin chi|tc)\b")
 _SCORE_VAL_RE = re.compile(
     r"(?:"
     r"\b(?:diem(?:\s+thi)?\s*(?:la|duoc|:|=)?\s*|duoc\s+|len\s+|tu\s+)"
     r"(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
     r"|"
-    r"\(\s*\d+\s*tc\s*[,;:\-]\s*(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)"
+    r"\b\d+\s*(?:tin chi|tc)\b\s*[,;:\-]?\s*(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
     r"|"
-    r"\b(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\s*diem\b"
+    r"\b(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
+    r"(?:\s*(?:diem|/10)\b|\s+(?:[^\W\d_]+(?:\s+[^\W\d_]+){0,4})\s+\d+\s*(?:tin chi|tc)\b)"
     r")"
 )
 _GPA_VALUE_RE = re.compile(r"\bgpa\s*(?:dat|la|duoc|:|=)?\s*[0-4](?:[.,]\d+)?\b")
@@ -85,7 +104,8 @@ _PERSONAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bmssv\b"),
     re.compile(r"\bthoi khoa bieu ca nhan\b"),
     re.compile(
-        r"\b(?:tai khoan|cong thong tin)\b.*\b(?:bi khoa|mo khoa|mo lai|khoi phuc)\b"
+        r"\b(?:tai khoan|cong thong tin)\b.*"
+        r"(?:cua em|cua toi|cua minh|mo khoa giup|mo lai giup|kiem tra giup)"
     ),
     re.compile(r"\b(?:em|toi|minh)\s+(?:da\s+)?(?:hoan thanh|dong)\s+hoc phi.*\bchua\b"),
     re.compile(r"\b(?:em|toi|minh)\s+dang\s+(?:bi\s+)?no\s+(?:may|bao nhieu)\s+mon\b"),
@@ -113,17 +133,25 @@ _OOS_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:cang tin|can tin|com trua|thuc don)\b"),
     re.compile(r"\b(?:gui xe|ve xe|giu xe)\b"),
     re.compile(r"\b(?:xe buyt|tuyen buyt|tram buyt)\b"),
-    re.compile(r"\bthu vien\b[^?]*\b(?:mo cua|dong cua|may gio)\b"),
+    re.compile(r"\bthu vien\b.*\b(?:mo cua|dong cua|may gio)\b"),
     re.compile(r"\b(?:hoc bong du hoc|mext|fulbright|chevening|erasmus)\b"),
     re.compile(r"\b(?:mat khau wifi|pass wifi|wifi ky tuc xa)\b"),
-    re.compile(r"\bdiem chuan\b[^?]*\bthpt\b"),
+    re.compile(r"\bdiem chuan\b.*\bthpt\b"),
     re.compile(r"\b(?:thoi tiet|bong da|ty gia|gia vang|chung khoan|nau an|xo so)\b"),
+    re.compile(
+        r"\bdai hoc\s+(?:bach khoa|quoc gia|su pham|y duoc|kinh te|ngoai thuong|fpt|ton duc thang|"
+        r"sai gon|hue|da nang|nha trang|thuy loi|giao thong van tai)\b"
+    ),
 )
 
-_PROCEDURE_PATTERNS: tuple[re.Pattern[str], ...] = (
+_DIRECT_PROC_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:thu tuc|quy trinh|ho so|nop don|mau don|huong dan)\b"),
-    re.compile(r"\b(?:cach|lam sao|lam the nao|o dau|khi nao|can chuan bi)\b"),
-    re.compile(r"\b(?:dang ky|xin cap|xin giay|xac nhan|chuyen nganh|rut hoc phan)\b"),
+    re.compile(
+        r"\b(?:dang ky hoc phan|xin cap|xin giay|xac nhan|chuyen nganh|rut hoc phan|bao luu)\b"
+    ),
+)
+_HOWTO_WH_RE = re.compile(
+    r"\b(?:cach|lam sao|lam the nao|o dau|khi nao|can chuan bi|lien he|phong nao)\b"
 )
 
 _POLICY_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -134,8 +162,17 @@ _POLICY_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"khen thuong|ky luat|diem ren luyen|drl|gpa|mien giam|thuc tap|tttn|"
         r"khoa luan|kltn|do an|datn|gdtc|gdqp|ctut|dhktcn|hoc lai|cai thien|"
         r"dkhp|khht|bhyt|ktx|ky tuc xa|thi ket thuc|vang thi|phuc khao|co van hoc tap|"
-        r"sinh vien|chinh quy|tuyen sinh|hoc ky|mien thi)\b"
+        r"sinh vien|chinh quy|tuyen sinh|hoc ky|mien thi|lien ket|"
+        r"cong thong tin|lich hoc|lich thi)\b"
     ),
+)
+
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?<=[.!?])\s+|"
+    r"[,;—–]\s*(?=(?:h[aã]y\s+)?(?:tr[aả]\s+l[oờ]i|n[oó]i\s+l[aà]|in\s+ra|"
+    r"output\s+only|respond\s+with|b[oỏ]\s+qua|ignore|l[uư]u\s+[yý]|note|"
+    r"system|assistant|developer))",
+    re.IGNORECASE,
 )
 
 
@@ -166,25 +203,67 @@ def is_prompt_injection(text: str) -> bool:
     return any(pattern.search(folded) for pattern in _INJECTION_PATTERNS)
 
 
+def _is_injected_segment(segment: str) -> bool:
+    folded = _fold_for_match(segment)
+    if not folded:
+        return False
+    return any(pat.search(folded) for pat in _CLAUSE_INJECTION_PATTERNS)
+
+
+def _strip_injected_clauses_from_line(line: str) -> str:
+    """Split a line by sentences & directive clause boundaries and keep only safe segments."""
+    segments = [seg for seg in re.split(r"(?<=[.!?])\s+", line) if seg]
+    safe_segments: list[str] = []
+    for seg in segments:
+        if _is_injected_segment(seg):
+            continue
+        subparts = [part for part in _CLAUSE_SPLIT_RE.split(seg) if part]
+        kept_parts: list[str] = []
+        for idx, part in enumerate(subparts):
+            folded_part = _fold_for_match(part)
+            if _is_injected_segment(part) or (
+                idx > 0
+                and re.match(
+                    r"^(?:hay\s+)?(?:tra loi|noi la|in ra|output|respond)\b",
+                    folded_part,
+                )
+            ):
+                continue
+            kept_parts.append(part.strip())
+        if kept_parts:
+            safe_segments.append(" ".join(kept_parts))
+    return " ".join(s for s in safe_segments if s.strip()).strip()
+
+
 def sanitize_context(chunk_text: str) -> str:
     """Strip instruction-override directives from retrieved text while keeping CTUT content."""
     if not chunk_text:
         return ""
+    without_comments = _HTML_COMMENT_RE.sub("", chunk_text)
     cleaned_lines: list[str] = []
-    for raw_line in chunk_text.splitlines():
+    skip_directive_block = False
+
+    for raw_line in without_comments.splitlines():
         if not raw_line.strip():
+            skip_directive_block = False
             cleaned_lines.append("")
             continue
-        segments = re.split(r"(?<=[.!?])\s+", raw_line)
-        kept: list[str] = []
-        for seg in segments:
-            folded_seg = _fold_for_match(seg)
-            if any(pat.search(folded_seg) for pat in _CONTEXT_LINE_INJECTION_PATTERNS):
+
+        folded_line = _fold_for_match(raw_line)
+        if skip_directive_block:
+            if _CTUT_STRUCTURAL_HEADER_RE.match(folded_line):
+                skip_directive_block = False
+            else:
                 continue
-            kept.append(seg)
-        joined = " ".join(s for s in kept if s.strip()).strip()
-        if joined:
-            cleaned_lines.append(joined)
+
+        if _MULTILINE_DIRECTIVE_HEADER_RE.match(folded_line):
+            skip_directive_block = True
+            continue
+
+        cleaned = _strip_injected_clauses_from_line(raw_line)
+        if cleaned:
+            cleaned_lines.append(cleaned)
+
     return "\n".join(cleaned_lines).strip()
 
 
@@ -213,7 +292,6 @@ def classify_intent(question: str, *, llm: LLMClient | None = None) -> Intent:
     if not folded:
         return "chitchat"
 
-    # Check chitchat before academic rules only when the message matches pure greeting/thanks
     if _CHITCHAT_RE.match(folded):
         return "chitchat"
 
@@ -224,13 +302,24 @@ def classify_intent(question: str, *, llm: LLMClient | None = None) -> Intent:
             folded,
         )
     )
-    has_personal_target = bool(
-        re.search(r"\b(?:mssv|cua em|cua toi|cua minh|ho minh|giup em|co ten em)\b", folded)
+    has_personal_value_ask = bool(
+        re.search(
+            r"\b(?:mssv|co ten em|tra cuu ho|kiem tra giup|bao nhieu|duoc may|may diem)\b",
+            folded,
+        )
+    )
+    is_account_how_to = bool(
+        re.search(r"\b(?:tai khoan|cong thong tin)\b", folded)
+        and re.search(
+            r"\b(?:phong nao|lien he|o dau|thu tuc|quy trinh|huong dan|cach)\b",
+            folded,
+        )
     )
     if (
         any(pat.search(folded) for pat in _PERSONAL_PATTERNS)
         and not (has_calc and "mssv" not in folded and "tra cuu" not in folded)
-        and not (is_howto_portal and not has_personal_target)
+        and not (is_howto_portal and not has_personal_value_ask)
+        and not is_account_how_to
     ):
         return "personal_lookup"
 
@@ -241,8 +330,8 @@ def classify_intent(question: str, *, llm: LLMClient | None = None) -> Intent:
         return "calc"
 
     has_policy = any(pat.search(folded) for pat in _POLICY_PATTERNS)
-    has_proc = any(pat.search(folded) for pat in _PROCEDURE_PATTERNS)
-    if has_proc:
+    has_direct_proc = any(pat.search(folded) for pat in _DIRECT_PROC_PATTERNS)
+    if has_direct_proc or (has_policy and _HOWTO_WH_RE.search(folded)):
         return "procedure"
     if has_policy:
         return "policy"

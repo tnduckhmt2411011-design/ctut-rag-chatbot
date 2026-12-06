@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MAX_QUESTION_CHARS = 1000
+MAX_RAW_QUESTION_CHARS = 4096
 
 
 class ChatRequest(BaseModel):
@@ -10,7 +11,7 @@ class ChatRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    question: str
+    question: str = Field(max_length=MAX_RAW_QUESTION_CHARS)
     session_id: str | None = None
     cohort: int | None = Field(default=None, ge=1990, le=2100)
     consent: bool = False
