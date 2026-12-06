@@ -48,6 +48,8 @@ def format_context(chunks: Sequence[RetrievedChunk]) -> str:
             meta_parts.append(chunk.article)
         if chunk.page is not None:
             meta_parts.append(f"Trang {chunk.page}")
+        if chunk.issued_date is not None:
+            meta_parts.append(f"Ban hành: {chunk.issued_date.isoformat()}")
         cohort_label = format_cohort_range(chunk.cohort_from, chunk.cohort_to)
         if cohort_label is not None:
             meta_parts.append(f"Áp dụng: {cohort_label}")
@@ -56,20 +58,47 @@ def format_context(chunks: Sequence[RetrievedChunk]) -> str:
     return "\n\n".join(blocks)
 
 
+def _normalize_history(history: Sequence[Message] | None) -> list[Message]:
+    """Keep valid user/assistant turns, drop leading assistant messages, and merge same roles."""
+    if not history:
+        return []
+    normalized: list[Message] = []
+    for msg in history:
+        if msg.role not in ("user", "assistant"):
+            continue
+        cleaned = msg.content.strip()
+        if not cleaned:
+            continue
+        if not normalized and msg.role == "assistant":
+            continue
+        if normalized and normalized[-1].role == msg.role:
+            normalized[-1] = Message(
+                role=msg.role,
+                content=f"{normalized[-1].content}\n\n{cleaned}",
+            )
+        else:
+            normalized.append(Message(role=msg.role, content=cleaned))
+    return normalized
+
+
 def build_messages(
     question: str,
     chunks: Sequence[RetrievedChunk],
     history: Sequence[Message] | None = None,
     cohort: int | None = None,
 ) -> list[Message]:
-    """Build normalized LLM chat messages containing only retrieved context and safe history."""
+    """Build normalized chat messages enforcing strict user/assistant alternation after system."""
     messages: list[Message] = [Message(role="system", content=SYSTEM_PROMPT)]
-    if history:
-        for msg in history:
-            if msg.role in ("user", "assistant") and msg.content.strip():
-                messages.append(Message(role=msg.role, content=msg.content.strip()))
+    normalized_history = _normalize_history(history)
+    trailing_user: str | None = None
+    if normalized_history and normalized_history[-1].role == "user":
+        trailing_user = normalized_history.pop().content
+    messages.extend(normalized_history)
 
-    parts = [f"Ngữ cảnh tài liệu:\n{format_context(chunks)}"]
+    parts: list[str] = []
+    if trailing_user is not None:
+        parts.append(f"Tin nhắn trước đó của sinh viên:\n{trailing_user}")
+    parts.append(f"Ngữ cảnh tài liệu:\n{format_context(chunks)}")
     if cohort is not None:
         parts.append(f"Khóa tuyển sinh của sinh viên: {cohort}")
     parts.append(f"Câu hỏi: {question.strip()}")

@@ -3,6 +3,7 @@ from contextlib import ExitStack, asynccontextmanager
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
@@ -38,6 +39,10 @@ def create_app(
 
         cfg = settings or Settings()
         with ExitStack() as stack:
+            llm = make_client(cfg)
+            close_fn = getattr(llm, "close", None)
+            if callable(close_fn):
+                stack.callback(close_fn)
             embedder = stack.enter_context(
                 Embedder(
                     model_name=cfg.embed_model,
@@ -45,10 +50,6 @@ def create_app(
                 )
             )
             store = stack.enter_context(VectorStore(cfg.qdrant_url))
-            llm = make_client(cfg)
-            close_fn = getattr(llm, "close", None)
-            if callable(close_fn):
-                stack.callback(close_fn)
             retriever = DenseRetriever(embedder=embedder, store=store)
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
@@ -56,7 +57,10 @@ def create_app(
                 min_score=cfg.min_score,
                 rerank_candidates=cfg.rerank_candidates,
             )
-            yield
+            try:
+                yield
+            finally:
+                app_instance.state.pipeline = None
 
     app_instance = FastAPI(
         title="CTUT RAG Chatbot API",
@@ -70,6 +74,22 @@ def create_app(
     async def handle_llm_error(request: Request, exc: LLMError) -> JSONResponse:
         del request, exc
         return JSONResponse(status_code=503, content={"detail": LLM_OVERLOAD_MESSAGE})
+
+    @app_instance.exception_handler(RequestValidationError)
+    async def handle_validation_error(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        del request
+        safe_errors = [
+            {
+                "type": err.get("type", "value_error"),
+                "loc": list(err.get("loc", ())),
+                "msg": str(err.get("msg", "Dữ liệu không hợp lệ.")),
+            }
+            for err in exc.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": safe_errors})
 
     @app_instance.get("/health", response_model=HealthResponse)
     def health() -> HealthResponse:

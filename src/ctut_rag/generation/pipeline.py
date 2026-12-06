@@ -5,11 +5,18 @@ from typing import Protocol, runtime_checkable
 
 from ctut_rag.generation.prompts import REFUSAL_TEXT, build_messages
 from ctut_rag.ingest.models import Chunk
-from ctut_rag.llm.base import LLMClient, Message
+from ctut_rag.llm.base import LLMClient, LLMError, Message
 from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 
-_CITATION_RE = re.compile(r"\[(\d+(?:\s*[,;]\s*\d+)*)\]")
+_CITATION_RE = re.compile(r"\[\s*(\d+(?:\s*(?:[,;]|[-–])\s*\d+)*)\s*\]")
+_MAX_INDEX_DIGITS = 9
+
+
+def _reject_bool_int(value: int, *, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} phải là số nguyên, không phải {type(value).__name__}.")
+    return value
 
 
 @runtime_checkable
@@ -57,13 +64,20 @@ class DenseRetriever:
         cohort: int | None = None,
     ) -> list[RetrievedChunk]:
         """Embed the query (bypassing disk cache) and search ``VectorStore``."""
+        _reject_bool_int(k, name="k")
+        if cohort is not None:
+            _reject_bool_int(cohort, name="cohort")
+
         cleaned = query.strip()
         if not cleaned or k < 1:
             return []
         if hasattr(self.embedder, "embed_query"):
             vector = self.embedder.embed_query(cleaned)
         else:
-            vector = self.embedder.embed([cleaned])[0]
+            vectors = self.embedder.embed([cleaned])
+            if not vectors:
+                return []
+            vector = vectors[0]
         return self.store.search(
             vector,
             k=k,
@@ -94,29 +108,75 @@ class Answer:
     refused: bool
 
 
+def _parse_safe_int(token: str) -> int | None:
+    stripped = token.strip()
+    if not stripped:
+        return None
+    significant = stripped.lstrip("0")
+    if len(significant) > _MAX_INDEX_DIGITS:
+        return None
+    return int(stripped)
+
+
 def extract_cited_indices(text: str, max_index: int) -> list[int]:
-    """Extract 1-based citation markers `[n]` within ``1..max_index`` in appearance order."""
+    """Extract 1-based citation markers `[n]` or `[a-b]` within ``1..max_index``."""
     if max_index < 1 or not text:
         return []
     seen: set[int] = set()
     ordered: list[int] = []
+
+    def _add(idx: int) -> None:
+        if 1 <= idx <= max_index and idx not in seen:
+            seen.add(idx)
+            ordered.append(idx)
+
     for match in _CITATION_RE.finditer(text):
-        for raw_num in re.split(r"[,;]", match.group(1)):
-            stripped = raw_num.strip()
-            if not stripped:
+        for part in re.split(r"[,;]", match.group(1)):
+            cleaned_part = part.strip()
+            if not cleaned_part:
                 continue
-            idx = int(stripped)
-            if 1 <= idx <= max_index and idx not in seen:
-                seen.add(idx)
-                ordered.append(idx)
+            if "-" in cleaned_part or "–" in cleaned_part:
+                bounds = re.split(r"\s*[-–]\s*", cleaned_part)
+                if len(bounds) != 2:
+                    continue
+                start = _parse_safe_int(bounds[0])
+                end = _parse_safe_int(bounds[1])
+                if start is not None and end is not None and 1 <= start <= end <= max_index:
+                    for idx in range(start, end + 1):
+                        _add(idx)
+                continue
+            idx = _parse_safe_int(cleaned_part)
+            if idx is not None:
+                _add(idx)
     return ordered
 
 
-def _make_snippet(text: str, max_chars: int = 300) -> str:
-    collapsed = " ".join(text.split())
+def _make_snippet(
+    text: str,
+    *,
+    title: str | None = None,
+    max_chars: int = 300,
+) -> str:
+    raw = text.strip()
+    if title and "\n" in raw:
+        first_line, rest = raw.split("\n", 1)
+        cleaned_title = " ".join(title.split())
+        cleaned_first = " ".join(first_line.split())
+        if (
+            cleaned_title
+            and (cleaned_first == cleaned_title or cleaned_first.startswith(f"{cleaned_title} >"))
+            and rest.strip()
+        ):
+            raw = rest.strip()
+
+    collapsed = " ".join(raw.split())
     if len(collapsed) <= max_chars:
         return collapsed
-    cut = collapsed[:max_chars].rsplit(" ", 1)[0].strip()
+    window = collapsed[: max_chars + 1]
+    if " " in window:
+        cut = window.rsplit(" ", 1)[0].strip()
+    else:
+        cut = collapsed[:max_chars]
     if not cut:
         cut = collapsed[:max_chars]
     return f"{cut}..."
@@ -129,7 +189,7 @@ def _chunk_to_source(chunk: Chunk, *, cited: bool) -> Source:
         article=chunk.article,
         page=chunk.page,
         source_url=chunk.source_url,
-        snippet=_make_snippet(chunk.text),
+        snippet=_make_snippet(chunk.text, title=chunk.title),
         cited=cited,
     )
 
@@ -146,11 +206,16 @@ class RagPipeline:
         top_k: int = 5,
         rerank_candidates: int = 30,
     ) -> None:
-        if not math.isfinite(min_score) or not (0.0 <= min_score <= 1.0):
+        if (
+            isinstance(min_score, bool)
+            or not isinstance(min_score, (int, float))
+            or not math.isfinite(min_score)
+            or not (0.0 <= min_score <= 1.0)
+        ):
             raise ValueError("min_score phải nằm trong [0.0, 1.0].")
-        if top_k < 1:
+        if _reject_bool_int(top_k, name="top_k") < 1:
             raise ValueError("top_k phải >= 1.")
-        if rerank_candidates < 1:
+        if _reject_bool_int(rerank_candidates, name="rerank_candidates") < 1:
             raise ValueError("rerank_candidates phải >= 1.")
 
         self.retriever = retriever
@@ -167,6 +232,9 @@ class RagPipeline:
         cohort: int | None = None,
     ) -> Answer:
         """Answer a student question grounded in retrieved CTUT documents, or refuse cleanly."""
+        if cohort is not None:
+            _reject_bool_int(cohort, name="cohort")
+
         cleaned = question.strip()
         if not cleaned:
             raise ValueError("Câu hỏi không được rỗng.")
@@ -199,14 +267,11 @@ class RagPipeline:
         response = self.llm.generate(messages)
         answer_text = response.text.strip()
         if not answer_text:
-            return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+            raise LLMError("LLM trả về phản hồi rỗng.")
 
-        cited_indices = extract_cited_indices(answer_text, max_index=len(selected))
-        if cited_indices:
-            sources = [
-                _chunk_to_source(selected[idx - 1].chunk, cited=True) for idx in cited_indices
-            ]
-        else:
-            sources = [_chunk_to_source(item.chunk, cited=False) for item in selected]
-
+        cited_set = set(extract_cited_indices(answer_text, max_index=len(selected)))
+        sources = [
+            _chunk_to_source(item.chunk, cited=(idx in cited_set))
+            for idx, item in enumerate(selected, start=1)
+        ]
         return Answer(text=answer_text, sources=sources, refused=False)

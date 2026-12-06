@@ -184,6 +184,10 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - **Kiểm chứng:** `python -m uv run pytest -q` → **`167 passed`** (tăng từ `155`), `python -m uv run pytest tests/llm -q` → **`30 passed`**, `python -m uv run ruff check .` → **`All checks passed!`**; toàn bộ test offline, không gọi mạng.
   - **Live smoke sau gia cố (`2026-12-05`, `gemini-3-flash-preview`, prompt ngắn):** model chấp nhận `parametersJsonSchema` có nested object + `additionalProperties: false`, trả **2 `functionCall` song song** (`compute_gpa`, `check_scholarship`; 1 call có `thoughtSignature`), lượt gửi lại **2 `functionResponse` trong cùng một `user` turn** nhận HTTP `200` và trả lời đúng (`GPA 3.8`, đủ điều kiện học bổng); `input/output/thinking = 239/50/81`, latency `7.36s` / `9.21s` — xác nhận `thinking_tokens` được ghi nhận và thinking vẫn là nguyên nhân chính làm vượt KPI `< 6s`.
 
+---
+
+# Báo cáo Pipeline RAG & API `/chat` (`PBI-07` / Task 7)
+
 ## 8. Kết quả kiểm thử Pipeline RAG & API `/chat` (Task 7)
 
 - **Phạm vi triển khai:**
@@ -209,3 +213,10 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 > - Kết quả trên chỉ là **smoke kiểm chứng vận hành API và khả năng truy xuất–trích dẫn** trên `20` câu `split="dev"`; đánh giá định lượng Recall@5, MRR, Faithfulness và Refusal Accuracy chính thức sẽ thực hiện ở Task 8.
 > - `MIN_SCORE=0.35` trong bản MVP này áp cho điểm cosine của `e5-small` (dải thực tế trên `dev-30` là `0.8562–0.9192`), và sẽ chuyển sang hiệu chuẩn trên điểm cross-encoder reranker ở Task 9.
 > - Đã tắt hẳn `uvicorn` sau kiểm tra (`0` tiến trình `uvicorn`/`ollama`/`llama-server` còn chạy) và xác nhận `VectorStore("data/index/qdrant").count() == 4283` không bị khóa file.
+
+- **Gia cố sau kiểm toán độc lập (`2026-12-06`, trước khi merge PR #7):**
+  - **Critical `C1`:** Giữ nguyên thứ tự `1..len(selected)` cho `Answer.sources` (gắn `cited=True` cho các chỉ số trích dẫn hợp lệ và `cited=False` cho các đoạn còn lại) để `[k]` trong `answer.text` luôn ánh xạ **1–1** vào `sources[k - 1]` (tương thích cả `/chat` và SSE ở Task 14).
+  - **Critical `C2`:** Chuẩn hóa lịch sử hội thoại trong `build_messages()` (bỏ `assistant` đứng đầu, gộp các lượt cùng `role` liền kề, gộp lượt `user` cuối lịch sử vào lượt `user` hiện tại) để bảo đảm xen kẽ chặt `user` ↔ `model` theo yêu cầu Gemini `v1beta`.
+  - **Important `I1`–`I4`:** Ném `LLMError` khi LLM trả chuỗi rỗng (HTTP `503` thay vì nhầm sang `REFUSAL_TEXT`); gắn custom `RequestValidationError` handler lọc bỏ `"input"`/`"ctx"` trên HTTP `422`; đổi thứ tự `lifespan` gọi `make_client(cfg)` trước khi mở `Embedder`/`VectorStore` và đặt lại `app.state.pipeline = None` khi shutdown; bổ sung test offline cho nhánh `reranker`, `lifespan` thật, lỗi `422` và điểm `NaN`/`Inf`.
+  - **Minor `m1`–`m4`:** Hỗ trợ trích dẫn `[ 1 ]`, dải `[a-b]`/`[a–b]` và bảo vệ số lớn trong `extract_cited_indices`; sửa ranh giới cắt từ và bỏ tiền tố lặp tiêu đề trong `_make_snippet`; từ chối tường minh `bool` cho `min_score`/`top_k`/`rerank_candidates`/`cohort`; bổ sung `Ban hành: YYYY-MM-DD` vào `format_context()` và tiêu đề H1 cho phần báo cáo Task 7.
+  - **Kiểm chứng sau gia cố:** `tests/generation` + `tests/api` → **`30 passed`**, toàn bộ suite → **`197 passed`**, `ruff check .` → **`All checks passed!`**, `validate_manifest.py` OK.

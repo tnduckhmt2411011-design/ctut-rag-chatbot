@@ -25,6 +25,13 @@ class ChatRequest(BaseModel):
     history: list[ChatMessage] = Field(default_factory=list)
     cohort: int | None = Field(default=None, ge=1990, le=2100)
 
+    @field_validator("cohort", mode="before")
+    @classmethod
+    def _reject_bool_cohort(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("cohort phải là số nguyên, không phải boolean.")
+        return value
+
     @field_validator("question")
     @classmethod
     def _non_empty_question(cls, value: str) -> str:
