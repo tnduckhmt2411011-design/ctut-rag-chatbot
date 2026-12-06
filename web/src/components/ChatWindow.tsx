@@ -87,7 +87,14 @@ export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindow
     if (messages.length === 0) {
       return;
     }
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    bottomRef.current?.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "end",
+    });
   }, [messages.length]);
 
   const activeMessage = activeCitation
@@ -323,6 +330,7 @@ export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindow
             </div>
           ) : (
             <div className="chat-thread-inner">
+              <h2 className="sr-only">Nội dung hội thoại hỏi đáp quy chế</h2>
               {messages.map((msg) => (
                 <MessageBubble
                   key={msg.id}

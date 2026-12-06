@@ -59,17 +59,17 @@
   - `parseInlineTokens(input: string, maxSources: number): InlineToken[]`
   - `parseMarkdownBlocks(input: string, maxSources?: number): MarkdownBlock[]`
 
-- [ ] **Step 1: Viết unit test lỗi** trong `web/tests/markdown.test.ts` (dùng `node:test` + `node:assert/strict`) phủ 6 kịch bản:
+- [x] **Step 1: Viết unit test lỗi** trong `web/tests/markdown.test.ts` (dùng `node:test` + `node:assert/strict`) phủ 6 kịch bản:
   - `parses headings, paragraphs, blockquotes, unordered and ordered lists`
   - `parses gfm tables with header and body rows`
   - `parses bold, italic, inline code, and valid inline citations recursively inside bold and tables`
   - `does not convert citations inside inline code or out-of-range / leading-zero markers` (`[0]`, `[01]`, `[99]`, `[2025]`)
   - `sanitizes markdown links allowing only http/https and downgrading javascript/data links to plain text`
   - `handles incomplete streaming markdown (**bold, *italic, backtick) gracefully without dropping text`
-- [ ] **Step 2:** Chạy `node --test tests/markdown.test.ts` tại `web/` → FAIL (`ERR_MODULE_NOT_FOUND`).
-- [ ] **Step 3:** Implement `web/src/lib/markdown.ts` (tự khép kín, không import file `.ts` tương đối để tương thích cả `node --test` lẫn Next.js bundler; link qua `isSafeMarkdownUrl` chỉ nhận `http:`/`https:`).
-- [ ] **Step 4:** Chạy `node --test tests/markdown.test.ts` và `npx tsc --noEmit` → PASS (0 lỗi).
-- [ ] **Step 5: Commit** `feat(ui): add safe markdown and inline citation parser with unit tests`.
+- [x] **Step 2:** Chạy `node --test tests/markdown.test.ts` tại `web/` → FAIL (`ERR_MODULE_NOT_FOUND`).
+- [x] **Step 3:** Implement `web/src/lib/markdown.ts` (tự khép kín, không import file `.ts` tương đối để tương thích cả `node --test` lẫn Next.js bundler; link qua `isSafeMarkdownUrl` chỉ nhận `http:`/`https:`).
+- [x] **Step 4:** Chạy `node --test tests/markdown.test.ts` và `npx tsc --noEmit` → PASS (0 lỗi).
+- [x] **Step 5: Commit** `feat(ui): add safe markdown and inline citation parser with unit tests`.
 
 ---
 
@@ -85,11 +85,11 @@
   - `AppSidebar(props: { activeTab: "chat" | "calc"; onSelectTab: (tab: "chat" | "calc") => void; onPickTopic: (prompt: string) => void })`.
   - `HomePage` (`page.tsx`): giữ mounted `#panel-chat` & `#panel-calc` với `hidden`, quản lý `draftRequest: { id: number; text: string } | null` tăng đơn điệu bằng `useRef(1)`, đặt duy nhất 1 `.disclaimer-strip` (`role="note"`).
 
-- [ ] **Step 1:** Tạo `web/src/app/tokens.css` với đầy đủ CSS Custom Properties đúng Spec Mục 6.2.1 (nền giấy ấm `#F7F5F0`, `#FCFBF8`, `#EFECE4`, mực navy `#0B1F3A`, cobalt CTUT `#0052A3`, hổ phách WCAG AA `#924E06`, motion & z-index tokens).
-- [ ] **Step 2:** Tạo `web/src/components/Icons.tsx` và `web/src/components/AppSidebar.tsx` (desktop rail 268px có 4 chủ đề nhanh gọi `onPickTopic`; `< 1100px` thu thành top header bar giữ nguyên 2 tab `role="tab"`, ẩn 4 chủ đề nhánh bên; không lặp disclaimer).
-- [ ] **Step 3:** Cập nhật `web/src/app/layout.tsx` (gắn `Newsreader`, `Be_Vietnam_Pro` `weight: ["400", "500", "600", "700"]`, `JetBrains_Mono` vào `<html lang="vi" className={...}>`), `web/src/app/page.tsx`, và `web/src/app/globals.css` (có `[hidden] { display: none !important; }`, custom selection/scrollbar, responsive `1100px`/`768px`/`640px`/`320px`, `prefers-reduced-motion`).
-- [ ] **Step 4:** Chạy `npx tsc --noEmit` và `npx playwright test --reporter=line` tại `web/` → xác nhận `11/11` spec cũ của Task 14 vẫn PASS.
-- [ ] **Step 5: Commit** `feat(ui): add design tokens, vietnamese fonts, svg icons, and editorial app shell`.
+- [x] **Step 1:** Tạo `web/src/app/tokens.css` với đầy đủ CSS Custom Properties đúng Spec Mục 6.2.1 (nền giấy ấm `#F7F5F0`, `#FCFBF8`, `#EFECE4`, mực navy `#0B1F3A`, cobalt CTUT `#0052A3`, hổ phách WCAG AA `#924E06`, motion & z-index tokens).
+- [x] **Step 2:** Tạo `web/src/components/Icons.tsx` và `web/src/components/AppSidebar.tsx` (desktop rail 268px có 4 chủ đề nhanh gọi `onPickTopic`; `< 1100px` thu thành top header bar giữ nguyên 2 tab `role="tab"`, ẩn 4 chủ đề nhánh bên; không lặp disclaimer).
+- [x] **Step 3:** Cập nhật `web/src/app/layout.tsx` (gắn `Newsreader`, `Be_Vietnam_Pro` `weight: ["400", "500", "600", "700"]`, `JetBrains_Mono` vào `<html lang="vi" className={...}>`), `web/src/app/page.tsx`, và `web/src/app/globals.css` (có `[hidden] { display: none !important; }`, custom selection/scrollbar, responsive `1100px`/`768px`/`640px`/`320px`, `prefers-reduced-motion`).
+- [x] **Step 4:** Chạy `npx tsc --noEmit` và `npx playwright test --reporter=line` tại `web/` → xác nhận `11/11` spec cũ của Task 14 vẫn PASS.
+- [x] **Step 5: Commit** `feat(ui): add design tokens, vietnamese fonts, svg icons, and editorial app shell`.
 
 ---
 
@@ -106,15 +106,15 @@
   - `CitationDrawer(props: { sources: SourceItem[]; selectedIndex: number | null; onSelectIndex: (index: number) => void; onClose: () => void; triggerEl: HTMLElement | null })`
   - `ChatWindow(props: { isActive: boolean; externalDraft: { id: number; text: string } | null })`
 
-- [ ] **Step 1: Viết 4 test Playwright lỗi mới** trong `web/tests/chat.spec.ts`:
+- [x] **Step 1: Viết 4 test Playwright lỗi mới** trong `web/tests/chat.spec.ts`:
   - `renders_markdown_tables_lists_and_inline_citation_opens_drawer`
   - `sidebar_topic_prefills_composer_without_sending`
   - `pre_token_stream_error_rolls_back_and_restores_question`
   - `ime_composing_enter_does_not_submit_chat`
-- [ ] **Step 2:** Chạy `npx playwright test --reporter=line -g "renders_markdown_tables|sidebar_topic_prefills|pre_token_stream_error|ime_composing_enter"` → FAIL (RED).
-- [ ] **Step 3:** Implement `MarkdownContent.tsx`, `CitationDrawer.tsx` (unmount khi đóng, focus vào drawer khi mở, `Tab` trap ở `< 1100px`, `Escape` & nút `"Đóng"`, trả focus về `triggerEl`), cập nhật `SourceList.tsx`, `MessageBubble.tsx` (thay emoji `👍`/`👎` bằng SVG, giữ `aria-label="Hữu ích"`/`"Chưa chính xác"`), `CohortSelect.tsx` (thêm badge QĐ áp dụng), và `ChatWindow.tsx` (Editorial Blueprint Welcome + Bento 2×2, IME guard, pre-token error rollback & khôi phục câu hỏi, quản lý `activeCitation` tự đóng khi reset hoặc `!isActive`, xử lý `externalDraft`).
-- [ ] **Step 4:** Chạy `npx tsc --noEmit` và `npx playwright test --reporter=line` → PASS `15/15`.
-- [ ] **Step 5: Commit** `feat(ui): upgrade chat workspace with markdown renderer, citation drawer, and ime/error hardening`.
+- [x] **Step 2:** Chạy `npx playwright test --reporter=line -g "renders_markdown_tables|sidebar_topic_prefills|pre_token_stream_error|ime_composing_enter"` → FAIL (RED).
+- [x] **Step 3:** Implement `MarkdownContent.tsx`, `CitationDrawer.tsx` (unmount khi đóng, focus vào drawer khi mở, `Tab` trap ở `< 1100px`, `Escape` & nút `"Đóng"`, trả focus về `triggerEl`), cập nhật `SourceList.tsx`, `MessageBubble.tsx` (thay emoji `👍`/`👎` bằng SVG, giữ `aria-label="Hữu ích"`/`"Chưa chính xác"`), `CohortSelect.tsx` (thêm badge QĐ áp dụng), và `ChatWindow.tsx` (Editorial Blueprint Welcome + Bento 2×2, IME guard, pre-token error rollback & khôi phục câu hỏi, quản lý `activeCitation` tự đóng khi reset hoặc `!isActive`, xử lý `externalDraft`).
+- [x] **Step 4:** Chạy `npx tsc --noEmit` và `npx playwright test --reporter=line` → PASS `15/15`.
+- [x] **Step 5: Commit** `feat(ui): upgrade chat workspace with markdown renderer, citation drawer, and ime/error hardening`.
 
 ---
 
@@ -127,13 +127,13 @@
 - Produces:
   - `CalcForm()` với cột trái nhập liệu (hàng học phần 2 dòng, đủ 6 `CourseCategory` từ `rules/grading.yaml` & `types.ts`, nút không pre-disable) và cột phải `sticky` (bảng tra nhanh CTUT mở khi chưa tính, tự thu gọn vào `<details>` đóng mặc định khi có kết quả; `role="meter"` thước mốc tuyến tính `0..4.00` không trùng chuỗi `"Xuất sắc"` / `"3.80"`).
 
-- [ ] **Step 1: Viết 2 test Playwright lỗi mới** trong `web/tests/chat.spec.ts`:
+- [x] **Step 1: Viết 2 test Playwright lỗi mới** trong `web/tests/chat.spec.ts`:
   - `calc_form_shows_quick_reference_then_collapses_with_milestone_scale`
   - `responsive_narrow_320_and_long_inputs_have_no_overflow`
-- [ ] **Step 2:** Chạy `npx playwright test --reporter=line -g "calc_form_shows_quick_reference|responsive_narrow_320"` → FAIL (RED).
-- [ ] **Step 3:** Cập nhật `web/src/components/CalcForm.tsx` và style trong `globals.css` (đúng 100% số liệu quy chế từ `rules/grading.yaml`, bảo toàn mọi label/assertion cũ của Task 14).
-- [ ] **Step 4:** Chạy `npx tsc --noEmit` và `npx playwright test --reporter=line` → PASS `17/17`.
-- [ ] **Step 5: Commit** `feat(ui): rebuild calculator as split sticky workbench with ctut reference and milestone scale`.
+- [x] **Step 2:** Chạy `npx playwright test --reporter=line -g "calc_form_shows_quick_reference|responsive_narrow_320"` → FAIL (RED).
+- [x] **Step 3:** Cập nhật `web/src/components/CalcForm.tsx` và style trong `globals.css` (đúng 100% số liệu quy chế từ `rules/grading.yaml`, bảo toàn mọi label/assertion cũ của Task 14).
+- [x] **Step 4:** Chạy `npx tsc --noEmit` và `npx playwright test --reporter=line` → PASS `17/17`.
+- [x] **Step 5: Commit** `feat(ui): rebuild calculator as split sticky workbench with ctut reference and milestone scale`.
 
 ---
 
@@ -143,11 +143,11 @@
 - Modify (nếu phát hiện chỉnh sửa khi soi pixel/audit): `web/src/app/tokens.css`, `web/src/app/globals.css`, `web/src/components/*.tsx`
 - Refresh: `docs/screenshots/{chat-desktop,calc-desktop,chat-mobile}.png`
 
-- [ ] **Step 1:** Đối chiếu toàn bộ checklist Mục 6.3 của Spec + `craft-floor.md` trong scratch (contrast, focus ring, reduced-motion, dấu tiếng Việt, `44×44px` tap target mobile, 0 `side-stripe`, 0 emoji).
-- [ ] **Step 2:** Chạy `npm run build` tại `web/`, copy `web/.next/static` vào `web/.next/standalone/.next/static`, khởi động tạm `node web/.next/standalone/server.js` trên `127.0.0.1:3000`.
-- [ ] **Step 3:** Dùng script tạm ngoài repo (`...\scratch\capture_screenshots.mjs`) chụp `docs/screenshots/{chat-desktop,calc-desktop,chat-mobile}.png` + ảnh kiểm tra bổ sung (`empty-desktop`, `320px`) trong scratch, sau đó **tắt ngay server Node tạm** và xác nhận `PROCS=0`.
-- [ ] **Step 4:** Mở trực tiếp toàn bộ ảnh chụp bằng `read_file` để kiểm tra thị giác. Nếu còn lỗi căn lề/tràn/tương phản/font, sửa rồi build lại → chụp lại → soi lại tới khi hoàn chỉnh.
-- [ ] **Step 5: Commit** `style(ui): polish typography, spacing, and refresh production screenshots`.
+- [x] **Step 1:** Đối chiếu toàn bộ checklist Mục 6.3 của Spec + `craft-floor.md` trong scratch (contrast, focus ring, reduced-motion, dấu tiếng Việt, `44×44px` tap target mobile, 0 `side-stripe`, 0 emoji).
+- [x] **Step 2:** Chạy `npm run build` tại `web/`, copy `web/.next/static` vào `web/.next/standalone/.next/static`, khởi động tạm `node web/.next/standalone/server.js` trên `127.0.0.1:3000`.
+- [x] **Step 3:** Dùng script tạm ngoài repo (`...\scratch\capture_screenshots.mjs`) chụp `docs/screenshots/{chat-desktop,calc-desktop,chat-mobile}.png` + ảnh kiểm tra bổ sung (`empty-desktop`, `320px`) trong scratch, sau đó **tắt ngay server Node tạm** và xác nhận `PROCS=0`.
+- [x] **Step 4:** Mở trực tiếp toàn bộ ảnh chụp bằng `read_file` để kiểm tra thị giác. Nếu còn lỗi căn lề/tràn/tương phản/font, sửa rồi build lại → chụp lại → soi lại tới khi hoàn chỉnh.
+- [x] **Step 5: Commit** `style(ui): polish typography, spacing, and refresh production screenshots`.
 
 ---
 

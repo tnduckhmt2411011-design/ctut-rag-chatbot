@@ -76,10 +76,16 @@ export function CitationDrawer({
         }
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        const active = document.activeElement;
+        if (!(active instanceof HTMLElement) || !dialogRef.current.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+          return;
+        }
+        if (event.shiftKey && active === first) {
           event.preventDefault();
           last.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
+        } else if (!event.shiftKey && active === last) {
           event.preventDefault();
           first.focus();
         }
@@ -109,9 +115,9 @@ export function CitationDrawer({
           >
             {activeSource.cited ? "Trích dẫn trực tiếp" : "Tài liệu liên quan"}
           </span>
-          <h3 id="source-modal-title" className="modal-title">
+          <h2 id="source-modal-title" className="modal-title">
             {activeSource.title}
-          </h3>
+          </h2>
         </div>
         <button
           ref={closeBtnRef}

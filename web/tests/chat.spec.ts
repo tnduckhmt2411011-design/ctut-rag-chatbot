@@ -627,4 +627,254 @@ test("responsive_narrow_320_and_long_inputs_have_no_overflow", async ({ page }) 
   expect(calcOverflow390).toBe(false);
 });
 
+test("gpa_meter_ticks_match_linear_scale_without_label_overlap", async ({ page }) => {
+  await page.route("**/tools/gpa", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        gpa4: 3.4,
+        total_credits: 3,
+        classification: "Giỏi",
+        breakdown: [
+          { name: "Giải tích 1", credits: 3, letter: "B+", point4: 3.5, counted: true },
+        ],
+      }),
+    });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await page.getByLabel("Tên học phần 1").fill("Giải tích 1");
+  await page.getByLabel("Số tín chỉ 1").fill("3");
+  await page.getByLabel("Điểm hệ 10 1").fill("8.2");
+  await page.getByRole("button", { name: "Tính GPA" }).click();
+
+  await expect(page.getByText("3.40")).toBeVisible();
+
+  const assertMeterGeometry = async () => {
+    const thumbBox = await page.locator(".gpa-meter-thumb").boundingBox();
+    const pin320Box = await page.locator('[data-pin="3.20"]').boundingBox();
+    const pin360Box = await page.locator('[data-pin="3.60"]').boundingBox();
+    expect(thumbBox).not.toBeNull();
+    expect(pin320Box).not.toBeNull();
+    expect(pin360Box).not.toBeNull();
+
+    const thumbCenter = thumbBox!.x + thumbBox!.width / 2;
+    const pin320Center = pin320Box!.x + pin320Box!.width / 2;
+    const pin360Center = pin360Box!.x + pin360Box!.width / 2;
+    expect(thumbCenter).toBeGreaterThan(pin320Center);
+    expect(thumbCenter).toBeLessThan(pin360Center);
+
+    const tickBoxes = await page.locator(".gpa-meter .gpa-tick").evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { text: el.textContent?.trim() ?? "", left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      }),
+    );
+    expect(tickBoxes).toHaveLength(6);
+    for (let i = 0; i < tickBoxes.length; i += 1) {
+      for (let j = i + 1; j < tickBoxes.length; j += 1) {
+        const a = tickBoxes[i];
+        const b = tickBoxes[j];
+        const separated = a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+        expect(separated, `Overlap between "${a.text}" and "${b.text}"`).toBe(true);
+      }
+    }
+  };
+
+  await assertMeterGeometry();
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await assertMeterGeometry();
+});
+
+test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream; charset=utf-8",
+      body: buildSseBody([
+        { event: "token", data: { text: "Xem [1] và [2]." } },
+        {
+          event: "sources",
+          data: {
+            sources: [
+              {
+                doc_id: "doc_super_long_identifier_without_spaces_for_narrow_screens_320px",
+                title: "Quy chế đào tạo trình độ đại học 2025",
+                article: "Điều 9",
+                page: 10,
+                source_url: "https://ctuet.edu.vn/qc-336.pdf",
+                snippet: "Nội dung chi tiết Điều 9.",
+                cited: true,
+              },
+              {
+                doc_id: "hb-447",
+                title: "Quy định học bổng KKHT 2025",
+                article: "Điều 2",
+                page: 2,
+                source_url: "https://ctuet.edu.vn/hb-447.pdf",
+                snippet: "Điều kiện xét học bổng.",
+                cited: true,
+              },
+            ],
+          },
+        },
+        {
+          event: "done",
+          data: { session_id: "s-mob", message_id: "m-mob", refused: false },
+        },
+      ]),
+    });
+  });
+  await page.route("**/tools/gpa", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        gpa4: 3.4,
+        total_credits: 3,
+        classification: "Giỏi",
+        breakdown: [{ name: "Giải tích 1", credits: 3, letter: "B+", point4: 3.5, counted: true }],
+      }),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Học bổng?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByRole("button", { name: "Hữu ích" })).toBeVisible();
+  const helpfulBox = await page.getByRole("button", { name: "Hữu ích" }).boundingBox();
+  expect(helpfulBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+  const inlineBtn = page.getByRole("button", { name: "Xem nguồn [1]" });
+  await inlineBtn.click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveAttribute("aria-modal", "true");
+
+  const closeBtn = dialog.getByRole("button", { name: "Đóng" });
+  const tab1Box = await dialog.getByRole("button", { name: "Nguồn [1]" }).boundingBox();
+  const tab2Box = await dialog.getByRole("button", { name: "Nguồn [2]" }).boundingBox();
+  const closeBox = await closeBtn.boundingBox();
+  expect(closeBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(tab1Box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(tab2Box?.height ?? 0).toBeGreaterThanOrEqual(44);
+  if (tab1Box && tab2Box && Math.abs(tab1Box.y - tab2Box.y) < 10) {
+    expect(tab2Box.x - (tab1Box.x + tab1Box.width)).toBeGreaterThanOrEqual(8);
+  }
+
+  // Click non-focusable snippet -> focus blurs to body, Tab recovers inside modal
+  await dialog.locator(".modal-snippet p").click();
+  await page.keyboard.press("Tab");
+  await expect(closeBtn).toBeFocused();
+
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog.getByRole("link", { name: /Mở tài liệu gốc/ })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(closeBtn).toBeFocused();
+
+  // Backdrop click closes dialog and restores focus
+  await page.locator(".modal-backdrop").click({ position: { x: 5, y: 5 } });
+  await expect(dialog).toBeHidden();
+  await expect(inlineBtn).toBeFocused();
+
+  // Check Calc tab mobile targets & heading sequence
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await page.getByRole("button", { name: "Thêm học phần" }).click();
+  const removeBtnBox = await page.getByRole("button", { name: "Xóa học phần 1" }).boundingBox();
+  const disciplineBox = await page.locator("#panel-calc .consent-toggle").boundingBox();
+  expect(removeBtnBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(disciplineBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await page.getByRole("button", { name: "Xóa học phần 2" }).click();
+
+  await page.getByLabel("Tên học phần 1").fill("Giải tích 1");
+  await page.getByLabel("Số tín chỉ 1").fill("3");
+  await page.getByLabel("Điểm hệ 10 1").fill("8.2");
+  await page.getByRole("button", { name: "Tính GPA" }).click();
+
+  const summaryBox = await page.locator(".quick-ref-details summary").boundingBox();
+  expect(summaryBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+  const calcHeadingLevels = await page.evaluate(() =>
+    Array.from(
+      document.querySelectorAll("#panel-calc h1, #panel-calc h2, #panel-calc h3, #panel-calc h4, aside h1"),
+    ).map((el) => Number(el.tagName.slice(1))),
+  );
+  expect(calcHeadingLevels).toEqual([1, 2, 2, 2]);
+});
+
+test("post_token_stream_error_preserves_partial_answer_and_respects_reduced_motion", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.addInitScript(() => {
+    const behaviors: string[] = [];
+    (window as unknown as { __scrollBehaviors: string[] }).__scrollBehaviors = behaviors;
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (arg?: boolean | ScrollIntoViewOptions) {
+      behaviors.push(arg && typeof arg === "object" && arg.behavior ? arg.behavior : "auto");
+      return origScrollIntoView.apply(this, arg !== undefined ? [arg] : []);
+    };
+
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/chat/stream")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: token\ndata: {"text":"### Quy định điểm\\n\\nNội dung đang truyền dở"}\n\n',
+              ),
+            );
+            setTimeout(() => {
+              controller.error(new Error("Kết nối máy chủ bị gián đoạn."));
+            }, 30);
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+          }),
+        );
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Điểm tổng kết tính thế nào?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByText("Nội dung đang truyền dở")).toBeVisible();
+  await expect(page.locator(".error-inline")).toBeVisible();
+  await expect(page.locator(".error-banner")).toBeVisible();
+  await expect(page.getByLabel("Câu hỏi của bạn")).toHaveValue("");
+
+  const scrollBehaviors = await page.evaluate(
+    () => (window as unknown as { __scrollBehaviors: string[] }).__scrollBehaviors,
+  );
+  expect(scrollBehaviors).toContain("auto");
+  expect(scrollBehaviors).not.toContain("smooth");
+
+  // Verify heading outline never skips a level (h1 -> h2 -> h3 -> h4)
+  const headingLevels = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("#panel-chat h1, #panel-chat h2, #panel-chat h3, #panel-chat h4, aside h1"))
+      .filter((el) => {
+        const panel = el.closest("[hidden]");
+        return !panel;
+      })
+      .map((el) => Number(el.tagName.slice(1))),
+  );
+  expect(headingLevels).toEqual([1, 2, 3]);
+});
+
 

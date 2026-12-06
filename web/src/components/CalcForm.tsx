@@ -308,7 +308,7 @@ export function CalcForm() {
           </div>
 
           <div className="scholarship-params">
-            <h3>Thông số xét học bổng KKHT (tùy chọn)</h3>
+            <h2>Thông số xét học bổng KKHT (tùy chọn)</h2>
             <div className="param-grid">
               <div className="course-field">
                 <label htmlFor="conduct-score" className="field-label">
@@ -379,14 +379,14 @@ export function CalcForm() {
         <aside className="calc-summary-col">
           {!hasResults ? (
             <div className="quick-ref-card">
-              <h3>Bảng tra nhanh quy chế CTUT</h3>
+              <h2>Bảng tra nhanh quy chế CTUT</h2>
               <QuickReferenceContent />
             </div>
           ) : (
             <>
               {gpaResult && (
                 <div className="result-card">
-                  <h3>Kết quả GPA hệ 4</h3>
+                  <h2>Kết quả GPA hệ 4</h2>
                   <div className="metric-highlight">
                     <span className="metric-big">{gpaResult.gpa4.toFixed(2)}</span>
                     <span className="metric-badge">{gpaResult.classification}</span>
@@ -401,21 +401,81 @@ export function CalcForm() {
                     aria-valuemax={4}
                     aria-valuenow={gpaResult.gpa4}
                   >
+                    <div className="gpa-meter-axis-top" aria-hidden="true">
+                      <span className="gpa-tick gpa-tick-start" style={{ left: "0%" }}>
+                        0
+                      </span>
+                      <span
+                        className="gpa-tick gpa-tick-top"
+                        style={{ left: "62.5%" }}
+                        data-milestone="2.50"
+                        title="Khá từ 2.50"
+                      >
+                        2.50 Khá
+                      </span>
+                      <span className="gpa-tick gpa-tick-end" style={{ left: "100%" }}>
+                        4.00
+                      </span>
+                    </div>
+
                     <div className="gpa-meter-track">
                       <div className="gpa-meter-fill" style={{ width: `${meterPct}%` }} />
+                      <span
+                        className="gpa-meter-pin"
+                        style={{ left: "50%" }}
+                        data-pin="2.00"
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="gpa-meter-pin"
+                        style={{ left: "62.5%" }}
+                        data-pin="2.50"
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="gpa-meter-pin"
+                        style={{ left: "80%" }}
+                        data-pin="3.20"
+                        aria-hidden="true"
+                      />
+                      <span
+                        className="gpa-meter-pin"
+                        style={{ left: "90%" }}
+                        data-pin="3.60"
+                        aria-hidden="true"
+                      />
                       <div
                         className="gpa-meter-thumb"
                         style={{ left: `${meterPct}%` }}
                         title={`GPA ${gpaResult.gpa4.toFixed(2)} / 4.00`}
                       />
                     </div>
-                    <div className="gpa-meter-ticks">
-                      <span>0</span>
-                      <span title="Trung bình từ 2.00">2.00 TB</span>
-                      <span title="Khá từ 2.50">2.50 Khá</span>
-                      <span title="Giỏi từ 3.20">3.20 Giỏi</span>
-                      <span title="Xuất sắc từ 3.60">3.60 XS</span>
-                      <span>4.00</span>
+
+                    <div className="gpa-meter-axis-bottom" aria-hidden="true">
+                      <span
+                        className="gpa-tick gpa-tick-tier1"
+                        style={{ left: "50%" }}
+                        data-milestone="2.00"
+                        title="Trung bình từ 2.00"
+                      >
+                        2.00 TB
+                      </span>
+                      <span
+                        className="gpa-tick gpa-tick-tier1"
+                        style={{ left: "90%" }}
+                        data-milestone="3.60"
+                        title="Xuất sắc từ 3.60"
+                      >
+                        3.60 XS
+                      </span>
+                      <span
+                        className="gpa-tick gpa-tick-tier2"
+                        style={{ left: "80%" }}
+                        data-milestone="3.20"
+                        title="Giỏi từ 3.20"
+                      >
+                        3.20 Giỏi
+                      </span>
                     </div>
                   </div>
 
@@ -454,7 +514,7 @@ export function CalcForm() {
 
               {scholarshipResult && (
                 <div className="result-card">
-                  <h3>Kết quả xét học bổng KKHT</h3>
+                  <h2>Kết quả xét học bổng KKHT</h2>
                   <div className="scholarship-status-row">
                     {scholarshipResult.eligible ? (
                       <CheckCircleIcon size={18} className="status-pass" />
@@ -483,7 +543,11 @@ export function CalcForm() {
                 onToggle={(e) => setRefExpanded(e.currentTarget.open)}
               >
                 <summary>Xem lại bảng quy đổi &amp; ngưỡng học bổng</summary>
-                {refExpanded && <QuickReferenceContent />}
+                {refExpanded && (
+                  <div className="quick-ref-details-body">
+                    <QuickReferenceContent />
+                  </div>
+                )}
               </details>
             </>
           )}
