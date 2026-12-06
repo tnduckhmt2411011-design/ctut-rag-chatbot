@@ -9,12 +9,17 @@ _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL | re.IGNORECASE)
 FAITHFULNESS_SYSTEM_PROMPT = (
     "Bạn là giám khảo đánh giá tính trung thực (faithfulness) của hệ thống hỏi đáp quy chế CTUT.\n"
     "Nhiệm vụ: Kiểm tra xem câu trả lời có được hậu thuẫn hoàn toàn bởi các đoạn ngữ cảnh "
-    "được cung cấp hay không.\n"
+    "(bao gồm phần tiêu đề siêu dữ liệu như tên văn bản, Điều/Khoản, Trang, ngày Ban hành, "
+    "khóa Áp dụng và nội dung từng đoạn [1], [2]...) hay không.\n"
     "Quy tắc:\n"
-    "- Trả về faithful = true nếu mọi khẳng định, con số, điều khoản và hướng dẫn trong câu "
-    "trả lời đều có căn cứ trực tiếp trong ngữ cảnh.\n"
+    "- Trả về faithful = true nếu mọi khẳng định, con số, điều khoản, khóa áp dụng và hướng dẫn "
+    "trong câu trả lời đều có căn cứ trực tiếp trong các đoạn ngữ cảnh.\n"
+    "- Trả về faithful = true nếu ngữ cảnh thực sự không chứa thông tin được hỏi và câu trả lời "
+    "từ chối trung thực (ví dụ: nêu rõ chưa có đủ thông tin trong tài liệu hiện tại) mà không "
+    "bịa đặt thêm quy chế, đường dẫn hay mức điểm ngoài ngữ cảnh.\n"
     "- Trả về faithful = false nếu câu trả lời bịa đặt chi tiết không có trong ngữ cảnh, "
-    "mâu thuẫn với ngữ cảnh, hoặc tự suy đoán quy chế/con số.\n"
+    "gán nhầm điều khoản/khóa áp dụng giữa các văn bản, mâu thuẫn với ngữ cảnh, hoặc tự suy đoán "
+    "quy chế/con số/xếp loại.\n"
     '- Chỉ trả về DUY NHẤT một JSON object đúng định dạng: '
     '{"faithful": true} hoặc {"faithful": false}.'
 )
@@ -58,9 +63,15 @@ def judge_faithfulness(
     context: Sequence[str],
     judge: LLMClient,
     *,
-    max_context_chars: int = 6000,
+    max_context_chars: int = 16000,
 ) -> bool:
     """Ask cross-model ``judge`` whether ``answer`` is strictly supported by ``context``."""
+    if (
+        isinstance(max_context_chars, bool)
+        or not isinstance(max_context_chars, int)
+        or max_context_chars < 1
+    ):
+        raise ValueError("max_context_chars phải là số nguyên >= 1.")
     cleaned_answer = answer.strip()
     if not cleaned_answer:
         return False

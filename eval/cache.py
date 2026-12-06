@@ -82,6 +82,7 @@ class CachingLLM:
         path: Path,
         max_rpm: int | None = None,
         *,
+        owns_inner: bool = False,
         clock_fn: Callable[[], float] = time.monotonic,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -90,6 +91,7 @@ class CachingLLM:
         ):
             raise ValueError("max_rpm phải là số nguyên >= 1 hoặc None.")
         self.inner = inner
+        self._owns_inner = owns_inner
         self.path = Path(path)
         self.max_rpm = max_rpm
         self._clock_fn = clock_fn
@@ -182,6 +184,8 @@ class CachingLLM:
         return self.inner.stream(messages)
 
     def close(self) -> None:
+        if not self._owns_inner:
+            return
         close_fn = getattr(self.inner, "close", None)
         if callable(close_fn):
             close_fn()

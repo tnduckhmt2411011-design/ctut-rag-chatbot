@@ -568,3 +568,364 @@ def test_score_propagates_llm_error_without_swallowing(tmp_path: Path) -> None:
             judge_backend="ollama",
             judge_llm=FailingLLM("ollama/qwen2.5:7b-instruct"),
         )
+
+
+def test_generate_accumulates_multi_call_tool_calls_tokens_and_latency(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ctut_rag.generation.pipeline import Answer, Source
+    from ctut_rag.llm.base import ToolCall
+
+    contexts_path = tmp_path / "contexts.jsonl"
+    chunk_dict = {
+        "id": "doc-1:0",
+        "doc_id": "doc-1",
+        "text": "Điều 8: Điểm chữ A+ quy đổi 4.0.",
+        "title": "Quy chế 2025",
+        "article": "Điều 8",
+        "page": 11,
+        "effective": True,
+        "issued_date": "2025-04-03",
+        "cohort_from": 2025,
+        "cohort_to": None,
+        "score": 0.92,
+    }
+    _write_jsonl(
+        contexts_path,
+        [
+            {
+                "id": "calc-1",
+                "split": "dev",
+                "category": "calc",
+                "question": "Tính GPA?",
+                "history": [],
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": "compute_gpa",
+                "expected_value": 3.50,
+                "top_k": 5,
+                "retrieved_chunks": [chunk_dict],
+            }
+        ],
+    )
+
+    class TwoCallLLM(FakeLLM):
+        def generate(
+            self,
+            messages: list[Message],
+            tools: list[ToolSpec] | None = None,
+        ) -> LLMResponse:
+            del tools
+            self.calls.append(list(messages))
+            if len(self.calls) == 1:
+                return LLMResponse(
+                    text="",
+                    tool_calls=[ToolCall(name="compute_gpa", arguments={"items": []})],
+                    latency_s=0.10,
+                    input_tokens=10,
+                    output_tokens=5,
+                    model=self._model_name,
+                    thinking_tokens=2,
+                )
+            return LLMResponse(
+                text="GPA của bạn là 3.50 [1].",
+                tool_calls=[],
+                latency_s=0.20,
+                input_tokens=15,
+                output_tokens=8,
+                model=self._model_name,
+                thinking_tokens=0,
+            )
+
+    def _fake_two_call_answer(
+        self: object,
+        question: str,
+        history: object = None,
+        cohort: object = None,
+    ) -> Answer:
+        del question, history, cohort
+        llm_client = self.llm  # type: ignore[attr-defined]
+        r1 = llm_client.generate([Message(role="user", content="call1")])
+        assert len(r1.tool_calls) == 1
+        r2 = llm_client.generate([Message(role="user", content="call2")])
+        return Answer(
+            text=r2.text,
+            sources=[
+                Source(
+                    "doc-1",
+                    "Quy chế 2025",
+                    "Điều 8",
+                    11,
+                    "https://ctuet.edu.vn",
+                    "snippet",
+                    True,
+                )
+            ],
+            refused=False,
+        )
+
+    monkeypatch.setattr("eval.run_eval.RagPipeline.answer", _fake_two_call_answer)
+
+    out_answers = tmp_path / "answers_gemini.jsonl"
+    run_generate_stage(
+        contexts_path,
+        out_answers,
+        backend="gemini",
+        top_k=3,
+        min_score=0.35,
+        llm=TwoCallLLM("gemini/gemini-3.5-flash-lite"),
+    )
+    rows = [json.loads(line) for line in out_answers.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["top_k"] == 3
+    assert len(row["tool_calls"]) == 1
+    assert row["tool_calls"][0]["name"] == "compute_gpa"
+    assert row["input_tokens"] == 25
+    assert row["output_tokens"] == 13
+    assert row["thinking_tokens"] == 2
+    assert row["latency_s"] == pytest.approx(0.30)
+    assert "Trang 11" in row["contexts"][0]
+    assert "Áp dụng: từ khóa 2025 trở đi" in row["contexts"][0]
+
+    score_summary = run_score_stage(
+        out_answers,
+        tmp_path / "report.md",
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+    )
+    assert score_summary["tool_call_correct"] == pytest.approx(1.0)
+    assert score_summary["recall_at_k"] == pytest.approx(1.0)
+    assert "recall_at_5" not in score_summary
+
+
+def test_retrieve_and_generate_resume_validation_and_test_guards(tmp_path: Path) -> None:
+    goldset = tmp_path / "goldset.jsonl"
+    _write_jsonl(
+        goldset,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Câu 1?",
+                "history": [],
+                "answer": "Đáp án.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+            {
+                "id": "q2",
+                "split": "dev",
+                "category": "policy",
+                "question": "Câu 2?",
+                "history": [],
+                "answer": "Đáp án.",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "variant_of": None,
+            },
+        ],
+    )
+    ctx_path = tmp_path / "contexts.jsonl"
+    chunks_map = {
+        "Câu 1?": [_sample_retrieved_chunk()],
+        "Câu 2?": [_sample_retrieved_chunk()],
+    }
+    r1 = FakeRetriever(chunks_map)
+    run_retrieve_stage(goldset, ctx_path, split="dev", top_k=5, limit=1, retriever=r1)
+    assert len(r1.calls) == 1
+
+    # Resuming with limit=2 skips q1 and retrieves only q2
+    r2 = FakeRetriever(chunks_map)
+    summary2 = run_retrieve_stage(goldset, ctx_path, split="dev", top_k=5, limit=2, retriever=r2)
+    assert summary2["newly_retrieved"] == 1
+    assert len(r2.calls) == 1
+
+    # Mismatched top_k on existing ctx_path must error instead of mixing configs
+    with pytest.raises(ValueError, match="top_k"):
+        run_retrieve_stage(goldset, ctx_path, split="dev", top_k=3, retriever=r2)
+
+    # Generate rejects widening (top_k > context top_k) and protects test split
+    answers = tmp_path / "answers.jsonl"
+    with pytest.raises(ValueError, match="top_k"):
+        run_generate_stage(ctx_path, answers, backend="gemini", top_k=6, llm=FakeLLM("gemini/m"))
+
+    test_ctx = tmp_path / "test_ctx.jsonl"
+    test_row = json.loads(ctx_path.read_text(encoding="utf-8").splitlines()[0])
+    test_row["split"] = "test"
+    _write_jsonl(test_ctx, [test_row])
+    with pytest.raises(ValueError, match="test"):
+        run_generate_stage(
+            test_ctx,
+            tmp_path / "ans_t.jsonl",
+            backend="gemini",
+            llm=FakeLLM("gemini/m"),
+        )
+
+
+def test_judge_honest_refusal_prompt_and_long_contexts_and_cached_gemini_score(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eval.cache import CachingLLM
+    from eval.judge import FAITHFULNESS_SYSTEM_PROMPT
+    from eval.run_eval import main
+
+    assert "chưa có đủ thông tin" in FAITHFULNESS_SYSTEM_PROMPT.lower()
+
+    long_chunks = [f"Đoạn {i} " + ("x" * 1800) for i in range(1, 6)]
+    judge = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    assert judge_faithfulness("Chưa có đủ thông tin [5].", long_chunks, judge) is True
+    assert "[5]" in judge.calls[0][-1].content
+
+    # Cached gemini score must not instantiate gemini client when all rows hit cache
+    answers = tmp_path / "answers_ollama.jsonl"
+    _write_jsonl(
+        answers,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q?",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "refused": False,
+                "answer": "Trả lời [1].",
+                "contexts": ["Ngữ cảnh A."],
+                "retrieved_chunks": [],
+                "generator": "ollama/qwen2.5:7b-instruct",
+                "generator_backend": "ollama",
+                "top_k": 5,
+                "latency_s": 0.5,
+            }
+        ],
+    )
+    cache_path = tmp_path / "judge_cache.jsonl"
+    pre_judge = FakeLLM("gemini/gemini-3.5-flash-lite", replies=['{"faithful": true}'])
+    with CachingLLM(pre_judge, cache_path) as pre_cached:
+        judge_faithfulness("Trả lời [1].", ["Ngữ cảnh A."], pre_cached)
+
+    from ctut_rag.config import Settings as RealSettings
+
+    monkeypatch.setattr(
+        "eval.run_eval.Settings",
+        lambda: RealSettings(
+            _env_file=None,
+            gemini_api_key=None,
+            gemini_model="gemini-3.5-flash-lite",
+        ),
+    )
+
+    def _forbid_make_client(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Should not build live Gemini client on 100% cache hit")
+
+    monkeypatch.setattr("eval.run_eval.make_client", _forbid_make_client)
+    res = run_score_stage(
+        answers,
+        tmp_path / "report.md",
+        judge_backend="gemini",
+        cache_path=cache_path,
+    )
+    assert res["faithfulness"] == pytest.approx(1.0)
+
+    # CLI validation tests
+    with pytest.raises(SystemExit):
+        main(["--stage", "score", "--out", str(tmp_path / "r.md")])
+    with pytest.raises(ValueError, match="limit"):
+        main(["--stage", "retrieve", "--limit", "-1", "--out", str(tmp_path / "c.jsonl")])
+
+
+def test_score_rejects_mixed_top_k_and_test_split_without_flag(tmp_path: Path) -> None:
+    mixed_answers = tmp_path / "answers_mixed.jsonl"
+    _write_jsonl(
+        mixed_answers,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q1?",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "refused": False,
+                "answer": "Đáp [1].",
+                "contexts": ["Ngữ cảnh [1]."],
+                "retrieved_chunks": [],
+                "generator": "gemini/gemini-3.5-flash-lite",
+                "generator_backend": "gemini",
+                "top_k": 5,
+                "latency_s": 0.4,
+            },
+            {
+                "id": "q2",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q2?",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "refused": False,
+                "answer": "Đáp [1].",
+                "contexts": ["Ngữ cảnh [1]."],
+                "retrieved_chunks": [],
+                "generator": "gemini/gemini-3.5-flash-lite",
+                "generator_backend": "gemini",
+                "top_k": 3,
+                "latency_s": 0.4,
+            },
+        ],
+    )
+    with pytest.raises(ValueError, match="trộn cấu hình"):
+        run_score_stage(
+            mixed_answers,
+            tmp_path / "report.md",
+            judge_backend="ollama",
+            judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        )
+
+    test_answers = tmp_path / "answers_test.jsonl"
+    _write_jsonl(
+        test_answers,
+        [
+            {
+                "id": "t1",
+                "split": "test",
+                "category": "policy",
+                "question": "T1?",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "refused": False,
+                "answer": "Đáp [1].",
+                "contexts": ["Ngữ cảnh [1]."],
+                "retrieved_chunks": [],
+                "generator": "gemini/gemini-3.5-flash-lite",
+                "generator_backend": "gemini",
+                "top_k": 5,
+                "latency_s": 0.4,
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="split='test'"):
+        run_score_stage(
+            test_answers,
+            tmp_path / "report.md",
+            judge_backend="ollama",
+            judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        )
+
+    summary = run_score_stage(
+        test_answers,
+        tmp_path / "report_test.md",
+        judge_backend="ollama",
+        allow_test_split=True,
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+    )
+    assert "split=test" in (tmp_path / "report_test.md").read_text(encoding="utf-8")
+    assert summary["faithfulness"] == pytest.approx(1.0)

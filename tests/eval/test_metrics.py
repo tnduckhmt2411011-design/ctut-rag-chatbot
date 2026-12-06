@@ -237,3 +237,103 @@ def test_goldset_file_schema_and_split_hygiene() -> None:
         if isinstance(it["variant_of"], str) and it["variant_of"].startswith("dev-seed-")
     )
     assert (dev_seed_matches + dev_seed_vars) / len(items) >= 0.40
+
+    chunks_path = Path("data/index/chunks.jsonl")
+    if chunks_path.is_file():
+        from ctut_rag.retrieval._serde import record_to_chunk
+
+        chunks_by_doc: dict[str, list[Chunk]] = {}
+        with chunks_path.open("r", encoding="utf-8") as handle:
+            for line in handle:
+                if line.strip():
+                    chunk = record_to_chunk(json.loads(line))
+                    chunks_by_doc.setdefault(chunk.doc_id, []).append(chunk)
+        assert validate_goldset(items, chunks_by_doc=chunks_by_doc, seed_questions=seed_core) == []
+
+
+def test_is_retrieval_eligible_and_tool_call_edge_cases() -> None:
+    from eval.metrics import is_retrieval_eligible
+
+    assert (
+        is_retrieval_eligible(
+            {"category": "policy", "should_refuse": False, "gold_refs": "bad"}
+        )
+        is False
+    )
+    calls = [ToolCall(name="compute_gpa", arguments={})]
+    with pytest.raises(ValueError):
+        tool_call_correct("compute_gpa", True, calls, "1.0")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        tool_call_correct("compute_gpa", float("nan"), calls, "1.0")
+
+
+def test_validate_goldset_checks_quote_and_article_independently() -> None:
+    chunk = _chunk(
+        "doc-1:0",
+        "doc-1",
+        "Không được mang phương tiện thu, phát, truyên tin vào phòng thi.",
+        article="Điều 16",
+    )
+    by_doc = {"doc-1": [chunk]}
+    base_item = {
+        "id": "dev-x",
+        "split": "dev",
+        "category": "policy",
+        "question": "Quy định phòng thi?",
+        "history": [],
+        "answer": "Không mang thiết bị.",
+        "gold_refs": [
+            {
+                "doc_id": "doc-1",
+                "article": "Điều 16",
+                "quote": "mang phương tiện thu, phát, truyền tin vào phòng thi.",
+            }
+        ],
+        "should_refuse": False,
+        "expected_tool": None,
+        "expected_value": None,
+        "variant_of": None,
+    }
+    # Quote typo ("truyền tin" vs "truyên tin") MUST fail even when article matches!
+    errs = validate_goldset([base_item], chunks_by_doc=by_doc)
+    assert any("quote" in e.lower() for e in errs)
+
+    # Dead article ("Điều 14" != "Điều 16") MUST fail even when quote matches!
+    dead_art = dict(base_item)
+    dead_art["gold_refs"] = [
+        {
+            "doc_id": "doc-1",
+            "article": "Điều 14",
+            "quote": "mang phương tiện thu, phát, truyên tin vào phòng thi.",
+        }
+    ]
+    errs_art = validate_goldset([dead_art], chunks_by_doc=by_doc)
+    assert any("article" in e.lower() for e in errs_art)
+
+
+def test_validate_goldset_rejects_invalid_fields() -> None:
+    bad_items = [
+        {
+            "id": "test-leak",
+            "split": "test",
+            "category": "policy",
+            "question": "Câu hỏi hạt giống?",
+            "history": [{"role": "invalid", "content": 123}],
+            "answer": 999,
+            "gold_refs": [{"doc_id": "doc-1", "article": None, "quote": "ngắn"}],
+            "should_refuse": False,
+            "expected_tool": "",
+            "expected_value": True,
+            "variant_of": "missing-id",
+            "chunk_id": "doc-1:0",
+        }
+    ]
+    errs = validate_goldset(bad_items, seed_questions=["Câu hỏi hạt giống?"])
+    assert any("chunk_id" in e for e in errs)
+    assert any("test" in e for e in errs)
+    assert any("history" in e for e in errs)
+    assert any("answer" in e for e in errs)
+    assert any("expected_tool" in e for e in errs)
+    assert any("expected_value" in e for e in errs)
+    assert any("variant_of" in e for e in errs)
+    assert any("8 từ" in e for e in errs)

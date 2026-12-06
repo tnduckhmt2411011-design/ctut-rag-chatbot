@@ -77,7 +77,11 @@ def is_retrieval_eligible(item: Mapping[str, Any]) -> bool:
     if bool(item.get("should_refuse")):
         return False
     gold_refs = item.get("gold_refs")
-    return isinstance(gold_refs, Sequence) and len(gold_refs) > 0
+    return (
+        isinstance(gold_refs, Sequence)
+        and not isinstance(gold_refs, (str, bytes))
+        and len(gold_refs) > 0
+    )
 
 
 def _item_retrieved_chunks(item: Mapping[str, Any]) -> Sequence[Chunk]:
@@ -160,6 +164,12 @@ def tool_call_correct(
 
     if expected_value is None:
         return True
+    if (
+        isinstance(expected_value, bool)
+        or not isinstance(expected_value, (int, float))
+        or not math.isfinite(expected_value)
+    ):
+        raise ValueError(f"expected_value không hợp lệ: {expected_value!r}")
 
     extracted = _extract_floats(final_text)
     return any(abs(val - expected_value) <= 0.01 + 1e-9 for val in extracted)

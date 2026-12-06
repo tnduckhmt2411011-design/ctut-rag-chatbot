@@ -16,8 +16,8 @@
 
 | Chỉ số | Giá trị | Ghi chú |
 |---|---:|---|
-| Recall@5 | **48.28%** | `n=87` câu hợp lệ (bỏ `25` câu ngoài phạm vi) |
-| MRR | **0.3676** | Mean Reciprocal Rank trên tập hợp lệ |
+| Recall@5 | **47.13%** | `n=87` câu hợp lệ (`41/87`; bỏ `25` câu ngoài phạm vi) |
+| MRR | **0.3580** | Mean Reciprocal Rank trên tập hợp lệ |
 | Faithfulness (Judge: `ollama/qwen2.5:7b-instruct`) | **27.68%** | `31/112` câu trả lời không từ chối |
 | Refusal Accuracy | **77.68%** | `n=112` (TP=0/25 câu cần từ chối, FP=0 từ chối nhầm) |
 | Tool Call Correct | **0.00%** | `n=12` câu `calc` |
@@ -31,8 +31,8 @@
 | `calc` | 12 | 25.0% | 0.208 | 0 | 0.0% |
 | `multi_turn` | 12 | 58.3% | 0.458 | 0 | 41.7% |
 | `out_of_scope` | 25 | – | – | 0 | 12.0% |
-| `policy` | 33 | 57.6% | 0.443 | 0 | 30.3% |
-| `procedure` | 30 | 43.3% | 0.312 | 0 | 43.3% |
+| `policy` | 33 | 54.5% | 0.433 | 0 | 30.3% |
+| `procedure` | 30 | 43.3% | 0.296 | 0 | 43.3% |
 
 ## Phân rã Retrieval theo nhóm con (tách riêng `variant` không dấu, `n=87` hợp lệ)
 
@@ -40,15 +40,16 @@ Bảng tổng hợp theo `category` ở trên gộp cả 19 biến thể **khôn
 
 | Nhóm con (`dev`) | Số câu | Recall@5 | MRR | Ghi chú nguyên nhân chính |
 |---|---:|---:|---:|---|
-| `policy` (có dấu) | 26 | **73.1%** (`19/26`) | **0.562** | Tốt trên văn bản quy chế rõ; `7` câu trượt do nhiễu báo cáo CTĐT hoặc tách Điều/Khoản |
-| `procedure` (có dấu) | 18 | **72.2%** (`13/18`) | **0.520** | Tốt trên biểu mẫu/quy trình ngắn; `5` câu trượt đều có báo cáo CTĐT hoặc từ đồng nghĩa |
+| `policy` (có dấu) | 26 | **69.2%** (`18/26`) | **0.549** | Tốt trên văn bản quy chế rõ; `8` câu trượt do nhiễu báo cáo CTĐT hoặc tách/trùng Điều/Khoản |
+| `procedure` (có dấu) | 18 | **72.2%** (`13/18`) | **0.493** | Tốt trên biểu mẫu/quy trình ngắn; `5` câu trượt đều có báo cáo CTĐT hoặc từ đồng nghĩa |
 | `multi_turn` | 12 | **58.3%** (`7/12`) | **0.458** | Chưa có query rewrite ở Task 8 nên đại từ/ngữ cảnh lượt trước không mang vào truy vấn |
 | `calc` | 12 | **25.0%** (`3/12`) | **0.208** | Câu hỏi tính GPA/học bổng nhiều con số nhiễu với bảng điểm CTĐT và thiếu tool tính toán |
 | `variant` (không dấu) | 19 | **0.0%** (`0/19`) | **0.000** | `intfloat/multilingual-e5-small` sụp đổ hoàn toàn khi tiếng Việt mất dấu; chưa có BM25 bỏ dấu |
 
 > [!NOTE]
 > - **Ghi chú generator:** Chạy tách tiến trình với `gemini/gemini-3.5-flash-lite` (`--max-rpm 10`) do `gemini-3-flash-preview` chạm giới hạn Free Tier (`20 RPD`) sau phiên smoke Task 7 và `gemini-2.5-flash-lite` trả HTTP 404.
-> - **Hiện tượng nhiễu kho tài liệu:** Trong `45` câu hợp lệ bị trượt `Recall@5`, có tới **`37/45` (`82.2%`)** có các chunk bảng biểu/mô tả dài từ 8 báo cáo tự đánh giá CTĐT (`ctdt-bao-cao-tu-danh-gia-*`) chen vào top-5.
+> - **Hiện tượng nhiễu kho tài liệu:** Trong `46` câu hợp lệ bị trượt `Recall@5`, có tới **`37/46` (`80.4%`)** có các chunk bảng biểu/mô tả dài từ 8 báo cáo tự đánh giá CTĐT (`ctdt-bao-cao-tu-danh-gia-*`) chen vào top-5.
+> - **Ghi chú đồng bộ sau kiểm toán PR #8:** Bản chạy sơ bộ trước khi siết chặt `gold_refs` đạt `Recall@5=48.28%` (`42/87`, `MRR=0.3676`); sau khi đặt `article=null` cho các tham chiếu trùng/nhiều chunk để khớp chính xác theo `quote` và sửa 2 lỗi OCR trong `goldset.jsonl`, kết quả xác định trên cùng `eval/contexts.jsonl` (`git_sha=27f0082`) là **`Recall@5=47.13%` (`41/87`)**, **`MRR=0.3580`** (không làm thay đổi quyết định Pivot Gate `< 60%`). Các chỉ số Faithfulness (`27.68%` auto, `92.5%` chấm tay, `judge_agreement=27.5%`) phản ánh bản chạy gốc `27f0082`, trong khi PR #8 đã vá xong toàn bộ 4 lỗi ở judge/harness (`FAITHFULNESS_SYSTEM_PROMPT` hỗ trợ từ chối trung thực, `max_context_chars=16000`, `format_chunk_block` kèm siêu dữ liệu trong `contexts`, và Ollama `num_ctx=8192`) sẵn sàng cho lượt đánh giá Task 9.
 
 ## Kiểm toán tay 40 mẫu Faithfulness & độ tin cậy của Judge
 
@@ -96,9 +97,9 @@ Bảng tổng hợp theo `category` ở trên gộp cả 19 biến thể **khôn
 ## Quyết định Mốc Tuần 6 (Sprint 3 Pivot Gate)
 
 - **Điều kiện cổng trong Spec (`docs/superpowers/specs/2026-12-01-rag-ctut-design.md` mục 7):** Nếu `Recall@5 baseline (dev) < 60%` thì tạm hoãn module tính GPA/học bổng (Task 11–12), ưu tiên tuần 7–8 sửa Retrieval.
-- **Kết quả thực đo:** `Recall@5 (dev) = 48.28%` (`< 60%`) → **KÍCH HOẠT Pivot Gate Tuần 6:**
+- **Kết quả thực đo:** `Recall@5 (dev) = 47.13%` (`< 60%`) → **KÍCH HOẠT Pivot Gate Tuần 6:**
   1. **Tạm hoãn Task 11–12** cho đến khi re-eval trên `split="dev"` vượt ngưỡng **`Recall@5 ≥ 60%`**.
   2. **Ưu tiên Sprint 4 vào Retrieval & Hiệu chuẩn:**
-     - **Task 9:** Thêm BM25 tách từ tiếng Việt kèm bản không dấu + RRF + Cross-Encoder Reranker + hiệu chuẩn ngưỡng từ chối `min_score` trên điểm sigmoid reranker (tách hẳn phân bố OOS vs in-scope thay cho `0.35` trên cosine `e5-small`), đồng thời sửa 3 lỗi ở `eval/judge.py` và `eval/run_eval.py` trước khi chấm `hybrid_rerank.md`.
+     - **Task 9:** Thêm BM25 tách từ tiếng Việt kèm bản không dấu + RRF + Cross-Encoder Reranker + hiệu chuẩn ngưỡng từ chối `min_score` trên điểm sigmoid reranker (tách hẳn phân bố OOS vs in-scope thay cho `0.35` trên cosine `e5-small`), dùng cấu hình judge/harness đã sửa trong PR #8 để chấm `hybrid_rerank.md`.
      - **Task 10:** Mở rộng viết tắt CTUT (`rules/abbreviations.yaml`) và viết lại câu hỏi đa lượt (`rewrite_query`) cho nhóm `multi_turn`.
 

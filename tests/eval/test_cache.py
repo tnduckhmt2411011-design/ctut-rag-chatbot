@@ -114,3 +114,33 @@ def test_cached_llm_rate_limits_only_cache_misses(tmp_path: Path) -> None:
     assert len(inner.calls) == 2
     assert len(sleeps) == 1
     assert sleeps[0] == 4.0
+
+
+def test_cached_llm_rejects_malformed_jsonl_and_preserves_caller_client_lifecycle(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    class ClosableLLM(RecordingLLM):
+        def __init__(self) -> None:
+            super().__init__("gemini/closable")
+            self.closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    caller_owned = ClosableLLM()
+    cache_ok = tmp_path / "ok.jsonl"
+    with CachingLLM(caller_owned, cache_ok):
+        pass
+    assert caller_owned.closed is False
+
+    self_owned = ClosableLLM()
+    with CachingLLM(self_owned, cache_ok, owns_inner=True):
+        pass
+    assert self_owned.closed is True
+
+    bad_cache = tmp_path / "bad.jsonl"
+    bad_cache.write_text("{not json\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="JSONL"):
+        CachingLLM(caller_owned, bad_cache)

@@ -56,12 +56,12 @@ Chọn **B**: lý do là mục đích học và CV. Hướng A vẫn dùng đư�
 - Host triển khai phải chạy được `bge-m3` + reranker cùng lúc; đo RAM/latency trước khi chọn host.
 
 ## 7. Tiêu chí thành công cuối tuần 12
-> Các chỉ số dưới đây được **chốt lại sau khi có baseline thực đo cuối tuần 6 trên tập `dev`** (`git_sha: 27f0082`, `n=112`, `Recall@5=48.28%`, chi tiết trong `eval/reports/baseline.md`). Mốc tuần 6 (`Recall@5 < 60%`) đã **kích hoạt Pivot Gate**: hoãn Task 11–12 và dồn ưu tiên Sprint 4 cho Task 9–10 đến khi re-eval `split="dev"` đạt `Recall@5 ≥ 60%`.
+> Các chỉ số dưới đây được **chốt lại sau khi có baseline thực đo cuối tuần 6 trên tập `dev`** (`git_sha: 27f0082`, `n=112`, `Recall@5=47.13%`, chi tiết trong `eval/reports/baseline.md`). Mốc tuần 6 (`Recall@5 < 60%`) đã **kích hoạt Pivot Gate**: hoãn Task 11–12 và dồn ưu tiên Sprint 4 cho Task 9–10 đến khi re-eval `split="dev"` đạt `Recall@5 ≥ 60%`.
 
 | Chỉ số | Mục tiêu chốt (đo trên `test` ở Task 17) | Cơ sở thực đo Baseline Tuần 6 (`dev`, `n=112`) |
 |---|---|---|
 | Gold set | **≥ 150 câu**, **≥ 20%** ngoài phạm vi/cần từ chối | **Đạt:** `160` câu (`112 dev` + `48 test`), `23.1%` (`37/160`) ngoài phạm vi |
-| Recall@5 | **≥ 75%** toàn tập hợp lệ (`≥ 80%` câu có dấu `policy`/`procedure`; `≥ 65%` biến thể không dấu) | Baseline: **`48.28%`** (`73.1%` policy, `72.2%` procedure, `58.3%` multi_turn, `25.0%` calc, `0.0%` không dấu) |
+| Recall@5 | **≥ 75%** toàn tập hợp lệ (`≥ 80%` câu có dấu `policy`/`procedure`; `≥ 65%` biến thể không dấu) | Baseline: **`47.13%`** (`69.2%` policy, `72.2%` procedure, `58.3%` multi_turn, `25.0%` calc, `0.0%` không dấu) |
 | Faithfulness | **≥ 85%** (sau khi hiệu chuẩn judge đạt `judge_agreement ≥ 80%`, cộng hậu kiểm mẫu tay) | Chấm tay `n=40`: **`92.5%`** (`83.3%` câu có nội dung); auto judge cũ `27.68%` (`agreement=27.5%`) |
 | Từ chối đúng câu ngoài phạm vi | **Refusal Accuracy ≥ 85%** (`OOS hard-refusal TP ≥ 80%`, `FP ≤ 10%` trên điểm reranker) | Baseline cosine (`min_score=0.35`): `77.68%` (`TP=0/25`, `FP=0`; LLM từ chối mềm `24/25`) |
 | Hàm tính GPA/học bổng | **100% test đúng** với ví dụ đối chiếu quy chế (chỉ đối với mục đã có văn bản trong `data/raw/`) | Hoãn triển khai đến khi `Recall@5 (dev) ≥ 60%` theo Pivot Gate |

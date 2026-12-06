@@ -4,13 +4,14 @@ import math
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
+from ctut_rag.generation.prompts import format_chunk_block
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import (
     LLMClient,
@@ -39,6 +40,35 @@ from eval.metrics import (
 
 _VALID_SPLITS = frozenset({"dev", "test", "beta"})
 _VALID_CATEGORIES = frozenset({"policy", "procedure", "calc", "out_of_scope", "multi_turn"})
+
+
+def _validate_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{name} phải là số nguyên >= 1.")
+    return value
+
+
+def _validate_optional_limit(limit: Any) -> int | None:
+    if limit is None:
+        return None
+    return _validate_positive_int(limit, "limit")
+
+
+def _ensure_no_test_split(rows: Sequence[Mapping[str, Any]], allow_test_split: bool) -> None:
+    if allow_test_split:
+        return
+    if any(row.get("split") == "test" for row in rows):
+        raise ValueError(
+            "Không được phép chạy trên split='test' trước Task 17 "
+            "(trừ khi truyền --allow-test-split)."
+        )
+
+
+def _sum_optional_ints(values: Sequence[int | None]) -> int | None:
+    non_null = [v for v in values if isinstance(v, int) and not isinstance(v, bool)]
+    if not non_null:
+        return None
+    return sum(non_null)
 
 
 def _git_short_sha() -> str:
@@ -156,8 +186,34 @@ def validate_goldset(
 
         if not isinstance(should_refuse, bool):
             errors.append(f"Item {item_id}: should_refuse phải là bool")
-        if not isinstance(item.get("history"), list):
+        raw_history = item.get("history")
+        if not isinstance(raw_history, list):
             errors.append(f"Item {item_id}: history phải là list")
+        else:
+            for h_idx, h_msg in enumerate(raw_history, start=1):
+                if (
+                    not isinstance(h_msg, Mapping)
+                    or h_msg.get("role") not in ("user", "assistant")
+                    or not isinstance(h_msg.get("content"), str)
+                ):
+                    errors.append(
+                        f"Item {item_id} history #{h_idx}: phải có role "
+                        "('user'/'assistant') và content str"
+                    )
+        if not isinstance(item.get("answer"), str):
+            errors.append(f"Item {item_id}: answer phải là str")
+        expected_tool = item.get("expected_tool")
+        if expected_tool is not None and (
+            not isinstance(expected_tool, str) or not expected_tool.strip()
+        ):
+            errors.append(f"Item {item_id}: expected_tool={expected_tool!r} không hợp lệ")
+        expected_value = item.get("expected_value")
+        if expected_value is not None and (
+            isinstance(expected_value, bool)
+            or not isinstance(expected_value, (int, float))
+            or not math.isfinite(expected_value)
+        ):
+            errors.append(f"Item {item_id}: expected_value={expected_value!r} không hợp lệ")
         if not isinstance(gold_refs, list):
             errors.append(f"Item {item_id}: gold_refs phải là list")
             continue
@@ -183,6 +239,7 @@ def validate_goldset(
             article = ref.get("article")
             quote = ref.get("quote")
             has_article = isinstance(article, str) and bool(article.strip())
+            has_quote = isinstance(quote, str) and bool(quote.strip())
             has_long_quote = isinstance(quote, str) and len(quote.split()) >= 8
             if not (has_article or has_long_quote):
                 errors.append(
@@ -190,6 +247,21 @@ def validate_goldset(
                 )
             if chunks_by_doc is not None:
                 doc_chunks = chunks_by_doc.get(doc_id, [])
+                if has_article and not any(
+                    ch.article and normalize_text(str(article)) == normalize_text(ch.article)
+                    for ch in doc_chunks
+                ):
+                    errors.append(
+                        f"Item {item_id} ref #{ref_idx}: article={article!r} "
+                        f"không tồn tại trong doc_id={doc_id!r}"
+                    )
+                if has_quote and not any(
+                    normalize_text(str(quote)) in normalize_text(ch.text) for ch in doc_chunks
+                ):
+                    errors.append(
+                        f"Item {item_id} ref #{ref_idx}: quote không khớp chunk nào "
+                        f"của doc_id={doc_id!r}"
+                    )
                 if not any(ref_matches_chunk(ref, ch) for ch in doc_chunks):
                     errors.append(
                         f"Item {item_id} ref #{ref_idx}: không khớp chunk nào của doc_id={doc_id!r}"
@@ -199,7 +271,12 @@ def validate_goldset(
         item_id = item.get("id")
         variant_of = item.get("variant_of")
         if variant_of is not None:
-            if not isinstance(variant_of, str) or variant_of not in seen_ids:
+            if (
+                not isinstance(variant_of, str)
+                or not variant_of.strip()
+                or variant_of not in seen_ids
+                or variant_of == item_id
+            ):
                 errors.append(f"Item {item_id}: variant_of={variant_of!r} không tồn tại")
             elif seen_ids[variant_of] != str(item.get("split")):
                 errors.append(
@@ -237,11 +314,15 @@ class _PrecomputedRetriever:
 
 
 class _UsageTrackingLLM:
-    """Thin LLMClient decorator capturing tokens/latency/tool_calls per pipeline call."""
+    """Thin LLMClient decorator accumulating tokens/latency/tool_calls across calls."""
 
     def __init__(self, inner: LLMClient) -> None:
         self.inner = inner
-        self.last_response: LLMResponse | None = None
+        self.responses: list[LLMResponse] = []
+
+    @property
+    def last_response(self) -> LLMResponse | None:
+        return self.responses[-1] if self.responses else None
 
     @property
     def model_id(self) -> str:
@@ -253,11 +334,57 @@ class _UsageTrackingLLM:
         tools: list[ToolSpec] | None = None,
     ) -> LLMResponse:
         resp = self.inner.generate(messages, tools=tools)
-        self.last_response = resp
+        self.responses.append(resp)
         return resp
 
     def stream(self, messages: list[Message]) -> Any:
         return self.inner.stream(messages)
+
+
+class _LazyJudgeClient:
+    """Defer judge HTTP client instantiation until the first uncached generate() call."""
+
+    def __init__(self, backend: str, cfg: Settings) -> None:
+        self._backend = backend
+        self._cfg = cfg
+        self._inner: LLMClient | None = None
+
+    @property
+    def model_id(self) -> str:
+        if self._backend == "ollama":
+            return f"ollama/{self._cfg.ollama_model.strip()}"
+        return f"gemini/{self._cfg.gemini_model.strip().removeprefix('models/')}"
+
+    def _get_inner(self) -> LLMClient:
+        if self._inner is None:
+            if self._backend == "ollama":
+                self._inner = OllamaClient(
+                    base_url=self._cfg.ollama_url,
+                    model=self._cfg.ollama_model,
+                    timeout=300.0,
+                    keep_alive="10m",
+                    options={"num_predict": 48, "temperature": 0.0, "num_ctx": 8192},
+                )
+            else:
+                self._inner = make_client(self._cfg, backend="gemini")
+        return self._inner
+
+    def generate(
+        self,
+        messages: list[Message],
+        tools: list[ToolSpec] | None = None,
+    ) -> LLMResponse:
+        return self._get_inner().generate(messages, tools=tools)
+
+    def stream(self, messages: list[Message]) -> Iterator[str]:
+        return self._get_inner().stream(messages)
+
+    def close(self) -> None:
+        if self._inner is not None:
+            close_fn = getattr(self._inner, "close", None)
+            if callable(close_fn):
+                close_fn()
+            self._inner = None
 
 
 def run_retrieve_stage(
@@ -278,17 +405,29 @@ def run_retrieve_stage(
         raise ValueError(
             "Không được phép chạy --split test trước Task 17 (trừ khi truyền --allow-test-split)."
         )
-    if top_k < 1:
-        raise ValueError("top_k phải >= 1.")
+    top_k = _validate_positive_int(top_k, "top_k")
+    validated_limit = _validate_optional_limit(limit)
 
     cfg = settings or Settings()
     gold_items = [row for row in _load_jsonl(goldset_path) if row.get("split") == split]
-    if limit is not None:
-        gold_items = gold_items[:limit]
+    if validated_limit is not None:
+        gold_items = gold_items[:validated_limit]
 
     existing_by_id: dict[str, dict[str, Any]] = {}
     if out_path.is_file():
         for row in _load_jsonl(out_path):
+            row_split = row.get("split")
+            if row_split is not None and row_split != split:
+                raise ValueError(
+                    f"Không thể resume {out_path}: cấu hình split hiện có "
+                    f"({row_split!r}) khác {split!r}."
+                )
+            row_top_k = row.get("top_k")
+            if row_top_k is not None and row_top_k != top_k:
+                raise ValueError(
+                    f"Không thể resume {out_path}: cấu hình top_k hiện có "
+                    f"({row_top_k!r}) khác {top_k!r}."
+                )
             rid = row.get("id")
             if isinstance(rid, str):
                 existing_by_id[rid] = row
@@ -354,20 +493,22 @@ def run_retrieve_stage(
         )
 
     metrics = evaluate_retrieval(eval_items, k=top_k)
-    summary = {
+    summary: dict[str, Any] = {
         "split": split,
         "top_k": top_k,
         "total_items": len(gold_items),
         "newly_retrieved": len(pending),
-        "recall_at_5": metrics["recall_at_k"],
+        "recall_at_k": metrics["recall_at_k"],
         "mrr": metrics["mrr"],
         "eligible_count": metrics["eligible_count"],
         "ignored_count": metrics["ignored_count"],
     }
+    if top_k == 5:
+        summary["recall_at_5"] = metrics["recall_at_k"]
     print(
         f"[retrieve] split={split} total={summary['total_items']} "
         f"eligible={summary['eligible_count']} ignored={summary['ignored_count']} "
-        f"Recall@{top_k}={summary['recall_at_5']:.4f} MRR={summary['mrr']:.4f}"
+        f"Recall@{top_k}={summary['recall_at_k']:.4f} MRR={summary['mrr']:.4f}"
     )
     return summary
 
@@ -382,6 +523,7 @@ def run_generate_stage(
     limit: int | None = None,
     min_score: float | None = None,
     top_k: int = 5,
+    allow_test_split: bool = False,
     llm: LLMClient | None = None,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
@@ -389,16 +531,64 @@ def run_generate_stage(
     selected_backend = backend.strip().lower()
     if selected_backend not in ("gemini", "ollama"):
         raise ValueError(f"backend không hợp lệ: {backend!r}")
+    top_k = _validate_positive_int(top_k, "top_k")
+    validated_limit = _validate_optional_limit(limit)
 
     cfg = settings or Settings()
-    effective_min_score = cfg.min_score if min_score is None else float(min_score)
+    if min_score is not None:
+        if (
+            isinstance(min_score, bool)
+            or not isinstance(min_score, (int, float))
+            or not math.isfinite(min_score)
+        ):
+            raise ValueError(f"min_score không hợp lệ: {min_score!r}")
+        effective_min_score = float(min_score)
+    else:
+        effective_min_score = cfg.min_score
+
     context_rows = _load_jsonl(contexts_path)
-    if limit is not None:
-        context_rows = context_rows[:limit]
+    if validated_limit is not None:
+        context_rows = context_rows[:validated_limit]
+    _ensure_no_test_split(context_rows, allow_test_split)
+
+    expected_splits = {str(r.get("split")) for r in context_rows if r.get("split") is not None}
+    for row in context_rows:
+        ctx_top_k = row.get("top_k")
+        if isinstance(ctx_top_k, int) and not isinstance(ctx_top_k, bool) and ctx_top_k < top_k:
+            raise ValueError(
+                f"top_k={top_k} vượt quá số kết quả truy xuất trong "
+                f"{contexts_path} (top_k={ctx_top_k})."
+            )
 
     done_ids: set[str] = set()
     if out_path.is_file():
-        for row in _load_jsonl(out_path):
+        existing_rows = _load_jsonl(out_path)
+        _ensure_no_test_split(existing_rows, allow_test_split)
+        for row in existing_rows:
+            row_backend = row.get("generator_backend")
+            if isinstance(row_backend, str) and row_backend != selected_backend:
+                raise ValueError(
+                    f"Không thể resume {out_path}: backend hiện có "
+                    f"({row_backend!r}) khác {selected_backend!r}."
+                )
+            row_split = row.get("split")
+            if row_split is not None and expected_splits and str(row_split) not in expected_splits:
+                raise ValueError(
+                    f"Không thể resume {out_path}: split hiện có "
+                    f"({row_split!r}) không khớp contexts."
+                )
+            row_top_k = row.get("top_k")
+            if row_top_k is not None and row_top_k != top_k:
+                raise ValueError(
+                    f"Không thể resume {out_path}: top_k hiện có ({row_top_k!r}) khác {top_k!r}."
+                )
+            row_min_score = row.get("min_score")
+            if isinstance(row_min_score, (int, float)) and not isinstance(row_min_score, bool):
+                if abs(float(row_min_score) - effective_min_score) > 1e-9:
+                    raise ValueError(
+                        f"Không thể resume {out_path}: min_score hiện có "
+                        f"({row_min_score!r}) khác {effective_min_score!r}."
+                    )
             rid = row.get("id")
             if isinstance(rid, str):
                 done_ids.add(rid)
@@ -416,7 +606,9 @@ def run_generate_stage(
                     stack.callback(close_fn)
             active_llm: LLMClient
             if cache_path is not None:
-                active_llm = stack.enter_context(CachingLLM(base_llm, cache_path, max_rpm=max_rpm))
+                active_llm = stack.enter_context(
+                    CachingLLM(base_llm, cache_path, max_rpm=max_rpm, owns_inner=False)
+                )
             else:
                 active_llm = base_llm
 
@@ -433,7 +625,9 @@ def run_generate_stage(
                 history = [
                     Message(role=m["role"], content=m["content"])
                     for m in (row.get("history") or [])
-                    if isinstance(m, Mapping) and m.get("role") in ("user", "assistant")
+                    if isinstance(m, Mapping)
+                    and m.get("role") in ("user", "assistant")
+                    and isinstance(m.get("content"), str)
                 ]
                 cohort_raw = row.get("cohort")
                 cohort = (
@@ -444,7 +638,11 @@ def run_generate_stage(
                 t0 = time.perf_counter()
                 ans = pipeline.answer(str(row["question"]), history=history, cohort=cohort)
                 wall_s = time.perf_counter() - t0
-                resp = tracker.last_response
+                all_responses = tracker.responses
+                all_tool_calls = [tc for resp in all_responses for tc in resp.tool_calls]
+                total_latency_s = (
+                    sum(resp.latency_s for resp in all_responses) if all_responses else wall_s
+                )
 
                 selected_chunks = retrieved[:top_k]
                 out_row = {
@@ -473,21 +671,26 @@ def run_generate_stage(
                         }
                         for s in ans.sources
                     ],
-                    "contexts": [rc.chunk.text for rc in selected_chunks],
+                    "contexts": [format_chunk_block(rc) for rc in selected_chunks],
                     "retrieved_chunks": row.get("retrieved_chunks") or [],
                     "generator": active_llm.model_id,
                     "generator_backend": selected_backend,
                     "embed_model": row.get("embed_model", cfg.embed_model),
-                    "top_k": int(row.get("top_k", top_k)),
+                    "top_k": top_k,
                     "rerank_candidates": int(row.get("rerank_candidates", cfg.rerank_candidates)),
                     "min_score": effective_min_score,
-                    "latency_s": round(resp.latency_s if resp is not None else wall_s, 4),
-                    "input_tokens": resp.input_tokens if resp is not None else None,
-                    "output_tokens": resp.output_tokens if resp is not None else None,
-                    "thinking_tokens": resp.thinking_tokens if resp is not None else None,
+                    "latency_s": round(total_latency_s, 4),
+                    "input_tokens": _sum_optional_ints(
+                        [resp.input_tokens for resp in all_responses]
+                    ),
+                    "output_tokens": _sum_optional_ints(
+                        [resp.output_tokens for resp in all_responses]
+                    ),
+                    "thinking_tokens": _sum_optional_ints(
+                        [resp.thinking_tokens for resp in all_responses]
+                    ),
                     "tool_calls": [
-                        {"name": tc.name, "arguments": tc.arguments}
-                        for tc in (resp.tool_calls if resp is not None else [])
+                        {"name": tc.name, "arguments": tc.arguments} for tc in all_tool_calls
                     ],
                 }
                 _append_jsonl_row(out_path, out_row)
@@ -547,6 +750,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         f"`{summary['thinking_tokens']:,}`"
     )
 
+    recall_val = float(summary.get("recall_at_k", summary.get("recall_at_5", 0.0)))
     lines = [
         f"# Báo cáo Đánh giá RAG (`split={header['split']}`)",
         "",
@@ -566,7 +770,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         "",
         "| Chỉ số | Giá trị | Ghi chú |",
         "|---|---:|---|",
-        f"| Recall@{header['top_k']} | **{summary['recall_at_5'] * 100:.2f}%** | {recall_note} |",
+        f"| Recall@{header['top_k']} | **{recall_val * 100:.2f}%** | {recall_note} |",
         f"| MRR | **{summary['mrr']:.4f}** | Mean Reciprocal Rank trên tập hợp lệ |",
         f"| Faithfulness (Judge: `{header['judge']}`) | {faith_cell} |",
         f"| Refusal Accuracy | {refusal_cell} |",
@@ -607,6 +811,7 @@ def run_score_stage(
     limit: int | None = None,
     chunk_max_tokens: int = 500,
     rerank_model: str = "none",
+    allow_test_split: bool = False,
     judge_llm: LLMClient | None = None,
     settings: Settings | None = None,
     scored_items_out: Path | None = None,
@@ -615,15 +820,37 @@ def run_score_stage(
     selected_judge = judge_backend.strip().lower()
     if selected_judge not in ("gemini", "ollama"):
         raise ValueError(f"judge backend không hợp lệ: {judge_backend!r}")
+    validated_limit = _validate_optional_limit(limit)
+    chunk_max_tokens = _validate_positive_int(chunk_max_tokens, "chunk_max_tokens")
 
     rows = _load_jsonl(answers_path)
-    if limit is not None:
-        rows = rows[:limit]
+    if validated_limit is not None:
+        rows = rows[:validated_limit]
     if not rows:
         raise ValueError(f"Không có câu trả lời nào trong {answers_path}")
+    _ensure_no_test_split(rows, allow_test_split)
 
     generator_names: list[str] = []
+    splits_seen: set[str] = set()
+    top_k_seen: set[int] = set()
+    embed_seen: set[str] = set()
+    rerank_cand_seen: set[int] = set()
+    min_score_seen: set[float] = set()
     for row in rows:
+        if row.get("split") is not None:
+            splits_seen.add(str(row["split"]))
+        row_top_k = row.get("top_k", 5)
+        top_k_seen.add(_validate_positive_int(row_top_k, "top_k"))
+        if row.get("embed_model") is not None:
+            embed_seen.add(str(row["embed_model"]))
+        if row.get("rerank_candidates") is not None:
+            rerank_cand_seen.add(
+                _validate_positive_int(row["rerank_candidates"], "rerank_candidates")
+            )
+        row_ms = row.get("min_score")
+        if isinstance(row_ms, (int, float)) and not isinstance(row_ms, bool):
+            min_score_seen.add(round(float(row_ms), 9))
+
         gen_name = str(row.get("generator") or "")
         gen_backend = _detect_backend(gen_name, row.get("generator_backend"))
         if gen_backend == selected_judge:
@@ -634,28 +861,29 @@ def run_score_stage(
         if gen_name:
             generator_names.append(gen_name)
 
+    if len(splits_seen) > 1 or len(top_k_seen) > 1:
+        raise ValueError(
+            f"Dữ liệu {answers_path} bị trộn cấu hình "
+            f"(splits={sorted(splits_seen)}, top_k={sorted(top_k_seen)})."
+        )
+    if len(embed_seen) > 1 or len(rerank_cand_seen) > 1 or len(min_score_seen) > 1:
+        raise ValueError(
+            f"Dữ liệu {answers_path} bị trộn siêu dữ liệu sinh/truy xuất giữa các dòng."
+        )
+
     cfg = settings or Settings()
 
     with ExitStack() as stack:
-        base_judge = judge_llm
+        base_judge: Any = judge_llm
         if base_judge is None:
-            if selected_judge == "ollama":
-                base_judge = OllamaClient(
-                    base_url=cfg.ollama_url,
-                    model=cfg.ollama_model,
-                    timeout=300.0,
-                    keep_alive="10m",
-                    options={"num_predict": 48, "temperature": 0.0, "num_ctx": 4096},
-                )
-            else:
-                base_judge = make_client(cfg, backend="gemini")
-            close_fn = getattr(base_judge, "close", None)
-            if callable(close_fn):
-                stack.callback(close_fn)
+            base_judge = _LazyJudgeClient(selected_judge, cfg)
+            stack.callback(base_judge.close)
 
         active_judge: LLMClient
         if cache_path is not None:
-            active_judge = stack.enter_context(CachingLLM(base_judge, cache_path, max_rpm=max_rpm))
+            active_judge = stack.enter_context(
+                CachingLLM(base_judge, cache_path, max_rpm=max_rpm, owns_inner=False)
+            )
         else:
             active_judge = base_judge
 
@@ -727,7 +955,14 @@ def run_score_stage(
                     for tc in raw_tcs
                 ]
                 exp_val_raw = row.get("expected_value")
-                exp_val = float(exp_val_raw) if exp_val_raw is not None else None
+                if exp_val_raw is None:
+                    exp_val = None
+                elif isinstance(exp_val_raw, bool) or not isinstance(exp_val_raw, (int, float)):
+                    raise ValueError(
+                        f"expected_value không hợp lệ ở dòng {row.get('id')}: {exp_val_raw!r}"
+                    )
+                else:
+                    exp_val = float(exp_val_raw)
                 tool_results.append(
                     tool_call_correct(expected_tool, exp_val, tcs, str(row.get("answer", "")))
                 )
@@ -801,12 +1036,12 @@ def run_score_stage(
         total_refusals = sum(1 for _, act in refusal_pairs if act)
         gen_counter = Counter(generator_names)
         generator_label = gen_counter.most_common(1)[0][0] if gen_counter else "unknown"
-        summary = {
+        summary: dict[str, Any] = {
             "total_items": len(rows),
             "top_k": top_k,
             "retrieval_eligible": retrieval_summary["eligible_count"],
             "retrieval_ignored": retrieval_summary["ignored_count"],
-            "recall_at_5": retrieval_summary["recall_at_k"],
+            "recall_at_k": retrieval_summary["recall_at_k"],
             "mrr": retrieval_summary["mrr"],
             "faithfulness": (
                 (sum(1 for x in faithful_flags if x) / len(faithful_flags))
@@ -833,6 +1068,8 @@ def run_score_stage(
             "thinking_tokens": thinking_tokens,
             "by_category": by_category_formatted,
         }
+        if top_k == 5:
+            summary["recall_at_5"] = retrieval_summary["recall_at_k"]
         header = {
             "git_sha": _git_short_sha(),
             "split": str(first_row.get("split", "dev")),
@@ -847,7 +1084,8 @@ def run_score_stage(
         }
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(format_eval_report(summary, header), encoding="utf-8")
+        with out_path.open("w", encoding="utf-8", newline="\n") as handle:
+            handle.write(format_eval_report(summary, header))
 
         if scored_items_out is not None:
             scored_items_out.parent.mkdir(parents=True, exist_ok=True)
@@ -881,7 +1119,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_arg_parser().parse_args(argv)
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
     if args.stage == "retrieve":
         run_retrieve_stage(
             args.goldset,
@@ -903,11 +1142,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             limit=args.limit,
             min_score=args.min_score,
             top_k=args.top_k,
+            allow_test_split=args.allow_test_split,
         )
         return 0
     if args.stage == "score":
         if args.answers is None or args.judge is None:
-            raise ValueError("--stage score yêu cầu cả --answers và --judge.")
+            parser.error("--stage score yêu cầu cả --answers và --judge.")
         cache = args.cache or Path(f"eval/cache_judge_{args.judge}.jsonl")
         summary = run_score_stage(
             args.answers,
@@ -918,6 +1158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             limit=args.limit,
             chunk_max_tokens=args.chunk_max_tokens,
             rerank_model=args.rerank_model,
+            allow_test_split=args.allow_test_split,
             scored_items_out=args.scored_items_out,
         )
         faith_str = (
@@ -927,7 +1168,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         print(
             f"[score] items={summary['total_items']} "
-            f"Recall@{summary['top_k']}={summary['recall_at_5']:.4f} "
+            f"Recall@{summary['top_k']}={summary['recall_at_k']:.4f} "
             f"MRR={summary['mrr']:.4f} Faithfulness={faith_str} "
             f"RefusalAcc={summary['refusal_accuracy']:.4f}"
         )

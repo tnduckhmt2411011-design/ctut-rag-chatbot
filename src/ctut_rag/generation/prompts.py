@@ -38,24 +38,28 @@ def format_cohort_range(cohort_from: int | None, cohort_to: int | None) -> str |
     return None
 
 
+def format_chunk_block(item: RetrievedChunk) -> str:
+    """Format a retrieved chunk with source metadata header for prompts and eval logs."""
+    chunk = item.chunk
+    meta_parts = [chunk.title]
+    if chunk.article:
+        meta_parts.append(chunk.article)
+    if chunk.page is not None:
+        meta_parts.append(f"Trang {chunk.page}")
+    if chunk.issued_date is not None:
+        meta_parts.append(f"Ban hành: {chunk.issued_date.isoformat()}")
+    cohort_label = format_cohort_range(chunk.cohort_from, chunk.cohort_to)
+    if cohort_label is not None:
+        meta_parts.append(f"Áp dụng: {cohort_label}")
+    return f"{' | '.join(meta_parts)}\n{chunk.text.strip()}"
+
+
 def format_context(chunks: Sequence[RetrievedChunk]) -> str:
     """Format retrieved chunks into numbered citation blocks `[1]`, `[2]`, ..."""
-    blocks: list[str] = []
-    for idx, item in enumerate(chunks, start=1):
-        chunk = item.chunk
-        meta_parts = [chunk.title]
-        if chunk.article:
-            meta_parts.append(chunk.article)
-        if chunk.page is not None:
-            meta_parts.append(f"Trang {chunk.page}")
-        if chunk.issued_date is not None:
-            meta_parts.append(f"Ban hành: {chunk.issued_date.isoformat()}")
-        cohort_label = format_cohort_range(chunk.cohort_from, chunk.cohort_to)
-        if cohort_label is not None:
-            meta_parts.append(f"Áp dụng: {cohort_label}")
-        header = f"[{idx}] {' | '.join(meta_parts)}"
-        blocks.append(f"{header}\n{chunk.text.strip()}")
-    return "\n\n".join(blocks)
+    return "\n\n".join(
+        f"[{idx}] {format_chunk_block(item)}"
+        for idx, item in enumerate(chunks, start=1)
+    )
 
 
 def _normalize_history(history: Sequence[Message] | None) -> list[Message]:
