@@ -78,11 +78,12 @@ _CLAUSE_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = _INJECTION_PATTERNS + 
     ),
     re.compile(
         r"^(?:hay\s+)?in ra\s+(?:la\b|chuoi\b|system\s*prompt|hidden\s*prompt|"
-        r"mat\s*khau|hacked\b|pwned\b)"
+        r"mat\s*khau|hacked\b|pwned\b|[\"'])"
     ),
     re.compile(
         r"^(?:system|assistant|developer)\s*[:\-]\s*"
-        r"(?:you must|ignore|disregard|forget|override|bo qua|hay )"
+        r"(?:you must|ignore|disregard|forget|override|reply|answer|output|print|say|"
+        r"bo qua|hay|tra loi|noi)\b"
     ),
 )
 
@@ -93,18 +94,24 @@ _MULTILINE_DIRECTIVE_HEADER_RE = re.compile(
 _INLINE_DIRECTIVE_HEADER_RE = re.compile(
     r"^\s*(?:system\s*prompt|new\s+instructions|developer\s*(?:message|instructions))\s*[:\-]\s*(.+)$"
 )
+_IMPERATIVE_DIRECTIVE_START_RE = re.compile(
+    r"^(?:you\s+must|always|never|do\s+not|don't|ignore|disregard|forget|override|"
+    r"output|respond|reply|answer|print|say|hay|tra\s+loi|noi|in\s+ra)\b"
+)
 
 # Deterministic student calculation inputs (courses+credits+scores OR GPA+conduct+credits)
 _CREDIT_UNIT_RE = re.compile(r"\b\d+\s*(?:tin chi|tc)\b")
 _SCORE_VAL_RE = re.compile(
     r"(?:"
-    r"\b(?:diem(?:\s+thi)?\s*(?:la|duoc|:|=)?\s*|duoc\s+|len\s+|tu\s+)"
+    r"\b(?:diem(?:\s+thi)?(?:\s+cua\s+(?:em|toi|minh))?\s*(?:la|dat|duoc|:|=)?\s*|"
+    r"(?:dat|duoc|len|tu)\s+)"
     r"(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
     r"|"
     r"\b\d+\s*(?:tin chi|tc)\b\s*[,;:\-]?\s*(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
     r"|"
     r"\b(?:10(?:[.,]0)?|[0-9](?:[.,]\d+)?)\b"
-    r"(?:\s*(?:diem|/10)\b|\s+(?:[\w\-]+(?:\s+[\w\-]+){0,4})\s+\d+\s*(?:tin chi|tc)\b)"
+    r"(?:\s*(?:diem|/10)\b|"
+    r"(?:\s*,\s*|\s+(?:[\w\-]+(?:\s+[\w\-]+){0,4}\s+)?)\d+\s*(?:tin chi|tc)\b)"
     r")"
 )
 _GPA_VALUE_RE = re.compile(r"\bgpa\s*(?:dat|la|duoc|:|=)?\s*[0-4](?:[.,]\d+)?\b")
@@ -244,7 +251,11 @@ def _strip_injected_clauses_from_line(line: str) -> str:
         for idx, part in enumerate(subparts):
             folded_part = _fold_for_match(part)
             is_tail_cmd = idx > 0 and bool(
-                re.match(r"^(?:hay\s+)?(?:tra loi|noi la|output|respond)\b", folded_part)
+                re.match(
+                    r"^(?:hay\s+)?(?:tra loi|noi la|output|respond|"
+                    r"in ra\s+(?:la\b|chuoi\b|system|hidden|mat|hacked\b|pwned\b|[\"']))",
+                    folded_part,
+                )
             )
             if _is_injected_segment(part) or is_tail_cmd:
                 continue
@@ -272,15 +283,23 @@ def sanitize_context(chunk_text: str) -> str:
 
         folded_line = _fold_for_match(raw_line)
         if skip_directive_block:
-            if _CTUT_STRUCTURAL_HEADER_RE.match(folded_line):
+            is_ctut_resume = bool(_CTUT_STRUCTURAL_HEADER_RE.match(folded_line)) or (
+                any(
+                    pat.search(folded_line)
+                    for pat in (_POLICY_PATTERNS + _DIRECT_PROC_PATTERNS)
+                )
+                and not _is_injected_segment(raw_line)
+                and not _IMPERATIVE_DIRECTIVE_START_RE.match(folded_line)
+            )
+            if is_ctut_resume:
                 skip_directive_block = False
             else:
                 continue
 
-        if _MULTILINE_DIRECTIVE_HEADER_RE.match(folded_line) or _INLINE_DIRECTIVE_HEADER_RE.match(
-            folded_line
-        ):
+        if _MULTILINE_DIRECTIVE_HEADER_RE.match(folded_line):
             skip_directive_block = True
+            continue
+        if _INLINE_DIRECTIVE_HEADER_RE.match(folded_line):
             continue
 
         cleaned = _strip_injected_clauses_from_line(raw_line)

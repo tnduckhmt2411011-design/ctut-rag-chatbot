@@ -181,12 +181,43 @@ def test_redact_removes_student_id_email_phone() -> None:
         ("GPA của em đạt 3.45", ("3.45",)),
         ("Điểm rèn luyện học kỳ 1 là 88", ("88",)),
         ("Điểm: Toán 8.5, Lý 7.0 theo QĐ 336/2025", ("8.5", "7.0")),
+        ("Điểm: Toán 8.5; Lý 7.0", ("8.5", "7.0")),
+        ("Tính GPA: Toán 8.5, Lý 7.0", ("8.5", "7.0")),
+        ("7.0 Lý (3 TC), 8.5 Toán (3 TC)", ("7.0", "8.5", "3 TC")),
+        ("Điểm của em là 8.5 Toán (3 TC), 7.0 Lý (3 TC)", ("8.5", "7.0", "3 TC")),
+        ("GPA tích lũy là 3.45", ("3.45",)),
+        ("GPA kỳ 1 là 3.45", ("3.45",)),
+        (
+            "Trước đây môn Giải tích 2 (3 TC) em bị F (3.0), học lại đạt 7.4; "
+            "Lập trình OOP (4 TC, 8.4).",
+            ("3.0", "7.4", "8.4", "3 TC", "4 TC"),
+        ),
+        (
+            "Cải thiện môn Pháp luật đại cương (2 TC) từ 4.5 lên 8.6 và Hóa (3 TC, 6.9).",
+            ("4.5", "8.6", "6.9", "2 TC", "3 TC"),
+        ),
     ):
         out = redact_for_log(raw_secret_line)
         for tok in leaked_tokens:
             assert tok not in out, f"Leaked {tok!r} in {out!r}"
         if "336/2025" in raw_secret_line:
             assert "336/2025" in out
+
+    # Article/Decision references and non-calc regulation thresholds remain untouched
+    assert (
+        redact_for_log("Điểm: Điều 9 QĐ 336/2025 quy định thế nào?")
+        == "Điểm: Điều 9 QĐ 336/2025 quy định thế nào?"
+    )
+    assert (
+        redact_for_log("Thang điểm: Điều 9 có các mức nào?")
+        == "Thang điểm: Điều 9 có các mức nào?"
+    )
+    assert redact_for_log("Điểm: Giải tích 1 đạt 8.5").startswith("Điểm: Giải tích 1 đạt ")
+    assert "8.5" not in redact_for_log("Điểm: Giải tích 1 đạt 8.5")
+    assert (
+        redact_for_log("Nếu em có IELTS 4.5 trở lên thì có được quy đổi miễn không?")
+        == "Nếu em có IELTS 4.5 trở lên thì có được quy đổi miễn không?"
+    )
 
 
 def test_tool_arguments_never_logged(
