@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     min_score: float = Field(default=0.05, ge=0.0, le=1.0, allow_inf_nan=False)
     torch_threads: int = Field(default=4, ge=1)
     log_consent: bool = False
+    trust_proxy: bool = False
     admin_token: str | None = None
 
     @field_validator("gemini_api_key", "admin_token", mode="before")

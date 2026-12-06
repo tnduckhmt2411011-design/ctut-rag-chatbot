@@ -91,11 +91,13 @@ def test_pipeline_refuses_when_best_rerank_score_below_threshold() -> None:
         rerank_candidates=15,
     )
 
-    ans = pipeline.answer("Xe buýt CTUT vé tháng bao nhiêu tiền?")
+    ans = pipeline.answer("Quy định chuyển đổi tín chỉ chương trình liên kết quốc tế CTUT?")
     assert ans.refused is True
     assert ans.text == REFUSAL_TEXT
     assert ans.sources == []
-    assert retriever.calls == [("Xe buýt CTUT vé tháng bao nhiêu tiền?", 15, None)]
+    assert retriever.calls == [
+        ("Quy định chuyển đổi tín chỉ chương trình liên kết quốc tế CTUT?", 15, None)
+    ]
     assert llm.calls == []
 
 

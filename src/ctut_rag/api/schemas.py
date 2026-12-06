@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+MAX_QUESTION_CHARS = 1000
+
 
 class ChatRequest(BaseModel):
     """Request payload for ``POST /chat`` (server-managed sessions; no client history)."""
@@ -11,12 +13,20 @@ class ChatRequest(BaseModel):
     question: str
     session_id: str | None = None
     cohort: int | None = Field(default=None, ge=1990, le=2100)
+    consent: bool = False
 
     @field_validator("cohort", mode="before")
     @classmethod
     def _reject_bool_cohort(cls, value: object) -> object:
         if isinstance(value, bool):
             raise ValueError("cohort phải là số nguyên, không phải boolean.")
+        return value
+
+    @field_validator("consent", mode="before")
+    @classmethod
+    def _require_strict_bool_consent(cls, value: object) -> object:
+        if not isinstance(value, bool):
+            raise ValueError("consent phải là boolean.")
         return value
 
     @field_validator("session_id", mode="before")
@@ -28,10 +38,12 @@ class ChatRequest(BaseModel):
 
     @field_validator("question")
     @classmethod
-    def _non_empty_question(cls, value: str) -> str:
+    def _validate_question(cls, value: str) -> str:
         cleaned = value.strip()
         if not cleaned:
             raise ValueError("Câu hỏi không được rỗng.")
+        if len(cleaned) > MAX_QUESTION_CHARS:
+            raise ValueError(f"Câu hỏi không được vượt quá {MAX_QUESTION_CHARS} ký tự.")
         return cleaned
 
 

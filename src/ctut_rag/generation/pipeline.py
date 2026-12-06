@@ -2,10 +2,18 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol, runtime_checkable
 
 from ctut_rag._validation import require_int
+from ctut_rag.generation.guardrails import (
+    CHITCHAT_REPLY,
+    PERSONAL_LOOKUP_REPLY,
+    PROMPT_INJECTION_REPLY,
+    classify_intent,
+    is_prompt_injection,
+    sanitize_context,
+)
 from ctut_rag.generation.prompts import REFUSAL_TEXT, build_messages
 from ctut_rag.generation.rewrite import expand_abbreviations, rewrite_query
 from ctut_rag.ingest.models import Chunk
@@ -208,6 +216,7 @@ class RagPipeline:
         *,
         abbreviations: Mapping[str, str] | None = None,
         enable_rewrite: bool = True,
+        enable_guardrails: bool = True,
         rules: GradingRules | None = None,
         max_tool_rounds: int = 3,
     ) -> None:
@@ -233,6 +242,7 @@ class RagPipeline:
         self.rerank_candidates = rerank_candidates
         self.abbreviations: dict[str, str] = dict(abbreviations) if abbreviations else {}
         self.enable_rewrite = bool(enable_rewrite)
+        self.enable_guardrails = bool(enable_guardrails)
         self.rules = rules
         self.max_tool_rounds = max_tool_rounds
 
@@ -250,6 +260,18 @@ class RagPipeline:
         if not cleaned:
             raise ValueError("Câu hỏi không được rỗng.")
 
+        intent = None
+        if self.enable_guardrails:
+            if is_prompt_injection(cleaned):
+                return Answer(text=PROMPT_INJECTION_REPLY, sources=[], refused=True)
+            intent = classify_intent(cleaned)
+            if intent == "personal_lookup":
+                return Answer(text=PERSONAL_LOOKUP_REPLY, sources=[], refused=True)
+            if intent == "out_of_scope":
+                return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+            if intent == "chitchat":
+                return Answer(text=CHITCHAT_REPLY, sources=[], refused=False)
+
         expanded = (
             expand_abbreviations(cleaned, self.abbreviations) if self.abbreviations else cleaned
         )
@@ -265,26 +287,42 @@ class RagPipeline:
         else:
             fetch_k = self.top_k
         retrieved = self.retriever.retrieve(retrieval_query, k=fetch_k, cohort=cohort)
+        allow_calc_without_threshold = intent == "calc" and self.rules is not None
         if not retrieved:
-            return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
-
-        if self.reranker is not None:
-            reranked = self.reranker.rerank(retrieval_query, retrieved, top_n=self.top_k)
-            selected = list(reranked)[: self.top_k]
+            if not allow_calc_without_threshold:
+                return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+            selected: list[RetrievedChunk] = []
         else:
-            selected = list(retrieved[: self.top_k])
+            if self.reranker is not None:
+                reranked = self.reranker.rerank(retrieval_query, retrieved, top_n=self.top_k)
+                selected = list(reranked)[: self.top_k]
+            else:
+                selected = list(retrieved[: self.top_k])
 
-        if not selected:
-            return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+            if not selected:
+                if not allow_calc_without_threshold:
+                    return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
+            else:
+                best_score = max(
+                    (item.score for item in selected if math.isfinite(item.score)),
+                    default=float("-inf"),
+                )
+                if best_score < self.min_score and not allow_calc_without_threshold:
+                    return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
 
-        best_score = max(
-            (item.score for item in selected if math.isfinite(item.score)),
-            default=float("-inf"),
+        prompt_chunks = (
+            [
+                RetrievedChunk(
+                    chunk=replace(item.chunk, text=sanitize_context(item.chunk.text)),
+                    score=item.score,
+                )
+                for item in selected
+            ]
+            if self.enable_guardrails
+            else selected
         )
-        if best_score < self.min_score:
-            return Answer(text=REFUSAL_TEXT, sources=[], refused=True)
 
-        messages = build_messages(cleaned, selected, history=history, cohort=cohort)
+        messages = build_messages(cleaned, prompt_chunks, history=history, cohort=cohort)
         response = self._generate_with_tools(messages)
         answer_text = response.text.strip()
         if not answer_text:

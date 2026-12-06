@@ -19,6 +19,7 @@ ENV_KEYS = (
     "MIN_SCORE",
     "TORCH_THREADS",
     "LOG_CONSENT",
+    "TRUST_PROXY",
     "ADMIN_TOKEN",
 )
 
@@ -47,6 +48,7 @@ def test_default_settings_use_local_qdrant_and_disable_log_consent(
     assert settings.min_score == 0.05
     assert settings.torch_threads == 4
     assert settings.log_consent is False
+    assert settings.trust_proxy is False
     assert settings.gemini_api_key is None
     assert settings.admin_token is None
 
@@ -56,12 +58,14 @@ def test_settings_override_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("QDRANT_URL", ":memory:")
     monkeypatch.setenv("LLM_BACKEND", "ollama")
     monkeypatch.setenv("RERANK_CANDIDATES", "20")
+    monkeypatch.setenv("TRUST_PROXY", "true")
 
     settings = Settings(_env_file=None)
 
     assert settings.qdrant_url == ":memory:"
     assert settings.llm_backend == "ollama"
     assert settings.rerank_candidates == 20
+    assert settings.trust_proxy is True
 
 
 def test_settings_rejects_invalid_llm_backend(monkeypatch: pytest.MonkeyPatch) -> None:
