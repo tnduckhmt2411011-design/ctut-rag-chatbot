@@ -237,7 +237,7 @@ test("new_chat_during_stream_persists_nothing_and_shows_no_error", async ({ page
   await page.goto("/");
   await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi đang stream?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
-  await expect(page.getByRole("button", { name: "Đang trả lời..." })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dừng trả lời" })).toBeVisible();
   await page.getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
   await expect(page.locator(".recent-item")).toHaveCount(0);
   await expect(page.locator(".error-banner")).toHaveCount(0);

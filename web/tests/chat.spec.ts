@@ -333,7 +333,7 @@ test("reset_during_stream_aborts_without_error_banner", async ({ page }) => {
   await page.goto("/");
   await page.getByLabel("Câu hỏi của bạn").fill("Hỏi quy chế đang stream?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
-  await expect(page.getByRole("button", { name: "Đang trả lời..." })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Dừng trả lời" })).toBeVisible();
 
   await page.getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
   await page.waitForTimeout(150);
@@ -474,7 +474,7 @@ test("renders_markdown_tables_lists_and_inline_citation_opens_drawer", async ({ 
   await expect(page.getByRole("heading", { name: "Xếp loại học bổng KKHT" })).toBeVisible();
 });
 
-test("sidebar_topic_prefills_composer_without_sending", async ({ page }) => {
+test("prompt_chip_prefills_composer_without_sending", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   let streamCalls = 0;
   await page.route("**/chat/stream", async (route) => {
@@ -483,10 +483,8 @@ test("sidebar_topic_prefills_composer_without_sending", async ({ page }) => {
   });
 
   await page.goto("/");
-  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
-  await page.locator(".sidebar-topics").getByRole("button", { name: /Học bổng KKHT/ }).click();
+  await page.locator(".prompt-chips").getByRole("button", { name: /Học bổng KKHT/ }).click();
 
-  await expect(page.locator("#panel-chat")).toBeVisible();
   const input = page.getByLabel("Câu hỏi của bạn");
   await expect(input).toBeFocused();
   await expect(input).toHaveValue(/học bổng/i);
@@ -497,7 +495,7 @@ test("new_chat_clears_previous_topic_draft", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 860 });
   await page.goto("/");
 
-  await page.locator(".sidebar-topics").getByRole("button", { name: /Học bổng KKHT/ }).click();
+  await page.locator(".prompt-chips").getByRole("button", { name: /Học bổng KKHT/ }).click();
   const input = page.getByLabel("Câu hỏi của bạn");
   await expect(input).toHaveValue(/học bổng/i);
 
@@ -986,6 +984,121 @@ test("short_desktop_keeps_composer_visible_and_feedback_error_uses_danger_tone",
   const errStatus = page.locator(".feedback-status-error");
   await expect(errStatus).toBeVisible();
   await expect(errStatus).toContainText("Lỗi máy chủ khi lưu góp ý.");
+});
+
+test("stop_before_tokens_restores_question_without_error", async ({ page }) => {
+  await page.addInitScript(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/chat/stream")) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("signal is aborted without reason", "AbortError"));
+          });
+        });
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi sẽ dừng?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await page.getByRole("button", { name: "Dừng trả lời" }).click();
+  await expect(page.getByLabel("Câu hỏi của bạn")).toHaveValue("Câu hỏi sẽ dừng?");
+  await expect(page.locator(".msg-row")).toHaveCount(0);
+  await expect(page.locator(".error-banner")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Gửi câu hỏi" })).toBeVisible();
+});
+
+test("stop_after_tokens_keeps_partial_answer_with_note", async ({ page }) => {
+  await page.addInitScript(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/chat/stream")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode('event: token\ndata: {"text":"Phần trả lời dở"}\n\n'));
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("aborted", "AbortError"));
+            });
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+          }),
+        );
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi dài?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Phần trả lời dở")).toBeVisible();
+  await page.getByRole("button", { name: "Dừng trả lời" }).click();
+  await expect(page.getByText("Đã dừng tạo câu trả lời.")).toBeVisible();
+  await expect(page.locator(".error-banner")).toHaveCount(0);
+  await expect(page.getByLabel("Câu hỏi của bạn")).toHaveValue("");
+});
+
+test("empty_state_centers_greeting_and_composer_then_docks_composer", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Đã trả lời." } },
+        { event: "sources", data: { sources: [] } },
+        { event: "done", data: { session_id: "sess-empty", message_id: "msg-empty", refused: false } },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await expect(
+    page.getByRole("heading", { level: 2, name: "Chào bạn, hôm nay cần tra cứu gì?" }),
+  ).toBeVisible();
+  const before = (await page.locator(".composer-form").boundingBox())!;
+  expect(before.y).toBeGreaterThan(200);
+  expect(before.y + before.height).toBeLessThan(640);
+  await page.getByLabel("Câu hỏi của bạn").fill("Hỏi thử?");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Đã trả lời.")).toBeVisible();
+  const after = (await page.locator(".composer-form").boundingBox())!;
+  expect(after.y).toBeGreaterThan(before.y);
+  await expect(page.locator(".prompt-chips")).toHaveCount(0);
+});
+
+test("privacy_notice_dismisses_and_links_to_calc", async ({ page }) => {
+  await page.goto("/");
+  const notice = page.locator(".privacy-notice");
+  await notice.getByRole("button", { name: "Tính GPA & Học bổng" }).click();
+  await expect(page.locator("#panel-calc")).toBeVisible();
+  await page.getByRole("tab", { name: "Hỏi đáp quy chế" }).click();
+  await notice.getByRole("button", { name: "Ẩn thông báo" }).click();
+  await expect(notice).toHaveCount(0);
+});
+
+test("composer_autogrows_and_shows_counter_near_limit", async ({ page }) => {
+  await page.goto("/");
+  const input = page.getByLabel("Câu hỏi của bạn");
+  const h1 = (await input.boundingBox())!.height;
+  await input.fill("dòng\n".repeat(6));
+  const h2 = (await input.boundingBox())!.height;
+  expect(h2).toBeGreaterThan(h1);
+  await input.fill("x".repeat(20) + "\n".repeat(30));
+  expect((await input.boundingBox())!.height).toBeLessThanOrEqual(200);
+  await expect(page.locator(".char-counter")).toHaveCount(0);
+  await input.fill("x".repeat(800));
+  await expect(page.locator(".char-counter")).toHaveText("800/1000");
 });
 
 

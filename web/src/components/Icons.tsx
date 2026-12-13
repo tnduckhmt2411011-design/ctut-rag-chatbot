@@ -64,20 +64,6 @@ export function AlertInfoIcon({ size = 18, ...props }: IconProps) {
   );
 }
 
-export function SendIcon({ size = 16, ...props }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...props}>
-      <path
-        d="M17.2 3.2L9.2 11.2M17.2 3.2L12.1 17.2L9.2 11.2L3.2 8.3L17.2 3.2Z"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 export function PlusIcon({ size = 16, ...props }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...props}>
@@ -155,20 +141,6 @@ export function CloseIcon({ size = 16, ...props }: IconProps) {
         stroke="currentColor"
         strokeWidth="1.75"
         strokeLinecap="round"
-      />
-    </svg>
-  );
-}
-
-export function ArrowRightIcon({ size = 15, ...props }: IconProps) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" {...props}>
-      <path
-        d="M4.2 10H15.8M11.2 5.4L15.8 10L11.2 14.6"
-        stroke="currentColor"
-        strokeWidth="1.75"
-        strokeLinecap="round"
-        strokeLinejoin="round"
       />
     </svg>
   );

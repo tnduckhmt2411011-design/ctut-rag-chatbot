@@ -64,6 +64,7 @@ export function MessageBubble({
           ) : message.streaming ? (
             <p className="muted-note">Đang tìm tài liệu và tạo câu trả lời...</p>
           ) : null}
+          {message.stopped && <p className="muted-note">Đã dừng tạo câu trả lời.</p>}
           {message.error && <p className="error-inline">{message.error}</p>}
         </div>
 

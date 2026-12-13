@@ -14,28 +14,26 @@ export function CohortSelect({ value, onChange, disabled = false }: CohortSelect
 
   return (
     <div className="cohort-wrap">
-      <div className="field-inline">
-        <label htmlFor="cohort-select" className="field-label">
-          Chọn khóa
-        </label>
-        <select
-          id="cohort-select"
-          className="select-input"
-          value={value === null ? "" : String(value)}
-          onChange={(e) => {
-            const raw = e.target.value;
-            onChange(raw ? Number.parseInt(raw, 10) : null);
-          }}
-          disabled={disabled}
-        >
-          <option value="">Tất cả khóa (mặc định)</option>
-          {COHORT_OPTIONS.map((year) => (
-            <option key={year} value={String(year)}>
-              Khóa {year}
-            </option>
-          ))}
-        </select>
-      </div>
+      <label htmlFor="cohort-select" className="sr-only">
+        Chọn khóa
+      </label>
+      <select
+        id="cohort-select"
+        className="select-input cohort-pill"
+        value={value === null ? "" : String(value)}
+        onChange={(e) => {
+          const raw = e.target.value;
+          onChange(raw ? Number.parseInt(raw, 10) : null);
+        }}
+        disabled={disabled}
+      >
+        <option value="">Tất cả khóa</option>
+        {COHORT_OPTIONS.map((year) => (
+          <option key={year} value={String(year)}>
+            Khóa {year}
+          </option>
+        ))}
+      </select>
       {ruleBadge && <span className="cohort-rule-badge">{ruleBadge}</span>}
     </div>
   );

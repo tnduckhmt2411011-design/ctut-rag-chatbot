@@ -43,10 +43,8 @@ export default function HomePage() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
-  const [draftRequest, setDraftRequest] = useState<{ id: number; text: string } | null>(null);
 
   const conversationsRef = useRef<StoredConversation[]>([]);
-  const draftCounterRef = useRef(1);
   const menuBtnRef = useRef<HTMLButtonElement | null>(null);
   const wasMobileOpenRef = useRef(false);
 
@@ -147,7 +145,6 @@ export default function HomePage() {
     setChatKey((k) => k + 1);
     setActiveConversationId(null);
     setRestoreTarget(null);
-    setDraftRequest(null);
     setActiveTab("chat");
     setMobileNavOpen(false);
   }, []);
@@ -167,7 +164,6 @@ export default function HomePage() {
   );
 
   const handleOpenConversation = (id: string) => {
-    setDraftRequest(null);
     setActiveTab("chat");
     setMobileNavOpen(false);
     if (id === activeConversationId) {
@@ -193,14 +189,6 @@ export default function HomePage() {
   const activeConversationTitle =
     conversations.find((c) => c.id === activeConversationId)?.title ?? "Trợ lý CTUT";
 
-  const handlePickTopic = (prompt: string) => {
-    const nextId = draftCounterRef.current;
-    draftCounterRef.current += 1;
-    setActiveTab("chat");
-    setDraftRequest({ id: nextId, text: prompt });
-    setMobileNavOpen(false);
-  };
-
   return (
     <div className="app-shell">
       <AppSidebar
@@ -217,7 +205,6 @@ export default function HomePage() {
         onCycleTheme={handleCycleTheme}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
-        onPickTopic={handlePickTopic}
         isMobileViewport={isMobileViewport}
       />
 
@@ -264,9 +251,9 @@ export default function HomePage() {
             <ChatWindow
               key={chatKey}
               isActive={activeTab === "chat"}
-              externalDraft={draftRequest}
               initialConversation={restoreTarget}
               onPersist={handlePersist}
+              onOpenCalc={() => setActiveTab("calc")}
             />
           </div>
           <div

@@ -4,7 +4,6 @@ import { useEffect, useRef } from "react";
 
 import ctutLogo from "@/assets/ctut-logo.png";
 import {
-  ArrowRightIcon,
   BookOpenIcon,
   CalculatorIcon,
   CloseIcon,
@@ -20,35 +19,6 @@ import type { ThemePreference } from "@/lib/preferences";
 
 export type ActiveTab = "chat" | "calc";
 
-interface TopicShortcut {
-  label: string;
-  docHint: string;
-  prompt: string;
-}
-
-const TOPIC_SHORTCUTS: TopicShortcut[] = [
-  {
-    label: "Quy chế đào tạo",
-    docHint: "QĐ 336/2025",
-    prompt: "Thang điểm chữ, điểm hệ 4 và xếp loại học lực CTUT được quy định thế nào?",
-  },
-  {
-    label: "Học phí & Miễn giảm",
-    docHint: "Thông báo HP",
-    prompt: "Mức thu học phí theo tín chỉ và đối tượng miễn giảm học phí tại CTUT?",
-  },
-  {
-    label: "Học bổng KKHT",
-    docHint: "QĐ 447/2025",
-    prompt: "Điều kiện và mức xét học bổng khuyến khích học tập theo QĐ 447/2025 là gì?",
-  },
-  {
-    label: "Thủ tục học vụ",
-    docHint: "Bảo lưu / Rút HP",
-    prompt: "Thủ tục xin bảo lưu kết quả học tập hoặc rút học phần cần hồ sơ gì?",
-  },
-];
-
 export interface AppSidebarProps {
   activeTab: ActiveTab;
   onSelectTab: (tab: ActiveTab) => void;
@@ -63,7 +33,6 @@ export interface AppSidebarProps {
   onCycleTheme: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
-  onPickTopic: (prompt: string) => void;
   isMobileViewport?: boolean;
 }
 
@@ -82,7 +51,6 @@ export function AppSidebar({
   onCycleTheme,
   mobileOpen,
   onCloseMobile,
-  onPickTopic,
   isMobileViewport = false,
 }: AppSidebarProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -239,26 +207,6 @@ export function AppSidebar({
               </ul>
             )}
           </section>
-
-          <div className="sidebar-topics" aria-label="Chủ đề tra cứu nhanh">
-            <p className="sidebar-section-title">Chủ đề tra cứu nhanh</p>
-            <div className="topic-list">
-              {TOPIC_SHORTCUTS.map((topic) => (
-                <button
-                  key={topic.label}
-                  type="button"
-                  className="topic-shortcut"
-                  onClick={() => onPickTopic(topic.prompt)}
-                >
-                  <span className="topic-main">
-                    <span className="topic-label">{topic.label}</span>
-                    <span className="topic-hint">{topic.docHint}</span>
-                  </span>
-                  <ArrowRightIcon size={14} className="topic-arrow" />
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
       )}
 
