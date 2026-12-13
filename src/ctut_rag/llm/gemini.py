@@ -46,7 +46,7 @@ class GeminiClient:
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-flash-latest",
+        model: str = "gemini-3.5-flash-lite",
         *,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 60.0,

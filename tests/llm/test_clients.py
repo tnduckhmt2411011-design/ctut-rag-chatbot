@@ -526,7 +526,9 @@ def test_gemini_stream_yields_text_chunks_and_skips_thoughts() -> None:
         chunks = list(client.stream([Message(role="user", content="Chào")]))
 
     assert chunks == ["Xin ", "chào ", "CTUT."]
-    assert captured[0].url.path.endswith("/v1beta/models/gemini-flash-latest:streamGenerateContent")
+    assert captured[0].url.path.endswith(
+        "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent"
+    )
     assert captured[0].url.params.get("alt") == "sse"
     assert "key" not in captured[0].url.params
 
