@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import logging
 import math
 import threading
 import time
@@ -18,7 +19,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ctut_rag._validation import require_int
 from ctut_rag.api.feedback import FeedbackRequest, FeedbackResponse, save_feedback
-from ctut_rag.api.safe_logging import log_event
+from ctut_rag.api.safe_logging import log_event, redact_for_log
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.api.session import SessionStore
 from ctut_rag.api.tools_router import router as tools_router
@@ -26,7 +27,7 @@ from ctut_rag.config import Settings
 from ctut_rag.generation.guardrails import PROMPT_INJECTION_REPLY
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
 from ctut_rag.generation.rewrite import load_abbreviations
-from ctut_rag.llm.base import LLMError, Message, make_client
+from ctut_rag.llm.base import LLMError, Message, make_client, sanitize_error_detail
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.hybrid import HybridRetriever
@@ -34,6 +35,8 @@ from ctut_rag.retrieval.index_io import load_chunks
 from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
+
+logger = logging.getLogger(__name__)
 
 LLM_OVERLOAD_MESSAGE = "Hệ thống đang quá tải, vui lòng thử lại sau."
 RATE_LIMIT_MESSAGE = "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau một phút."
@@ -216,6 +219,22 @@ def _sse_frame(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
+def _log_llm_error(
+    endpoint: str,
+    exc: LLMError,
+    *,
+    settings: Settings | None = None,
+) -> None:
+    secret = settings.gemini_api_key if settings is not None else None
+    safe_detail = redact_for_log(sanitize_error_detail(str(exc), secret=secret))
+    logger.warning(
+        "LLMError on %s (status=%s): %s",
+        endpoint,
+        exc.status_code,
+        safe_detail,
+    )
+
+
 def create_app(
     pipeline: RagPipeline | None = None,
     settings: Settings | None = None,
@@ -370,7 +389,10 @@ def create_app(
 
     @app_instance.exception_handler(LLMError)
     async def handle_llm_error(request: Request, exc: LLMError) -> JSONResponse:
-        del request, exc
+        runtime_cfg: Settings | None = getattr(
+            request.app.state, "runtime_settings", active_settings
+        )
+        _log_llm_error(request.url.path, exc, settings=runtime_cfg)
         return JSONResponse(status_code=503, content={"detail": LLM_OVERLOAD_MESSAGE})
 
     @app_instance.exception_handler(RequestValidationError)
@@ -482,7 +504,8 @@ def create_app(
                                 "refused": event_data.refused,
                             },
                         )
-            except LLMError:
+            except LLMError as exc:
+                _log_llm_error("/chat/stream", exc, settings=runtime_cfg)
                 yield _sse_frame("error", {"detail": LLM_OVERLOAD_MESSAGE})
 
         return StreamingResponse(

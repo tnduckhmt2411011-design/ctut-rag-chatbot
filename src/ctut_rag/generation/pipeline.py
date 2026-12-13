@@ -1,10 +1,12 @@
 import json
+import logging
 import math
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
+from ctut_rag._redaction import redact_for_log
 from ctut_rag._validation import require_int
 from ctut_rag.generation.guardrails import (
     CHITCHAT_REPLY,
@@ -18,12 +20,19 @@ from ctut_rag.generation.guardrails import (
 from ctut_rag.generation.prompts import REFUSAL_TEXT, build_messages
 from ctut_rag.generation.rewrite import expand_abbreviations, rewrite_query
 from ctut_rag.ingest.models import Chunk
-from ctut_rag.llm.base import LLMClient, LLMError, LLMResponse, Message
+from ctut_rag.llm.base import (
+    LLMClient,
+    LLMError,
+    LLMResponse,
+    Message,
+    sanitize_error_detail,
+)
 from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 from ctut_rag.tools.registry import TOOL_SPECS, run_tool
 from ctut_rag.tools.rules import GradingRules
 
+logger = logging.getLogger(__name__)
 _CITATION_RE = re.compile(r"\[\s*(\d+(?:\s*(?:[,;]|[-–])\s*\d+)*)\s*\]")
 _MAX_INDEX_DIGITS = 9
 
@@ -168,6 +177,16 @@ def extract_cited_indices(text: str, max_index: int) -> list[int]:
             if idx is not None:
                 _add(idx)
     return ordered
+
+
+def _has_substantive_history(history: list[Message] | None) -> bool:
+    """Return True when history contains at least one non-chitchat user turn."""
+    if not history:
+        return False
+    return any(
+        msg.role == "user" and msg.content.strip() and classify_intent(msg.content) != "chitchat"
+        for msg in history
+    )
 
 
 def _make_snippet(
@@ -336,10 +355,19 @@ class RagPipeline:
         expanded = (
             expand_abbreviations(cleaned, self.abbreviations) if self.abbreviations else cleaned
         )
-        if self.enable_rewrite and safe_history:
-            retrieval_query = rewrite_query(expanded, safe_history, self.llm)
-            if self.abbreviations and retrieval_query != expanded:
-                retrieval_query = expand_abbreviations(retrieval_query, self.abbreviations)
+        if self.enable_rewrite and _has_substantive_history(safe_history):
+            try:
+                retrieval_query = rewrite_query(expanded, safe_history, self.llm)
+            except LLMError as exc:
+                logger.warning(
+                    "Query rewrite failed (status=%s); falling back to expanded query: %s",
+                    exc.status_code,
+                    redact_for_log(sanitize_error_detail(str(exc))),
+                )
+                retrieval_query = expanded
+            else:
+                if self.abbreviations and retrieval_query != expanded:
+                    retrieval_query = expand_abbreviations(retrieval_query, self.abbreviations)
         else:
             retrieval_query = expanded
 

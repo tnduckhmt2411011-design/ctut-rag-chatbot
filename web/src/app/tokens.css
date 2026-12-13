@@ -1,0 +1,189 @@
+:root {
+  color-scheme: light;
+
+  /* === Semantic Palette (Light, WCAG AA verified) === */
+  --color-bg: #faf9f5;
+  --color-sidebar: #f3f1ea;
+  --color-surface: #ffffff;
+  --color-surface-alt: #f0eee6;
+  --color-surface-hover: #e9e6dc;
+  --color-user-bubble: #f0eee6;
+
+  --color-ink: #1f1e1c;
+  --color-muted: #5f5c55;
+
+  --color-border: #e3dfd4;
+  --color-border-strong: #c9c3b4;
+
+  --color-primary: #0052a3;
+  --color-primary-hover: #003e7d;
+  --color-primary-soft: #e8f0fa;
+  --color-primary-border: #a9c8ee;
+  --color-on-primary: #ffffff;
+
+  --color-accent-ink: #8a4b06;
+  --color-accent-soft: #fef3c7;
+
+  --color-pass: #166534;
+  --color-pass-bg: #f0fdf4;
+  --color-pass-border: #86efac;
+
+  --color-danger: #991b1b;
+  --color-danger-bg: #fef2f2;
+  --color-danger-border: #fca5a5;
+
+  --color-info-bg: #eff6ff;
+  --color-info-border: #93c5fd;
+
+  --color-warn-bg: #fef3c7;
+  --color-warn-border: #e5c16c;
+
+  --color-ring: #0052a3;
+  --color-selection: #dbeafe;
+  --color-backdrop: rgba(31, 30, 28, 0.45);
+
+  --shadow-composer: 0 1px 2px rgba(31, 30, 28, 0.04), 0 6px 24px rgba(31, 30, 28, 0.06);
+  --shadow-modal: 0 20px 45px rgba(31, 30, 28, 0.18);
+
+  /* === Typography === */
+  --font-family-display: var(--font-display), Georgia, "Times New Roman", serif;
+  --font-family-sans: var(--font-sans), "Segoe UI", Roboto, system-ui, -apple-system, sans-serif;
+  --font-family-mono: var(--font-mono), ui-monospace, Consolas, monospace;
+
+  /* === Spacing Scale (4px base) === */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* === Radius Scale === */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-bubble: 18px;
+  --radius-composer: 20px;
+  --radius-pill: 999px;
+
+  /* === Motion === */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-in: 150ms;
+  --motion-out: 120ms;
+  --motion-press: 90ms;
+  --motion-sidebar: 200ms;
+  --motion-drawer: 240ms;
+
+  /* === Layout & Z-Index === */
+  --sidebar-w: 264px;
+  --sidebar-w-collapsed: 60px;
+  --drawer-w: 420px;
+  --chat-measure: 760px;
+  --reading-measure: 70ch;
+  --z-sticky: 10;
+  --z-drawer: 30;
+  --z-modal: 60;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --color-bg: #262624;
+  --color-sidebar: #1f1e1d;
+  --color-surface: #30302e;
+  --color-surface-alt: #2b2b29;
+  --color-surface-hover: #3a3a37;
+  --color-user-bubble: #3a3a37;
+
+  --color-ink: #f2f0e8;
+  --color-muted: #a8a59c;
+
+  --color-border: #3d3d3a;
+  --color-border-strong: #55554f;
+
+  --color-primary: #7fb2f0;
+  --color-primary-hover: #a3c8f5;
+  --color-primary-soft: #1f3350;
+  --color-primary-border: #3d5f8c;
+  --color-on-primary: #0b1f3a;
+
+  --color-accent-ink: #f0b35a;
+  --color-accent-soft: #3a2f17;
+
+  --color-pass: #6fd08c;
+  --color-pass-bg: #17301f;
+  --color-pass-border: #2f6b43;
+
+  --color-danger: #ff9b9b;
+  --color-danger-bg: #3a1f1f;
+  --color-danger-border: #7a3434;
+
+  --color-info-bg: #1d2b3d;
+  --color-info-border: #36557a;
+
+  --color-warn-bg: #3a2f17;
+  --color-warn-border: #7a5f22;
+
+  --color-ring: #7fb2f0;
+  --color-selection: #1f3350;
+  --color-backdrop: rgba(0, 0, 0, 0.6);
+
+  --shadow-composer: none;
+  --shadow-modal: 0 20px 45px rgba(0, 0, 0, 0.5);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --color-bg: #262624;
+    --color-sidebar: #1f1e1d;
+    --color-surface: #30302e;
+    --color-surface-alt: #2b2b29;
+    --color-surface-hover: #3a3a37;
+    --color-user-bubble: #3a3a37;
+
+    --color-ink: #f2f0e8;
+    --color-muted: #a8a59c;
+
+    --color-border: #3d3d3a;
+    --color-border-strong: #55554f;
+
+    --color-primary: #7fb2f0;
+    --color-primary-hover: #a3c8f5;
+    --color-primary-soft: #1f3350;
+    --color-primary-border: #3d5f8c;
+    --color-on-primary: #0b1f3a;
+
+    --color-accent-ink: #f0b35a;
+    --color-accent-soft: #3a2f17;
+
+    --color-pass: #6fd08c;
+    --color-pass-bg: #17301f;
+    --color-pass-border: #2f6b43;
+
+    --color-danger: #ff9b9b;
+    --color-danger-bg: #3a1f1f;
+    --color-danger-border: #7a3434;
+
+    --color-info-bg: #1d2b3d;
+    --color-info-border: #36557a;
+
+    --color-warn-bg: #3a2f17;
+    --color-warn-border: #7a5f22;
+
+    --color-ring: #7fb2f0;
+    --color-selection: #1f3350;
+    --color-backdrop: rgba(0, 0, 0, 0.6);
+
+    --shadow-composer: none;
+    --shadow-modal: 0 20px 45px rgba(0, 0, 0, 0.5);
+  }
+}
+
+@media (min-width: 1100px) and (max-width: 1279px) {
+  :root {
+    --drawer-w: 356px;
+  }
+}

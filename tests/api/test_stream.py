@@ -1,8 +1,10 @@
 import json
+import logging
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from ctut_rag.api.main import LLM_OVERLOAD_MESSAGE, create_app
@@ -344,3 +346,65 @@ def test_cors_allows_configured_web_origin_and_blocks_unknown() -> None:
 
     assert ok_resp.headers.get("access-control-allow-origin") == "http://localhost:3000"
     assert "access-control-allow-origin" not in bad_resp.headers
+
+
+def test_stream_logs_sanitized_llm_error_prestream_and_midstream(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "AIza-STREAM-SECRET-888"
+    cfg = Settings(_env_file=None, gemini_api_key=secret)
+    retriever = _StubRetriever([_sample_chunk()])
+
+    llm_pre = _StreamingLLM(
+        prestream_error=LLMError(
+            f"prestream fail key={secret} email=a@ctuet.edu.vn MSSV 2311005",
+            status_code=503,
+        )
+    )
+    app_pre = create_app(
+        pipeline=RagPipeline(retriever=retriever, llm=llm_pre, min_score=0.05),
+        settings=cfg,
+    )
+    with caplog.at_level(logging.WARNING, logger="ctut_rag.api.main"):
+        with TestClient(app_pre) as client:
+            resp_pre = client.post(
+                "/chat/stream",
+                json={"question": "Quy định xếp loại tốt nghiệp?"},
+            )
+
+    assert resp_pre.status_code == 503
+    assert resp_pre.json()["detail"] == LLM_OVERLOAD_MESSAGE
+    assert "/chat/stream" in caplog.text
+    assert "status=503" in caplog.text
+    assert secret not in caplog.text
+    assert "a@ctuet.edu.vn" not in caplog.text
+    assert "2311005" not in caplog.text
+
+    caplog.clear()
+    llm_mid = _StreamingLLM(
+        tokens=["Theo Điều 9 ", "còn tiếp"],
+        midstream_error=LLMError(
+            f"midstream drop key={secret} email=b@ctuet.edu.vn MSSV 2411009",
+            status_code=None,
+        ),
+    )
+    app_mid = create_app(
+        pipeline=RagPipeline(retriever=retriever, llm=llm_mid, min_score=0.05),
+        settings=cfg,
+    )
+    with caplog.at_level(logging.WARNING, logger="ctut_rag.api.main"):
+        with TestClient(app_mid) as client:
+            resp_mid = client.post(
+                "/chat/stream",
+                json={"question": "Quy định xếp loại tốt nghiệp?"},
+            )
+
+    assert resp_mid.status_code == 200
+    events = _parse_sse(resp_mid.text)
+    assert [n for n, _ in events] == ["token", "error"]
+    assert events[1][1]["detail"] == LLM_OVERLOAD_MESSAGE
+    assert "/chat/stream" in caplog.text
+    assert "status=None" in caplog.text
+    assert secret not in caplog.text
+    assert "b@ctuet.edu.vn" not in caplog.text
+    assert "2411009" not in caplog.text

@@ -41,7 +41,7 @@ def test_default_settings_use_local_qdrant_and_disable_log_consent(
     assert settings.index_dir == Path("data/index")
     assert settings.embed_model == "intfloat/multilingual-e5-small"
     assert settings.rerank_model == "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
-    assert settings.gemini_model == "gemini-flash-latest"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.llm_backend == "gemini"
     assert settings.ollama_url == "http://localhost:11434"
     assert settings.ollama_model == "qwen2.5:7b-instruct"
@@ -84,6 +84,7 @@ def test_env_example_loads_blank_secrets_as_none(monkeypatch: pytest.MonkeyPatch
     settings = Settings(_env_file=Path(".env.example"))
 
     assert settings.gemini_api_key is None
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.admin_token is None
     assert settings.cors_origin_list() == ["http://localhost:3000", "http://127.0.0.1:3000"]
 

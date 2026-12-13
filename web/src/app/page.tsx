@@ -1,67 +1,276 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { type ActiveTab, AppSidebar } from "@/components/AppSidebar";
 import { CalcForm } from "@/components/CalcForm";
 import { ChatWindow } from "@/components/ChatWindow";
+import { MenuIcon, PlusIcon } from "@/components/Icons";
+import {
+  readConversations,
+  removeConversation,
+  type StoredConversation,
+  upsertConversation,
+  writeConversations,
+} from "@/lib/conversations";
+import {
+  nextThemePreference,
+  parseSidebarCollapsed,
+  parseThemePreference,
+  SIDEBAR_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  type ThemePreference,
+} from "@/lib/preferences";
 
-type ActiveTab = "chat" | "calc";
+function safeSessionStorage(): Storage | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
 
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("chat");
+  const [chatKey, setChatKey] = useState(1);
+  const [conversations, setConversations] = useState<StoredConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<StoredConversation | null>(null);
+  const [theme, setTheme] = useState<ThemePreference>("system");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
+
+  const conversationsRef = useRef<StoredConversation[]>([]);
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wasMobileOpenRef = useRef(false);
+
+  // Hydrate user preferences and tab-scoped conversations after mount for SSR parity.
+  useEffect(() => {
+    try {
+      setTheme(parseThemePreference(window.localStorage.getItem(THEME_STORAGE_KEY)));
+      setSidebarCollapsed(
+        parseSidebarCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY)),
+      );
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+    const initial = readConversations(safeSessionStorage());
+    conversationsRef.current = initial;
+    setConversations(initial);
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 767px)");
+    const sync = () => {
+      setIsMobileViewport(media.matches);
+      if (!media.matches) {
+        setMobileNavOpen(false);
+      }
+    };
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileNavOpen]);
+
+  useEffect(() => {
+    if (wasMobileOpenRef.current && !mobileNavOpen && isMobileViewport) {
+      menuBtnRef.current?.focus();
+    }
+    wasMobileOpenRef.current = mobileNavOpen;
+  }, [mobileNavOpen, isMobileViewport]);
+
+  const handleCycleTheme = () => {
+    const next = nextThemePreference(theme);
+    setTheme(next);
+    if (next === "system") {
+      delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = next;
+    }
+    try {
+      if (next === "system") {
+        window.localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      }
+    } catch {
+      // Ignore storage write errors.
+    }
+  };
+
+  const handleToggleCollapsed = () => {
+    const next = !sidebarCollapsed;
+    setSidebarCollapsed(next);
+    if (next) {
+      document.documentElement.dataset.sidebar = "collapsed";
+    } else {
+      delete document.documentElement.dataset.sidebar;
+    }
+    try {
+      if (next) {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, "collapsed");
+      } else {
+        window.localStorage.removeItem(SIDEBAR_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage write errors.
+    }
+  };
+
+  const commitConversations = useCallback((next: StoredConversation[]) => {
+    conversationsRef.current = next;
+    setConversations(next);
+    writeConversations(safeSessionStorage(), next);
+  }, []);
+
+  const handleNewChat = useCallback(() => {
+    setChatKey((k) => k + 1);
+    setActiveConversationId(null);
+    setRestoreTarget(null);
+    setActiveTab("chat");
+    setMobileNavOpen(false);
+  }, []);
+
+  const handleSelectTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    setMobileNavOpen(false);
+  };
+
+  const handlePersist = useCallback(
+    (conv: StoredConversation) => {
+      const next = upsertConversation(conversationsRef.current, conv);
+      commitConversations(next);
+      setActiveConversationId(conv.id);
+    },
+    [commitConversations],
+  );
+
+  const handleOpenConversation = (id: string) => {
+    setActiveTab("chat");
+    setMobileNavOpen(false);
+    if (id === activeConversationId) {
+      return;
+    }
+    const target = conversationsRef.current.find((c) => c.id === id) ?? null;
+    if (!target) {
+      return;
+    }
+    setRestoreTarget(target);
+    setActiveConversationId(target.id);
+    setChatKey((k) => k + 1);
+  };
+
+  const handleDeleteConversation = (id: string) => {
+    const next = removeConversation(conversationsRef.current, id);
+    commitConversations(next);
+    if (id === activeConversationId) {
+      handleNewChat();
+    }
+  };
+
+  const activeConversationTitle =
+    conversations.find((c) => c.id === activeConversationId)?.title ?? "Trợ lý CTUT";
 
   return (
     <div className="app-shell">
-      <header className="site-header">
-        <div className="header-inner">
-          <div className="brand-block">
-            <span className="brand-badge">CTUT RAG</span>
-            <div>
-              <h1 className="site-title">Trợ lý Quy chế &amp; Học vụ Sinh viên CTUT</h1>
-              <p className="site-subtitle">
-                Tra cứu văn bản công khai có trích dẫn &amp; tính GPA / học bổng tất định
-              </p>
-            </div>
+      <AppSidebar
+        activeTab={activeTab}
+        onSelectTab={handleSelectTab}
+        onNewChat={handleNewChat}
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        onOpenConversation={handleOpenConversation}
+        onDeleteConversation={handleDeleteConversation}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={handleToggleCollapsed}
+        theme={theme}
+        onCycleTheme={handleCycleTheme}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
+        isMobileViewport={isMobileViewport}
+      />
+
+      {mobileNavOpen && (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      <div className="workspace-column" inert={mobileNavOpen}>
+        <header className="mobile-topbar">
+          <button
+            ref={menuBtnRef}
+            type="button"
+            className="topbar-icon-btn"
+            aria-label="Mở menu"
+            aria-controls="app-sidebar"
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(true)}
+          >
+            <MenuIcon size={18} />
+          </button>
+          <span className="topbar-title">{activeConversationTitle}</span>
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            aria-label="Cuộc trò chuyện mới"
+            onClick={handleNewChat}
+          >
+            <PlusIcon size={18} />
+          </button>
+        </header>
+
+        <main className="main-stage">
+          <div
+            id="panel-chat"
+            role="tabpanel"
+            aria-labelledby="tab-chat"
+            className="tab-panel"
+            hidden={activeTab !== "chat"}
+          >
+            <ChatWindow
+              key={chatKey}
+              isActive={activeTab === "chat"}
+              initialConversation={restoreTarget}
+              onPersist={handlePersist}
+              onOpenCalc={() => setActiveTab("calc")}
+            />
           </div>
-          <nav className="tab-nav" role="tablist" aria-label="Chức năng chính">
-            <button
-              id="tab-chat"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "chat"}
-              aria-controls="panel-chat"
-              className={`tab-btn ${activeTab === "chat" ? "tab-btn-active" : ""}`}
-              onClick={() => setActiveTab("chat")}
-            >
-              Hỏi đáp quy chế
-            </button>
-            <button
-              id="tab-calc"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === "calc"}
-              aria-controls="panel-calc"
-              className={`tab-btn ${activeTab === "calc" ? "tab-btn-active" : ""}`}
-              onClick={() => setActiveTab("calc")}
-            >
-              Tính GPA &amp; Học bổng
-            </button>
-          </nav>
-        </div>
+          <div
+            id="panel-calc"
+            role="tabpanel"
+            aria-labelledby="tab-calc"
+            className="tab-panel"
+            hidden={activeTab !== "calc"}
+          >
+            <CalcForm />
+          </div>
+        </main>
 
-        <div className="disclaimer-banner" role="note">
+        <p className="app-footnote" role="note">
           Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường.
-        </div>
-      </header>
-
-      <main className="main-container">
-        <div id="panel-chat" role="tabpanel" aria-labelledby="tab-chat" hidden={activeTab !== "chat"}>
-          <ChatWindow />
-        </div>
-        <div id="panel-calc" role="tabpanel" aria-labelledby="tab-calc" hidden={activeTab !== "calc"}>
-          <CalcForm />
-        </div>
-      </main>
+        </p>
+      </div>
     </div>
   );
 }

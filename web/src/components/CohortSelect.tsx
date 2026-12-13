@@ -9,14 +9,17 @@ interface CohortSelectProps {
 }
 
 export function CohortSelect({ value, onChange, disabled = false }: CohortSelectProps) {
+  const ruleBadge =
+    value === 2025 ? "QĐ 336/2025" : value !== null ? "QĐ 400/2021" : null;
+
   return (
-    <div className="field-inline">
-      <label htmlFor="cohort-select" className="field-label">
+    <div className="cohort-wrap">
+      <label htmlFor="cohort-select" className="sr-only">
         Chọn khóa
       </label>
       <select
         id="cohort-select"
-        className="select-input"
+        className="select-input cohort-pill"
         value={value === null ? "" : String(value)}
         onChange={(e) => {
           const raw = e.target.value;
@@ -24,13 +27,14 @@ export function CohortSelect({ value, onChange, disabled = false }: CohortSelect
         }}
         disabled={disabled}
       >
-        <option value="">Tất cả khóa (mặc định)</option>
+        <option value="">Tất cả khóa</option>
         {COHORT_OPTIONS.map((year) => (
           <option key={year} value={String(year)}>
             Khóa {year}
           </option>
         ))}
       </select>
+      {ruleBadge && <span className="cohort-rule-badge">{ruleBadge}</span>}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Iterator
 from datetime import date
 from pathlib import Path
@@ -643,3 +644,29 @@ def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
         resp = client.post("/chat", json={"question": "GPA Xuất sắc?", "cohort": 2025})
         assert resp.status_code == 200
         assert resp.json()["refused"] is False
+
+
+def test_chat_logs_sanitized_llm_error_diagnostic(caplog: pytest.LogCaptureFixture) -> None:
+    secret = "AIza-TEST-SECRET-999"
+    cfg = Settings(_env_file=None, gemini_api_key=secret)
+    retriever = FakeRetriever([_sample_chunk()])
+    llm = FakeLLM(
+        error=LLMError(
+            f"upstream fail key={secret} email=sv@ctuet.edu.vn MSSV 2311005",
+            status_code=503,
+        )
+    )
+    pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
+    app = create_app(pipeline=pipeline, settings=cfg)
+
+    with caplog.at_level(logging.WARNING, logger="ctut_rag.api.main"):
+        with TestClient(app) as client:
+            response = client.post("/chat", json={"question": "Học phí học kỳ này?"})
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Hệ thống đang quá tải, vui lòng thử lại sau."}
+    assert "/chat" in caplog.text
+    assert "status=503" in caplog.text
+    assert secret not in caplog.text
+    assert "sv@ctuet.edu.vn" not in caplog.text
+    assert "2311005" not in caplog.text

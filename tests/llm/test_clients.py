@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 
@@ -525,7 +526,9 @@ def test_gemini_stream_yields_text_chunks_and_skips_thoughts() -> None:
         chunks = list(client.stream([Message(role="user", content="Chào")]))
 
     assert chunks == ["Xin ", "chào ", "CTUT."]
-    assert captured[0].url.path.endswith("/v1beta/models/gemini-flash-latest:streamGenerateContent")
+    assert captured[0].url.path.endswith(
+        "/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent"
+    )
     assert captured[0].url.params.get("alt") == "sse"
     assert "key" not in captured[0].url.params
 
@@ -596,7 +599,11 @@ def test_clients_wrap_transport_errors_and_malformed_json_in_llm_error() -> None
     def connect_handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("connection refused", request=request)
 
-    with GeminiClient(api_key="secret", transport=httpx.MockTransport(timeout_handler)) as g_time:
+    with GeminiClient(
+        api_key="secret",
+        sleep_fn=lambda _: None,
+        transport=httpx.MockTransport(timeout_handler),
+    ) as g_time:
         with pytest.raises(LLMError):
             g_time.generate([Message(role="user", content="Hi")])
 
@@ -922,7 +929,11 @@ def test_gemini_redacts_api_key_in_transport_and_sse_errors() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError(f"connection failed for key={secret}", request=request)
 
-    with GeminiClient(api_key=secret, transport=httpx.MockTransport(handler)) as client:
+    with GeminiClient(
+        api_key=secret,
+        sleep_fn=lambda _: None,
+        transport=httpx.MockTransport(handler),
+    ) as client:
         with pytest.raises(LLMError) as exc_info:
             client.generate([Message(role="user", content="Hi")])
 
@@ -1141,3 +1152,235 @@ def test_gemini_payload_without_tools_flattens_historical_tool_turns() -> None:
             assert isinstance(part.get("text"), str)
     joined_text = " ".join(p["text"] for t in body["contents"] for p in t["parts"])
     assert "3.8" in joined_text
+
+
+class _FailingByteStream(httpx.SyncByteStream):
+    def __init__(self, chunks: list[bytes], error: Exception | None = None) -> None:
+        self._chunks = chunks
+        self._error = error
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield from self._chunks
+        if self._error is not None:
+            raise self._error
+
+
+def test_gemini_generate_retries_transient_transport_errors_and_succeeds() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def handler_recover(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise httpx.ReadError("[WinError 10054] connection reset", request=request)
+        if attempts == 2:
+            raise httpx.RemoteProtocolError("peer closed", request=request)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"role": "model", "parts": [{"text": "OK"}]}}]},
+        )
+
+    with GeminiClient(
+        api_key="secret-key",
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=sleeps.append,
+        transport=httpx.MockTransport(handler_recover),
+    ) as client:
+        resp = client.generate([Message(role="user", content="Xin chào")])
+
+    assert resp.text == "OK"
+    assert attempts == 3
+    assert sleeps == [1.0, 2.0]
+
+    secret = "AIza-RETRY-SECRET"
+    exhaust_attempts = 0
+    exhaust_sleeps: list[float] = []
+
+    def handler_exhaust(request: httpx.Request) -> httpx.Response:
+        nonlocal exhaust_attempts
+        exhaust_attempts += 1
+        raise httpx.ReadError(f"[WinError 10054] failed key={secret}", request=request)
+
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=exhaust_sleeps.append,
+        transport=httpx.MockTransport(handler_exhaust),
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            client.generate([Message(role="user", content="Xin chào")])
+
+    assert exhaust_attempts == 3
+    assert exhaust_sleeps == [1.0, 2.0]
+    assert exc_info.value.status_code is None
+    assert secret not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+    non_retry_attempts = 0
+    non_retry_sleeps: list[float] = []
+
+    def handler_local_err(request: httpx.Request) -> httpx.Response:
+        nonlocal non_retry_attempts
+        non_retry_attempts += 1
+        raise httpx.LocalProtocolError("bad header", request=request)
+
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=non_retry_sleeps.append,
+        transport=httpx.MockTransport(handler_local_err),
+    ) as client:
+        with pytest.raises(LLMError):
+            client.generate([Message(role="user", content="Xin chào")])
+
+    assert non_retry_attempts == 1
+    assert non_retry_sleeps == []
+
+    # TimeoutException retries with exponential backoff clamped by max_retry_delay_s
+    cap_attempts = 0
+    cap_sleeps: list[float] = []
+
+    def handler_timeout_clamp(request: httpx.Request) -> httpx.Response:
+        nonlocal cap_attempts
+        cap_attempts += 1
+        if cap_attempts < 3:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"role": "model", "parts": [{"text": "OK"}]}}]},
+        )
+
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=5.0,
+        max_retry_delay_s=6.0,
+        sleep_fn=cap_sleeps.append,
+        transport=httpx.MockTransport(handler_timeout_clamp),
+    ) as client:
+        resp_timeout = client.generate([Message(role="user", content="Xin chào")])
+
+    assert resp_timeout.text == "OK"
+    assert cap_attempts == 3
+    assert cap_sleeps == [5.0, 6.0]
+
+
+def test_gemini_stream_retries_pretoken_transport_error_but_not_midstream() -> None:
+    # Case 1: Error after thought-only frame but before any visible token -> safe to retry
+    attempts = 0
+    sleeps: list[float] = []
+    thought_frame = (
+        b'data: {"candidates":[{"content":{"parts":[{"text":"suy nghi","thought":true}]}}]}\n\n'
+    )
+    ok_frame = b'data: {"candidates":[{"content":{"parts":[{"text":"Xin ch\xc3\xa0o"}]}}]}\n\n'
+
+    def handler_pretoken(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(
+                200,
+                stream=_FailingByteStream(
+                    [thought_frame],
+                    error=httpx.RemoteProtocolError("reset", request=request),
+                ),
+            )
+        return httpx.Response(200, content=ok_frame)
+
+    with GeminiClient(
+        api_key="secret-key",
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=sleeps.append,
+        transport=httpx.MockTransport(handler_pretoken),
+    ) as client:
+        assert list(client.stream([Message(role="user", content="Chào")])) == ["Xin chào"]
+
+    assert attempts == 2
+    assert sleeps == [1.0]
+
+    # Case 2: Mid-stream error AFTER yielding visible token -> do NOT retry/duplicate
+    secret = "AIza-MIDSTREAM-SECRET"
+    mid_attempts = 0
+    mid_sleeps: list[float] = []
+    part1_frame = b'data: {"candidates":[{"content":{"parts":[{"text":"Ph\xe1\xba\xa7n 1"}]}}]}\n\n'
+
+    def handler_midstream(request: httpx.Request) -> httpx.Response:
+        nonlocal mid_attempts
+        mid_attempts += 1
+        return httpx.Response(
+            200,
+            stream=_FailingByteStream(
+                [part1_frame],
+                error=httpx.ReadError(f"WinError 10054 key={secret}", request=request),
+            ),
+        )
+
+    received: list[str] = []
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=mid_sleeps.append,
+        transport=httpx.MockTransport(handler_midstream),
+    ) as client:
+        gen = client.stream([Message(role="user", content="Chào")])
+        with pytest.raises(LLMError) as exc_info:
+            for chunk in gen:
+                received.append(chunk)
+
+    assert received == ["Phần 1"]
+    assert mid_attempts == 1
+    assert mid_sleeps == []
+    assert secret not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
+
+    # Case 3: Exhausted retries before any visible token -> raises LLMError after all retries
+    exhaust_attempts = 0
+    exhaust_sleeps: list[float] = []
+
+    def handler_connect_exhaust(request: httpx.Request) -> httpx.Response:
+        nonlocal exhaust_attempts
+        exhaust_attempts += 1
+        raise httpx.ConnectError("connection reset", request=request)
+
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=exhaust_sleeps.append,
+        transport=httpx.MockTransport(handler_connect_exhaust),
+    ) as client:
+        with pytest.raises(LLMError):
+            list(client.stream([Message(role="user", content="Chào")]))
+
+    assert exhaust_attempts == 3
+    assert exhaust_sleeps == [1.0, 2.0]
+
+    # Case 4: Non-retryable LocalProtocolError on stream() raises immediately without retry
+    stream_local_attempts = 0
+    stream_local_sleeps: list[float] = []
+
+    def handler_stream_local(request: httpx.Request) -> httpx.Response:
+        nonlocal stream_local_attempts
+        stream_local_attempts += 1
+        raise httpx.LocalProtocolError("bad header", request=request)
+
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=stream_local_sleeps.append,
+        transport=httpx.MockTransport(handler_stream_local),
+    ) as client:
+        with pytest.raises(LLMError):
+            list(client.stream([Message(role="user", content="Chào")]))
+
+    assert stream_local_attempts == 1
+    assert stream_local_sleeps == []

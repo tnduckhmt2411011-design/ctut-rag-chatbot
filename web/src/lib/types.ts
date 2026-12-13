@@ -17,6 +17,7 @@ export interface ChatMessage {
   sources: SourceItem[];
   refused?: boolean;
   streaming?: boolean;
+  stopped?: boolean;
   error?: string | null;
   backendMessageId?: string | null;
   feedbackStatus?: string | null;
