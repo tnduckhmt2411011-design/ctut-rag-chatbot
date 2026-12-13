@@ -1,0 +1,139 @@
+/* === Markdown Content === */
+.md-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 1rem;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+
+.md-content > p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.md-h3,
+.md-h4 {
+  margin: 6px 0 2px;
+  font-family: var(--font-family-display);
+  font-weight: 700;
+  color: var(--color-ink);
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+.md-h3 {
+  font-size: 1.12rem;
+}
+
+.md-h4 {
+  font-size: 1.02rem;
+}
+
+.md-list {
+  margin: 0;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-blockquote {
+  margin: 2px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.md-blockquote p {
+  margin: 0;
+}
+
+.md-code {
+  font-family: var(--font-family-mono);
+  font-size: 0.88em;
+  background: var(--color-surface-alt);
+  border: 1px solid var(--color-border);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.md-link {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.md-table th,
+.md-table td {
+  padding: 8px 11px;
+  text-align: left;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+
+.md-table th {
+  background: var(--color-surface-alt);
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.md-table tr:last-child td {
+  border-bottom: none;
+}
+
+.inline-cite-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 2px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--color-warn-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent-ink);
+  font-family: var(--font-family-mono);
+  font-size: 0.78em;
+  font-weight: 600;
+  line-height: 1.35;
+  vertical-align: baseline;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-in) var(--ease-out),
+    border-color var(--motion-in) var(--ease-out),
+    transform var(--motion-in) var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inline-cite-btn:hover {
+    border-color: var(--color-primary);
+    transform: translateY(-1px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inline-cite-btn {
+    transform: none !important;
+    transition-property: background-color, border-color, color, opacity !important;
+    transition-duration: 120ms !important;
+  }
+}
