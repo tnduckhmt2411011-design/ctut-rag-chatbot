@@ -233,16 +233,6 @@ export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindow
     void sendQuestion(question);
   };
 
-  const handleReset = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setMessages([]);
-    setSessionId(null);
-    setErrorBanner(null);
-    setActiveCitation(null);
-    setIsStreaming(false);
-  };
-
   const handleFeedback = async (
     backendMessageId: string,
     rating: "up" | "down",
@@ -283,14 +273,6 @@ export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindow
       <section className="chat-main-col">
         <div className="panel-toolbar">
           <CohortSelect value={cohort} onChange={setCohort} disabled={isStreaming} />
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={handleReset}
-            disabled={messages.length === 0 && !isStreaming}
-          >
-            Cuộc trò chuyện mới
-          </button>
         </div>
 
         <div className="notice-box notice-warning">

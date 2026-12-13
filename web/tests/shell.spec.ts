@@ -86,3 +86,74 @@ test("contrast_ratios_meet_wcag_aa_in_both_themes", async ({ page }) => {
     }
   }
 });
+
+test("theme_toggle_cycles_and_persists_across_reload", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/");
+  const toggle = page.getByRole("button", { name: /^Giao diện:/ });
+  await expect(toggle).toHaveAccessibleName("Giao diện: Theo hệ thống");
+  await toggle.click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(250, 249, 245)");
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.getByRole("button", { name: "Giao diện: Sáng" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.getByRole("button", { name: "Giao diện: Tối" }).click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-theme", /.+/);
+});
+
+test("sidebar_collapse_persists_and_keeps_tabs_accessible", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Thu gọn thanh bên" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-sidebar", "collapsed");
+  await expect(page.locator(".app-sidebar")).toHaveCSS("width", "60px");
+  expect((await page.locator(".app-sidebar").boundingBox())!.width).toBeLessThanOrEqual(64);
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await expect(page.locator("#panel-calc")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Mở rộng thanh bên" })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+});
+
+test("mobile_nav_opens_closes_and_restores_focus", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(page.getByRole("tab", { name: "Tính GPA & Học bổng" })).toHaveCount(0);
+  const menuBtn = page.getByRole("button", { name: "Mở menu" });
+  await menuBtn.click();
+  await expect(menuBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("tab", { name: "Tính GPA & Học bổng" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("tab", { name: "Tính GPA & Học bổng" })).toHaveCount(0);
+  await expect(menuBtn).toBeFocused();
+  await menuBtn.click();
+  await page.locator(".sidebar-backdrop").click({ position: { x: 380, y: 400 } });
+  await expect(menuBtn).toBeFocused();
+  await menuBtn.click();
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await expect(page.locator("#panel-calc")).toBeVisible();
+  await expect(page.locator(".sidebar-backdrop")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await menuBtn.click();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    ),
+  ).toBe(false);
+});
+
+test("footnote_disclaimer_sits_below_composer", async ({ page }) => {
+  await page.goto("/");
+  const note = page.getByRole("note");
+  await expect(note).toHaveText(
+    "Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường.",
+  );
+  const noteBox = (await note.boundingBox())!;
+  const composer = (await page.locator(".composer-form").boundingBox())!;
+  expect(noteBox.y).toBeGreaterThanOrEqual(composer.y + composer.height);
+  await expect(note).toHaveCSS("font-size", "12px");
+});

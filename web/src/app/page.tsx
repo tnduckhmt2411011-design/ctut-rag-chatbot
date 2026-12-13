@@ -1,35 +1,200 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { type ActiveTab, AppSidebar } from "@/components/AppSidebar";
 import { CalcForm } from "@/components/CalcForm";
 import { ChatWindow } from "@/components/ChatWindow";
+import { MenuIcon, PlusIcon } from "@/components/Icons";
+import type { StoredConversation } from "@/lib/conversations";
+import {
+  nextThemePreference,
+  parseSidebarCollapsed,
+  parseThemePreference,
+  SIDEBAR_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  type ThemePreference,
+} from "@/lib/preferences";
 
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("chat");
-  const draftCounterRef = useRef(1);
+  const [chatKey, setChatKey] = useState(1);
+  const [conversations] = useState<StoredConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [theme, setTheme] = useState<ThemePreference>("system");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [draftRequest, setDraftRequest] = useState<{ id: number; text: string } | null>(null);
+
+  const draftCounterRef = useRef(1);
+  const menuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const wasMobileOpenRef = useRef(false);
+
+  // Hydrate user preferences after mount so SSR matches and reload never clears persisted prefs.
+  useEffect(() => {
+    try {
+      setTheme(parseThemePreference(window.localStorage.getItem(THEME_STORAGE_KEY)));
+      setSidebarCollapsed(
+        parseSidebarCollapsed(window.localStorage.getItem(SIDEBAR_STORAGE_KEY)),
+      );
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 767px)");
+    const sync = () => {
+      setIsMobileViewport(media.matches);
+      if (!media.matches) {
+        setMobileNavOpen(false);
+      }
+    };
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileNavOpen]);
+
+  useEffect(() => {
+    if (wasMobileOpenRef.current && !mobileNavOpen && isMobileViewport) {
+      menuBtnRef.current?.focus();
+    }
+    wasMobileOpenRef.current = mobileNavOpen;
+  }, [mobileNavOpen, isMobileViewport]);
+
+  const handleCycleTheme = () => {
+    const next = nextThemePreference(theme);
+    setTheme(next);
+    if (next === "system") {
+      delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = next;
+    }
+    try {
+      if (next === "system") {
+        window.localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      }
+    } catch {
+      // Ignore storage write errors.
+    }
+  };
+
+  const handleToggleCollapsed = () => {
+    const next = !sidebarCollapsed;
+    setSidebarCollapsed(next);
+    if (next) {
+      document.documentElement.dataset.sidebar = "collapsed";
+    } else {
+      delete document.documentElement.dataset.sidebar;
+    }
+    try {
+      if (next) {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, "collapsed");
+      } else {
+        window.localStorage.removeItem(SIDEBAR_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage write errors.
+    }
+  };
+
+  const handleNewChat = () => {
+    setChatKey((k) => k + 1);
+    setActiveConversationId(null);
+    setActiveTab("chat");
+    setMobileNavOpen(false);
+  };
+
+  const handleSelectTab = (tab: ActiveTab) => {
+    setActiveTab(tab);
+    setMobileNavOpen(false);
+  };
+
+  const handleOpenConversation = (_id: string) => {
+    setActiveTab("chat");
+    setMobileNavOpen(false);
+  };
+
+  const handleDeleteConversation = (_id: string) => {
+    // Wired to session-scoped conversation storage in Task 5.
+  };
 
   const handlePickTopic = (prompt: string) => {
     const nextId = draftCounterRef.current;
     draftCounterRef.current += 1;
     setActiveTab("chat");
     setDraftRequest({ id: nextId, text: prompt });
+    setMobileNavOpen(false);
   };
 
   return (
     <div className="app-shell">
       <AppSidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
+        onNewChat={handleNewChat}
+        conversations={conversations}
+        activeConversationId={activeConversationId}
+        onOpenConversation={handleOpenConversation}
+        onDeleteConversation={handleDeleteConversation}
+        collapsed={sidebarCollapsed}
+        onToggleCollapsed={handleToggleCollapsed}
+        theme={theme}
+        onCycleTheme={handleCycleTheme}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
         onPickTopic={handlePickTopic}
+        isMobileViewport={isMobileViewport}
       />
 
-      <div className="workspace-column">
-        <div className="disclaimer-strip" role="note">
-          Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường.
-        </div>
+      {mobileNavOpen && (
+        <div
+          className="sidebar-backdrop"
+          aria-hidden="true"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      <div className="workspace-column" inert={mobileNavOpen}>
+        <header className="mobile-topbar">
+          <button
+            ref={menuBtnRef}
+            type="button"
+            className="topbar-icon-btn"
+            aria-label="Mở menu"
+            aria-controls="app-sidebar"
+            aria-expanded={mobileNavOpen}
+            onClick={() => setMobileNavOpen(true)}
+          >
+            <MenuIcon size={18} />
+          </button>
+          <span className="topbar-title">Trợ lý CTUT</span>
+          <button
+            type="button"
+            className="topbar-icon-btn"
+            aria-label="Cuộc trò chuyện mới"
+            onClick={handleNewChat}
+          >
+            <PlusIcon size={18} />
+          </button>
+        </header>
 
         <main className="main-stage">
           <div
@@ -40,6 +205,7 @@ export default function HomePage() {
             hidden={activeTab !== "chat"}
           >
             <ChatWindow
+              key={chatKey}
               isActive={activeTab === "chat"}
               externalDraft={draftRequest}
             />
@@ -54,6 +220,10 @@ export default function HomePage() {
             <CalcForm />
           </div>
         </main>
+
+        <p className="app-footnote" role="note">
+          Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường.
+        </p>
       </div>
     </div>
   );

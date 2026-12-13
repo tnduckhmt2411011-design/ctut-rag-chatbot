@@ -611,6 +611,7 @@ test("responsive_narrow_320_and_long_inputs_have_no_overflow", async ({ page }) 
   );
   expect(chatOverflow).toBe(false);
 
+  await page.getByRole("button", { name: "Mở menu" }).click();
   const tabBox = await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).boundingBox();
   expect(tabBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
@@ -801,6 +802,7 @@ test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ pa
   await expect(inlineBtn).toBeFocused();
 
   // Check Calc tab mobile targets & heading sequence
+  await page.getByRole("button", { name: "Mở menu" }).click();
   await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
   await page.getByRole("button", { name: "Thêm học phần" }).click();
   const removeBtnBox = await page.getByRole("button", { name: "Xóa học phần 1" }).boundingBox();
