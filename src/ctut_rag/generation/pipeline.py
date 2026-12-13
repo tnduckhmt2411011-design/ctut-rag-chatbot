@@ -6,6 +6,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Protocol, runtime_checkable
 
+from ctut_rag._redaction import redact_for_log
 from ctut_rag._validation import require_int
 from ctut_rag.generation.guardrails import (
     CHITCHAT_REPLY,
@@ -361,7 +362,7 @@ class RagPipeline:
                 logger.warning(
                     "Query rewrite failed (status=%s); falling back to expanded query: %s",
                     exc.status_code,
-                    sanitize_error_detail(str(exc)),
+                    redact_for_log(sanitize_error_detail(str(exc))),
                 )
                 retrieval_query = expanded
             else:

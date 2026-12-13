@@ -424,7 +424,9 @@ def test_pipeline_falls_back_to_expanded_query_when_rewrite_fails(
 
     # answer() fallback
     retriever_ans = _RecordingRetriever([_chunk("qc-336:0", "Quy định đăng ký học phần.")])
-    llm_ans = _RewriteFailingLLM(LLMError("Lỗi kết nối: WinError 10054"))
+    llm_ans = _RewriteFailingLLM(
+        LLMError("Lỗi kết nối: WinError 10054 email=sv@ctuet.edu.vn MSSV 2311005")
+    )
     pipeline_ans = RagPipeline(
         retriever=retriever_ans,
         llm=llm_ans,
@@ -437,13 +439,17 @@ def test_pipeline_falls_back_to_expanded_query_when_rewrite_fails(
     assert ans.refused is False
     assert retriever_ans.calls == [(expected_expanded, 5, None)]
     assert "WinError 10054" in caplog.text
+    assert "sv@ctuet.edu.vn" not in caplog.text
+    assert "2311005" not in caplog.text
     assert "Khi ĐKHP" not in caplog.text
     assert "học lại môn đó" not in caplog.text
 
     # stream_answer() fallback
     caplog.clear()
     retriever_stream = _RecordingRetriever([_chunk("qc-336:0", "Quy định đăng ký học phần.")])
-    llm_stream = _RewriteFailingLLM(LLMError("Lỗi kết nối: WinError 10054"))
+    llm_stream = _RewriteFailingLLM(
+        LLMError("Lỗi kết nối: WinError 10054 email=sv@ctuet.edu.vn MSSV 2311005")
+    )
     pipeline_stream = RagPipeline(
         retriever=retriever_stream,
         llm=llm_stream,
@@ -456,5 +462,7 @@ def test_pipeline_falls_back_to_expanded_query_when_rewrite_fails(
     assert events[-1][0] == "done" and events[-1][1].refused is False
     assert retriever_stream.calls == [(expected_expanded, 5, None)]
     assert "WinError 10054" in caplog.text
+    assert "sv@ctuet.edu.vn" not in caplog.text
+    assert "2311005" not in caplog.text
     assert "Khi ĐKHP" not in caplog.text
     assert "học lại môn đó" not in caplog.text

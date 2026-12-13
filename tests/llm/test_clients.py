@@ -1239,6 +1239,34 @@ def test_gemini_generate_retries_transient_transport_errors_and_succeeds() -> No
     assert non_retry_attempts == 1
     assert non_retry_sleeps == []
 
+    # TimeoutException retries with exponential backoff clamped by max_retry_delay_s
+    cap_attempts = 0
+    cap_sleeps: list[float] = []
+
+    def handler_timeout_clamp(request: httpx.Request) -> httpx.Response:
+        nonlocal cap_attempts
+        cap_attempts += 1
+        if cap_attempts < 3:
+            raise httpx.ReadTimeout("timed out", request=request)
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"role": "model", "parts": [{"text": "OK"}]}}]},
+        )
+
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=5.0,
+        max_retry_delay_s=6.0,
+        sleep_fn=cap_sleeps.append,
+        transport=httpx.MockTransport(handler_timeout_clamp),
+    ) as client:
+        resp_timeout = client.generate([Message(role="user", content="Xin chào")])
+
+    assert resp_timeout.text == "OK"
+    assert cap_attempts == 3
+    assert cap_sleeps == [5.0, 6.0]
+
 
 def test_gemini_stream_retries_pretoken_transport_error_but_not_midstream() -> None:
     # Case 1: Error after thought-only frame but before any visible token -> safe to retry
@@ -1332,3 +1360,25 @@ def test_gemini_stream_retries_pretoken_transport_error_but_not_midstream() -> N
 
     assert exhaust_attempts == 3
     assert exhaust_sleeps == [1.0, 2.0]
+
+    # Case 4: Non-retryable LocalProtocolError on stream() raises immediately without retry
+    stream_local_attempts = 0
+    stream_local_sleeps: list[float] = []
+
+    def handler_stream_local(request: httpx.Request) -> httpx.Response:
+        nonlocal stream_local_attempts
+        stream_local_attempts += 1
+        raise httpx.LocalProtocolError("bad header", request=request)
+
+    with GeminiClient(
+        api_key=secret,
+        max_retries=2,
+        backoff_base_s=1.0,
+        sleep_fn=stream_local_sleeps.append,
+        transport=httpx.MockTransport(handler_stream_local),
+    ) as client:
+        with pytest.raises(LLMError):
+            list(client.stream([Message(role="user", content="Chào")]))
+
+    assert stream_local_attempts == 1
+    assert stream_local_sleeps == []
