@@ -22,6 +22,11 @@ from ctut_rag.llm.base import (
 
 DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 _RETRYABLE_STATUS_CODES = frozenset({429, 503})
+_RETRYABLE_TRANSPORT_ERRORS: tuple[type[httpx.HTTPError], ...] = (
+    httpx.TimeoutException,
+    httpx.NetworkError,
+    httpx.RemoteProtocolError,
+)
 _BLOCKING_FINISH_REASONS = frozenset(
     {
         "SAFETY",
@@ -134,6 +139,10 @@ class GeminiClient:
                     return None
                 return seconds
         return self._backoff_base_s * (2**attempt)
+
+    def _transport_retry_delay(self, attempt: int) -> float:
+        """Return bounded exponential backoff delay for transient transport failures."""
+        return min(self._backoff_base_s * (2**attempt), self._max_retry_delay_s)
 
     def _http_error(self, response: httpx.Response) -> LLMError:
         detail = ""
@@ -346,7 +355,7 @@ class GeminiClient:
         messages: list[Message],
         tools: list[ToolSpec] | None = None,
     ) -> LLMResponse:
-        """Send a synchronous completion request with 429/503 retry and backoff."""
+        """Send a synchronous completion request with 429/503 and transport retry/backoff."""
         self._ensure_open()
         payload = self._build_payload(messages, tools)
         url = self._endpoint("generateContent")
@@ -356,6 +365,13 @@ class GeminiClient:
         for attempt in range(self._max_retries + 1):
             try:
                 response = self._client.post(url, headers=self._headers(), json=payload)
+            except _RETRYABLE_TRANSPORT_ERRORS as exc:
+                if attempt < self._max_retries:
+                    self._sleep_fn(self._transport_retry_delay(attempt))
+                    continue
+                safe_msg = sanitize_error_detail(str(exc), secret=self._api_key)
+                # Do not chain the raw httpx error: its request headers contain the API key.
+                raise LLMError(f"Lỗi kết nối tới Gemini API: {safe_msg}") from None
             except httpx.HTTPError as exc:
                 safe_msg = sanitize_error_detail(str(exc), secret=self._api_key)
                 # Do not chain the raw httpx error: its request headers contain the API key.
@@ -424,6 +440,7 @@ class GeminiClient:
 
         for attempt in range(self._max_retries + 1):
             delay: float | None = None
+            yielded_any = False
             try:
                 with self._client.stream(
                     "POST",
@@ -448,7 +465,9 @@ class GeminiClient:
                         for line in response.iter_lines():
                             if not line.strip():
                                 done, chunks = self._flush_sse_event(data_lines)
-                                yield from chunks
+                                for chunk in chunks:
+                                    yielded_any = True
+                                    yield chunk
                                 if done:
                                     return
                                 continue
@@ -459,8 +478,17 @@ class GeminiClient:
 
                         done, chunks = self._flush_sse_event(data_lines)
                         if not done:
-                            yield from chunks
+                            for chunk in chunks:
+                                yielded_any = True
+                                yield chunk
                         return
+            except _RETRYABLE_TRANSPORT_ERRORS as exc:
+                if not yielded_any and attempt < self._max_retries:
+                    delay = self._transport_retry_delay(attempt)
+                else:
+                    safe_msg = sanitize_error_detail(str(exc), secret=self._api_key)
+                    # Do not chain the raw httpx error: its request headers contain the API key.
+                    raise LLMError(f"Lỗi stream từ Gemini API: {safe_msg}") from None
             except httpx.HTTPError as exc:
                 safe_msg = sanitize_error_detail(str(exc), secret=self._api_key)
                 # Do not chain the raw httpx error: its request headers contain the API key.
