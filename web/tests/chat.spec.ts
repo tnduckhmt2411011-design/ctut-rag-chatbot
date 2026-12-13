@@ -1430,4 +1430,118 @@ test("reopened_conversation_pre_token_rollback_preserves_history_order", async (
   await expect(items.nth(1)).toContainText("Câu hỏi cũ?");
 });
 
+test("long_chat_thread_never_creates_outer_page_vertical_scroll", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const longAnswer = Array.from(
+    { length: 10 },
+    (_, i) =>
+      `Đoạn ${i + 1} [1]: Sinh viên hệ đại học chính quy CTUT cần đáp ứng quy định học vụ, điểm rèn luyện và điều kiện xét học bổng KKHT theo QĐ 447/2025.`,
+  ).join("\n\n");
+  const sources = Array.from({ length: 5 }, (_, i) => ({
+    doc_id: `doc-${i + 1}`,
+    title: `Quy chế học vụ CTUT số ${i + 1}`,
+    article: `Điều ${i + 1}`,
+    page: i + 1,
+    source_url: `https://ctuet.edu.vn/doc-${i + 1}.pdf`,
+    snippet: `Trích đoạn quy chế thứ ${i + 1}.`,
+    cited: i === 0,
+  }));
+
+  let turn = 0;
+  await page.route("**/chat/stream", async (route) => {
+    turn += 1;
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: `Lượt ${turn}\n\n${longAnswer}` } },
+        { event: "sources", data: { sources } },
+        {
+          event: "done",
+          data: { session_id: "sess-scroll", message_id: `msg-${turn}`, refused: false },
+        },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  for (const prompt of ["Quy chế xét học bổng KKHT?", "Điều kiện điểm rèn luyện là gì?"]) {
+    await page.getByLabel("Câu hỏi của bạn").fill(prompt);
+    await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+    await expect(page.getByRole("button", { name: "Hữu ích" })).toHaveCount(turn);
+  }
+
+  await page.getByRole("button", { name: "Thu gọn thanh bên" }).click();
+  await expect(page.locator(".app-sidebar")).toHaveAttribute("data-collapsed", "true");
+
+  const chatScrollStats = await page.evaluate(() => {
+    const log = document.querySelector<HTMLElement>(".chat-log");
+    return {
+      logScrollHeight: log?.scrollHeight ?? 0,
+      logClientHeight: log?.clientHeight ?? 0,
+    };
+  });
+  expect(chatScrollStats.logScrollHeight).toBeGreaterThan(chatScrollStats.logClientHeight + 200);
+
+  await page.evaluate(() => window.scrollTo(0, 500));
+  const outerLayout = await page.evaluate(() => {
+    const sidebar = document.querySelector<HTMLElement>(".app-sidebar");
+    const footnote = document.querySelector<HTMLElement>(".app-footnote");
+    return {
+      docScrollHeight: document.documentElement.scrollHeight,
+      innerHeight: window.innerHeight,
+      scrollY: window.scrollY,
+      sidebarBottom: sidebar?.getBoundingClientRect().bottom ?? -1,
+      footnoteBottom: footnote?.getBoundingClientRect().bottom ?? -1,
+    };
+  });
+  expect(outerLayout.docScrollHeight).toBeLessThanOrEqual(outerLayout.innerHeight);
+  expect(outerLayout.scrollY).toBe(0);
+  expect(Math.abs(outerLayout.sidebarBottom - outerLayout.innerHeight)).toBeLessThanOrEqual(2);
+  expect(Math.abs(outerLayout.footnoteBottom - outerLayout.innerHeight)).toBeLessThanOrEqual(2);
+
+  const innerScrollCheck = await page.evaluate(() => {
+    const log = document.querySelector<HTMLElement>(".chat-log");
+    if (!log) return { before: 0, afterUp: 0, afterDown: 0 };
+    log.scrollTop = log.scrollHeight;
+    const before = log.scrollTop;
+    log.scrollTop = 0;
+    const afterUp = log.scrollTop;
+    log.scrollTop = 180;
+    const afterDown = log.scrollTop;
+    return { before, afterUp, afterDown };
+  });
+  expect(innerScrollCheck.before).toBeGreaterThan(100);
+  expect(innerScrollCheck.afterUp).toBe(0);
+  expect(innerScrollCheck.afterDown).toBeGreaterThan(0);
+
+  await page.getByRole("tab", { name: /Tính GPA/ }).click();
+  const calcStats = await page.evaluate(() => {
+    window.scrollTo(0, 400);
+    const region = document.querySelector<HTMLElement>(".calc-scroll-region");
+    if (!region) {
+      return {
+        docScrollHeight: 0,
+        innerHeight: window.innerHeight,
+        scrollY: window.scrollY,
+        regionScrollable: false,
+        regionScrolled: 0,
+      };
+    }
+    const regionScrollable = region.scrollHeight > region.clientHeight;
+    region.scrollTop = 120;
+    return {
+      docScrollHeight: document.documentElement.scrollHeight,
+      innerHeight: window.innerHeight,
+      scrollY: window.scrollY,
+      regionScrollable,
+      regionScrolled: region.scrollTop,
+    };
+  });
+  expect(calcStats.docScrollHeight).toBeLessThanOrEqual(calcStats.innerHeight);
+  expect(calcStats.scrollY).toBe(0);
+  expect(calcStats.regionScrollable).toBe(true);
+  expect(calcStats.regionScrolled).toBeGreaterThan(0);
+});
+
 

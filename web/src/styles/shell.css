@@ -1,5 +1,6 @@
 /* === App Shell === */
 .app-shell {
+  position: relative;
   height: 100dvh;
   overflow: hidden;
   display: flex;
@@ -8,6 +9,7 @@
 }
 
 .app-sidebar {
+  position: relative;
   width: var(--sidebar-w);
   flex-shrink: 0;
   background: var(--color-sidebar);
