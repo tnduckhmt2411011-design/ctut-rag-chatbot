@@ -7,6 +7,11 @@ import { CohortSelect } from "@/components/CohortSelect";
 import { AlertInfoIcon, SendIcon } from "@/components/Icons";
 import { MessageBubble } from "@/components/MessageBubble";
 import { streamChat, submitFeedback } from "@/lib/api";
+import {
+  createConversationId,
+  deriveTitle,
+  type StoredConversation,
+} from "@/lib/conversations";
 import type { ChatMessage } from "@/lib/types";
 
 interface SampleCard {
@@ -38,16 +43,27 @@ interface ActiveCitation {
   index: number;
 }
 
-interface ChatWindowProps {
+export interface ChatWindowProps {
   isActive?: boolean;
   externalDraft?: { id: number; text: string } | null;
+  initialConversation?: StoredConversation | null;
+  onPersist?: (conv: StoredConversation) => void;
 }
 
-export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindowProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+export function ChatWindow({
+  isActive = true,
+  externalDraft = null,
+  initialConversation = null,
+  onPersist,
+}: ChatWindowProps) {
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    initialConversation ? initialConversation.messages : [],
+  );
   const [question, setQuestion] = useState("");
   const [cohort, setCohort] = useState<number | null>(null);
-  const [sessionId, setSessionId] = useState<string | null>(null);
+  const [sessionId, setSessionId] = useState<string | null>(
+    () => initialConversation?.sessionId ?? null,
+  );
   const [consent, setConsent] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -58,12 +74,38 @@ export function ChatWindow({ isActive = true, externalDraft = null }: ChatWindow
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const citationTriggerRef = useRef<HTMLElement | null>(null);
   const handledDraftIdRef = useRef<number | null>(null);
+  const conversationIdRef = useRef<string | null>(initialConversation?.id ?? null);
+  const initialMessagesRef = useRef<ChatMessage[]>(messages);
+  const onPersistRef = useRef(onPersist);
+  onPersistRef.current = onPersist;
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (messages.length === 0) {
+      return;
+    }
+    if (messages.some((m) => m.streaming)) {
+      return;
+    }
+    if (messages === initialMessagesRef.current) {
+      return;
+    }
+    const id = conversationIdRef.current ?? createConversationId();
+    conversationIdRef.current = id;
+    const firstUserMessage = messages.find((m) => m.role === "user");
+    onPersistRef.current?.({
+      id,
+      title: deriveTitle(firstUserMessage?.content ?? ""),
+      sessionId,
+      messages,
+      updatedAt: Date.now(),
+    });
+  }, [messages, sessionId]);
 
   useEffect(() => {
     if (!isActive) {

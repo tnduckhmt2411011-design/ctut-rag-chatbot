@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type ActiveTab, AppSidebar } from "@/components/AppSidebar";
 import { CalcForm } from "@/components/CalcForm";
 import { ChatWindow } from "@/components/ChatWindow";
 import { MenuIcon, PlusIcon } from "@/components/Icons";
-import type { StoredConversation } from "@/lib/conversations";
+import {
+  readConversations,
+  removeConversation,
+  type StoredConversation,
+  upsertConversation,
+  writeConversations,
+} from "@/lib/conversations";
 import {
   nextThemePreference,
   parseSidebarCollapsed,
@@ -16,22 +22,35 @@ import {
   type ThemePreference,
 } from "@/lib/preferences";
 
+function safeSessionStorage(): Storage | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
 export default function HomePage() {
   const [activeTab, setActiveTab] = useState<ActiveTab>("chat");
   const [chatKey, setChatKey] = useState(1);
-  const [conversations] = useState<StoredConversation[]>([]);
+  const [conversations, setConversations] = useState<StoredConversation[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<StoredConversation | null>(null);
   const [theme, setTheme] = useState<ThemePreference>("system");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [draftRequest, setDraftRequest] = useState<{ id: number; text: string } | null>(null);
 
+  const conversationsRef = useRef<StoredConversation[]>([]);
   const draftCounterRef = useRef(1);
   const menuBtnRef = useRef<HTMLButtonElement | null>(null);
   const wasMobileOpenRef = useRef(false);
 
-  // Hydrate user preferences after mount so SSR matches and reload never clears persisted prefs.
+  // Hydrate user preferences and tab-scoped conversations after mount for SSR parity.
   useEffect(() => {
     try {
       setTheme(parseThemePreference(window.localStorage.getItem(THEME_STORAGE_KEY)));
@@ -41,6 +60,9 @@ export default function HomePage() {
     } catch {
       // Storage may be unavailable in restricted contexts.
     }
+    const initial = readConversations(safeSessionStorage());
+    conversationsRef.current = initial;
+    setConversations(initial);
   }, []);
 
   useEffect(() => {
@@ -115,28 +137,61 @@ export default function HomePage() {
     }
   };
 
-  const handleNewChat = () => {
+  const commitConversations = useCallback((next: StoredConversation[]) => {
+    conversationsRef.current = next;
+    setConversations(next);
+    writeConversations(safeSessionStorage(), next);
+  }, []);
+
+  const handleNewChat = useCallback(() => {
     setChatKey((k) => k + 1);
     setActiveConversationId(null);
+    setRestoreTarget(null);
     setDraftRequest(null);
     setActiveTab("chat");
     setMobileNavOpen(false);
-  };
+  }, []);
 
   const handleSelectTab = (tab: ActiveTab) => {
     setActiveTab(tab);
     setMobileNavOpen(false);
   };
 
-  const handleOpenConversation = (_id: string) => {
+  const handlePersist = useCallback(
+    (conv: StoredConversation) => {
+      const next = upsertConversation(conversationsRef.current, conv);
+      commitConversations(next);
+      setActiveConversationId(conv.id);
+    },
+    [commitConversations],
+  );
+
+  const handleOpenConversation = (id: string) => {
     setDraftRequest(null);
     setActiveTab("chat");
     setMobileNavOpen(false);
+    if (id === activeConversationId) {
+      return;
+    }
+    const target = conversationsRef.current.find((c) => c.id === id) ?? null;
+    if (!target) {
+      return;
+    }
+    setRestoreTarget(target);
+    setActiveConversationId(target.id);
+    setChatKey((k) => k + 1);
   };
 
-  const handleDeleteConversation = (_id: string) => {
-    // Wired to session-scoped conversation storage in Task 5.
+  const handleDeleteConversation = (id: string) => {
+    const next = removeConversation(conversationsRef.current, id);
+    commitConversations(next);
+    if (id === activeConversationId) {
+      handleNewChat();
+    }
   };
+
+  const activeConversationTitle =
+    conversations.find((c) => c.id === activeConversationId)?.title ?? "Trợ lý CTUT";
 
   const handlePickTopic = (prompt: string) => {
     const nextId = draftCounterRef.current;
@@ -187,7 +242,7 @@ export default function HomePage() {
           >
             <MenuIcon size={18} />
           </button>
-          <span className="topbar-title">Trợ lý CTUT</span>
+          <span className="topbar-title">{activeConversationTitle}</span>
           <button
             type="button"
             className="topbar-icon-btn"
@@ -210,6 +265,8 @@ export default function HomePage() {
               key={chatKey}
               isActive={activeTab === "chat"}
               externalDraft={draftRequest}
+              initialConversation={restoreTarget}
+              onPersist={handlePersist}
             />
           </div>
           <div

@@ -46,8 +46,7 @@ function contrast(hexA: string, hexB: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-// Keep helpers available for upcoming Task 4+ tests without unused-var warnings.
-void buildSseBody;
+// Keep hexToRgb helper available without unused-var warnings.
 void hexToRgb;
 
 test("theme_follows_system_color_scheme", async ({ page }) => {
@@ -156,4 +155,139 @@ test("footnote_disclaimer_sits_below_composer", async ({ page }) => {
   const composer = (await page.locator(".composer-form").boundingBox())!;
   expect(noteBox.y).toBeGreaterThanOrEqual(composer.y + composer.height);
   await expect(note).toHaveCSS("font-size", "12px");
+});
+
+test("history_persists_restores_and_deletes_conversations", async ({ page }) => {
+  await page.route("**/chat/stream", async (route) => {
+    const payload = route.request().postDataJSON() as { question?: string } | null;
+    const isFirst = payload?.question === "Điều kiện học bổng KKHT?";
+    const answer = isFirst ? "Trả lời 1" : "Trả lời 2";
+    const messageId = isFirst ? "m1" : "m2";
+    const sessionId = isFirst ? "s1" : "s2";
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: answer } },
+        { event: "sources", data: { sources: [] } },
+        { event: "done", data: { session_id: sessionId, message_id: messageId, refused: false } },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".recent-empty")).toBeVisible();
+  await page.getByLabel("Câu hỏi của bạn").fill("Điều kiện học bổng KKHT?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Trả lời 1")).toBeVisible();
+  await page.getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
+  await expect(page.locator(".msg-row")).toHaveCount(0);
+  const longQ = "Quy_dinh_hoc_phi_khong_co_dau_cach_rat_dai_de_kiem_tra_cat_tieu_de_trong_sidebar?";
+  await page.getByLabel("Câu hỏi của bạn").fill(longQ);
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Trả lời 2")).toBeVisible();
+  const items = page.locator(".recent-item");
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toHaveText(/…$/);
+  await expect(items.first()).toHaveAttribute("aria-current", "page");
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    ),
+  ).toBe(false);
+  await items.nth(1).click();
+  await expect(page.getByText("Trả lời 1")).toBeVisible();
+  await expect(page.getByText("Trả lời 2")).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator(".recent-item")).toHaveCount(2);
+  await page.getByRole("button", { name: "Xóa cuộc trò chuyện: Điều kiện học bổng KKHT?" }).click();
+  await expect(page.locator(".recent-item")).toHaveCount(1);
+  expect(
+    await page.evaluate(() =>
+      Object.keys(localStorage).filter((k) => k.startsWith("ctut.conversations")),
+    ),
+  ).toEqual([]);
+});
+
+test("corrupted_session_storage_falls_back_to_empty_history", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.addInitScript(() => sessionStorage.setItem("ctut.conversations.v1", "{not json"));
+  await page.goto("/");
+  await expect(page.locator(".recent-empty")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("new_chat_during_stream_persists_nothing_and_shows_no_error", async ({ page }) => {
+  await page.addInitScript(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/chat/stream")) {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("signal is aborted without reason", "AbortError"));
+          });
+        });
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi đang stream?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByRole("button", { name: "Đang trả lời..." })).toBeVisible();
+  await page.getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
+  await expect(page.locator(".recent-item")).toHaveCount(0);
+  await expect(page.locator(".error-banner")).toHaveCount(0);
+  expect(await page.evaluate(() => sessionStorage.getItem("ctut.conversations.v1"))).toBeNull();
+});
+
+test("active_conversation_reopen_topbar_and_delete_behave_cleanly", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Nội dung trả lời quy chế." } },
+        { event: "sources", data: { sources: [] } },
+        { event: "done", data: { session_id: "s-active", message_id: "m-active", refused: false } },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".topbar-title")).toHaveText("Trợ lý CTUT");
+  await page.getByLabel("Câu hỏi của bạn").fill("Điều kiện xét tốt nghiệp?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Nội dung trả lời quy chế.")).toBeVisible();
+  await expect(page.locator(".topbar-title")).toHaveText("Điều kiện xét tốt nghiệp?");
+
+  const input = page.getByLabel("Câu hỏi của bạn");
+  await input.fill("Nháp chưa gửi");
+  await page.getByRole("button", { name: "Mở menu" }).click();
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  await expect(page.locator("#panel-calc")).toBeVisible();
+  await page.getByRole("button", { name: "Mở menu" }).click();
+  await page.locator(".recent-item", { hasText: "Điều kiện xét tốt nghiệp?" }).click();
+  await expect(page.locator("#panel-chat")).toBeVisible();
+  await expect(page.locator(".sidebar-backdrop")).toHaveCount(0);
+  await expect(input).toHaveValue("Nháp chưa gửi");
+
+  await page.getByRole("button", { name: "Mở menu" }).click();
+  const deleteBtn = page.getByRole("button", {
+    name: "Xóa cuộc trò chuyện: Điều kiện xét tốt nghiệp?",
+  });
+  const deleteBox = await deleteBtn.boundingBox();
+  expect(deleteBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(deleteBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+  await deleteBtn.click();
+
+  await expect(page.locator(".msg-row")).toHaveCount(0);
+  await expect(page.locator(".topbar-title")).toHaveText("Trợ lý CTUT");
+  await expect(page.locator(".sidebar-backdrop")).toHaveCount(0);
+  await page.getByRole("button", { name: "Mở menu" }).click();
+  await expect(page.locator(".recent-empty")).toBeVisible();
 });
