@@ -311,3 +311,50 @@ test("calc_view_follows_dark_theme_tokens", async ({ page }) => {
   const width = (await page.locator(".calc-workbench").boundingBox())!.width;
   expect(width).toBeLessThanOrEqual(1040);
 });
+
+test("keyboard_focus_ring_visible_and_reduced_motion_disables_transitions", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").focus();
+  await page.keyboard.press("Shift+Tab");
+  const outline = await page.evaluate(() => getComputedStyle(document.activeElement!).outlineStyle);
+  expect(outline).not.toBe("none");
+  const dur = await page.evaluate(
+    () => getComputedStyle(document.querySelector(".app-sidebar")!).transitionDuration,
+  );
+  expect(dur.split(",").every((d) => parseFloat(d) === 0)).toBe(true);
+});
+
+test("no_console_errors_across_core_flows_in_both_themes", async ({ page }) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("console", (msg) => {
+    if (msg.type() === "error") {
+      consoleErrors.push(msg.text());
+    }
+  });
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Thu gọn thanh bên" }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-sidebar", "collapsed");
+    await page.getByRole("button", { name: "Mở rộng thanh bên" }).click();
+    await expect(page.locator("html")).not.toHaveAttribute("data-sidebar", /.+/);
+
+    await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+    await expect(page.locator("#panel-calc")).toBeVisible();
+    await page.getByRole("tab", { name: "Hỏi đáp quy chế" }).click();
+    await expect(page.locator("#panel-chat")).toBeVisible();
+
+    await page.getByRole("button", { name: "Học bổng KKHT" }).click();
+    await expect(page.getByLabel("Câu hỏi của bạn")).toHaveValue(
+      "Điều kiện và mức xét học bổng khuyến khích học tập theo QĐ 447/2025 là gì?",
+    );
+  }
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

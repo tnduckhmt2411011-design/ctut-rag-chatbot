@@ -38,14 +38,14 @@
 .drawer-switcher {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: var(--space-2);
 }
 
 .drawer-tab {
   font-family: var(--font-family-mono);
-  font-size: 0.8rem;
+  font-size: 13px;
   font-weight: 600;
-  padding: 5px 10px;
+  padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border);
   background: var(--color-surface-alt);
@@ -118,9 +118,9 @@
 }
 
 .modal-title {
-  margin: 8px 0 0;
+  margin: var(--space-2) 0 0;
   font-family: var(--font-family-display);
-  font-size: 1.12rem;
+  font-size: 18px;
   font-weight: 700;
   line-height: 1.35;
   color: var(--color-ink);
@@ -132,12 +132,12 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   font-family: var(--font-family-mono);
-  font-size: 0.8rem;
+  font-size: 12px;
   color: var(--color-muted);
 }
 
 .meta-pill {
-  padding: 2px 8px;
+  padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border);
   background: var(--color-surface-alt);
@@ -150,7 +150,7 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   padding: var(--space-3) var(--space-4);
-  font-size: 0.94rem;
+  font-size: 14px;
   line-height: 1.65;
 }
 
@@ -203,10 +203,5 @@
   .citation-drawer,
   .modal-card {
     animation: none !important;
-  }
-
-  .drawer-close-btn {
-    transition-property: background-color, border-color, color, opacity !important;
-    transition-duration: 120ms !important;
   }
 }

@@ -55,8 +55,10 @@ select {
   transition: none;
 }
 
-button {
+button,
+input {
   font-family: inherit;
+  font-size: inherit;
 }
 
 /* === Shared Controls & Utilities === */
@@ -85,9 +87,9 @@ button {
   width: 100%;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
-  padding: 8px 11px;
+  padding: var(--space-2) var(--space-3);
   font: inherit;
-  font-size: 0.95rem;
+  font-size: 14px;
   color: var(--color-ink);
   background: var(--color-surface);
   transition:
@@ -108,7 +110,7 @@ button {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: 0.86rem;
+  font-size: 14px;
   color: var(--color-muted);
   cursor: pointer;
 }
@@ -126,8 +128,8 @@ button {
 .btn-danger-outline,
 .btn-link {
   border-radius: var(--radius-sm);
-  padding: 9px 15px;
-  font-size: 0.93rem;
+  padding: var(--space-2) var(--space-4);
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   border: 1px solid transparent;
@@ -135,7 +137,7 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: var(--space-2);
   transition:
     background-color var(--motion-in) var(--ease-out),
     border-color var(--motion-in) var(--ease-out),
@@ -171,7 +173,7 @@ button {
 }
 
 button:disabled {
-  opacity: 0.52;
+  opacity: 0.72;
   cursor: not-allowed;
 }
 
@@ -180,16 +182,16 @@ button:disabled {
   border: 1px solid var(--color-danger-border);
   color: var(--color-danger);
   border-radius: var(--radius-md);
-  padding: 10px 14px;
-  font-size: 0.9rem;
+  padding: var(--space-3) var(--space-4);
+  font-size: 14px;
   font-weight: 500;
   flex-shrink: 0;
 }
 
 .error-inline {
   color: var(--color-danger);
-  font-size: 0.875rem;
-  margin-top: 6px !important;
+  font-size: 14px;
+  margin-top: var(--space-2) !important;
 }
 
 .muted-note {
@@ -258,8 +260,8 @@ button:disabled {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    animation: none !important;
     scroll-behavior: auto !important;
   }
 
@@ -268,7 +270,5 @@ button:disabled {
   .btn-secondary,
   .btn-danger-outline {
     transform: none !important;
-    transition-property: background-color, border-color, color, opacity !important;
-    transition-duration: 120ms !important;
   }
 }

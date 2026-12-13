@@ -20,32 +20,32 @@
 }
 
 .md-h3 {
-  font-size: 20px;
-  margin: 1em 0 0.45em;
+  font-size: 18px;
+  margin: var(--space-4) 0 var(--space-2);
 }
 
 .md-h4 {
-  font-size: 18px;
-  margin: 0.9em 0 0.4em;
+  font-size: 16px;
+  margin: var(--space-4) 0 var(--space-2);
 }
 
 .md-list {
-  margin: 0 0 0.75em;
-  padding-left: 1.25em;
+  margin: 0 0 var(--space-3);
+  padding-left: var(--space-5);
   display: flex;
   flex-direction: column;
-  gap: 0.3em;
+  gap: var(--space-1);
 }
 
 .md-blockquote {
-  margin: 0 0 0.75em;
-  padding: 10px 14px;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3) var(--space-4);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface-alt);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .md-blockquote p {
@@ -54,11 +54,11 @@
 
 .md-code {
   font-family: var(--font-family-mono);
-  font-size: 0.88em;
+  font-size: 13px;
   background: var(--color-surface-alt);
   border: 1px solid var(--color-border);
   border-radius: 4px;
-  padding: 1px 5px;
+  padding: 0 var(--space-1);
 }
 
 .md-link {
@@ -70,7 +70,7 @@
 .md-table-wrap {
   width: 100%;
   overflow-x: auto;
-  margin: 0 0 0.75em;
+  margin: 0 0 var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
@@ -79,12 +79,12 @@
 .md-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.9rem;
+  font-size: 14px;
 }
 
 .md-table th,
 .md-table td {
-  padding: 8px 11px;
+  padding: var(--space-2) var(--space-3);
   text-align: left;
   border-bottom: 1px solid var(--color-border);
   vertical-align: top;
@@ -112,14 +112,14 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin: 0 2px;
-  padding: 1px 6px;
+  margin: 0;
+  padding: 0 var(--space-1);
   border-radius: var(--radius-pill);
   border: 1px solid var(--color-primary-border);
   background: var(--color-primary-soft);
   color: var(--color-primary);
   font-family: var(--font-family-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.35;
   vertical-align: baseline;
@@ -141,7 +141,5 @@
 @media (prefers-reduced-motion: reduce) {
   .inline-cite-btn {
     transform: none !important;
-    transition-property: background-color, border-color, color, opacity !important;
-    transition-duration: 120ms !important;
   }
 }

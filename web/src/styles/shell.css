@@ -32,7 +32,7 @@
 .brand-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   min-width: 0;
 }
 
@@ -73,7 +73,7 @@
 }
 
 .site-subtitle {
-  margin: 2px 0 0;
+  margin: 0;
   font-size: 0.75rem;
   line-height: 1.35;
   color: var(--color-muted);
@@ -104,10 +104,10 @@
 .new-chat-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   width: 100%;
   min-height: 36px;
-  padding: 6px 10px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--space-2);
   border: 1px solid transparent;
   background: transparent;
@@ -144,10 +144,10 @@
 .tab-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   width: 100%;
   min-height: 36px;
-  padding: 6px 10px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--space-2);
   border: 1px solid transparent;
   background: transparent;
@@ -180,7 +180,7 @@
 .sidebar-recents {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-2);
   min-width: 0;
   padding-top: var(--space-2);
   border-top: 1px solid var(--color-border);
@@ -221,7 +221,7 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--space-1);
   min-width: 0;
 }
 
@@ -229,7 +229,7 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-1);
   min-width: 0;
   border-radius: var(--space-2);
 }
@@ -238,7 +238,7 @@
   flex: 1;
   min-width: 0;
   min-height: 36px;
-  padding: 6px 10px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--space-2);
   border: 1px solid transparent;
   background: transparent;
@@ -312,10 +312,10 @@
 .theme-toggle-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: var(--space-2);
   width: 100%;
   min-height: 36px;
-  padding: 6px 10px;
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--space-2);
   border: 1px solid transparent;
   background: transparent;
@@ -344,8 +344,8 @@
 .sidebar-meta-line {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 4px 10px;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
   font-size: 0.75rem;
   line-height: 1.35;
   color: var(--color-muted);
@@ -386,7 +386,7 @@
 
 .app-footnote {
   margin: 0;
-  padding: 6px var(--space-4) 10px;
+  padding: var(--space-2) var(--space-4) var(--space-3);
   font-size: 12px;
   line-height: 1.4;
   color: var(--color-muted);
@@ -494,7 +494,7 @@
 
   .topbar-title {
     font-family: var(--font-family-display);
-    font-size: 1.05rem;
+    font-size: 16px;
     font-weight: 700;
     color: var(--color-ink);
     min-width: 0;
@@ -571,14 +571,6 @@
   .recent-delete {
     min-width: 45px;
     opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .app-sidebar {
-    transform: none !important;
-    transition-property: background-color, border-color, color, opacity !important;
-    transition-duration: 120ms !important;
   }
 }
 
