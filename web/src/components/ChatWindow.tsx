@@ -327,6 +327,8 @@ export function ChatWindow({
                 <MessageBubble
                   key={msg.id}
                   message={msg}
+                  consent={consent}
+                  onConsentChange={setConsent}
                   activeSourceIndex={
                     activeCitation && activeCitation.messageId === msg.id
                       ? activeCitation.index
@@ -365,15 +367,6 @@ export function ChatWindow({
             onCohortChange={setCohort}
             textareaRef={textareaRef}
           />
-
-          <label className="consent-toggle">
-            <input
-              type="checkbox"
-              checked={consent}
-              onChange={(e) => setConsent(e.target.checked)}
-            />
-            <span>Đồng ý lưu góp ý ẩn danh (không lưu nội dung câu hỏi)</span>
-          </label>
 
           {isEmpty && <PromptChips onPick={handlePickPrompt} />}
         </div>

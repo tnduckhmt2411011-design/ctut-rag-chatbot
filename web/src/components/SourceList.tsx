@@ -8,6 +8,7 @@ interface SourceListProps {
   onSelectSource: (index: number, triggerEl: HTMLElement) => void;
 }
 
+/** Compact 1-line source chips below an assistant answer. */
 export function SourceList({
   sources,
   activeSourceIndex = null,
@@ -31,6 +32,7 @@ export function SourceList({
             <button
               key={`${src.doc_id}-${idx}`}
               type="button"
+              title={src.title}
               className={`source-chip ${src.cited ? "source-chip-cited" : "source-chip-related"} ${
                 isActive ? "source-chip-active" : ""
               }`}

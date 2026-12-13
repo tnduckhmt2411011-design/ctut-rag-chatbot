@@ -1,14 +1,14 @@
 "use client";
 
-import { useState } from "react";
-
-import { ThumbDownIcon, ThumbUpIcon } from "@/components/Icons";
 import { MarkdownContent } from "@/components/MarkdownContent";
+import { MessageActions } from "@/components/MessageActions";
 import { SourceList } from "@/components/SourceList";
 import type { ChatMessage } from "@/lib/types";
 
-interface MessageBubbleProps {
+export interface MessageBubbleProps {
   message: ChatMessage;
+  consent: boolean;
+  onConsentChange: (v: boolean) => void;
   activeSourceIndex: number | null;
   onSelectSource: (index: number, triggerEl: HTMLElement) => void;
   onFeedback: (
@@ -18,35 +18,22 @@ interface MessageBubbleProps {
   ) => Promise<void>;
 }
 
+/** Claude-style message row: warm right-aligned user bubble, plain borderless assistant answer. */
 export function MessageBubble({
   message,
+  consent,
+  onConsentChange,
   activeSourceIndex,
   onSelectSource,
   onFeedback,
 }: MessageBubbleProps) {
-  const [comment, setComment] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-
-  const handleVote = async (rating: "up" | "down") => {
-    if (!message.backendMessageId || submitting) {
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const cleaned = comment.trim() ? comment.trim() : null;
-      await onFeedback(message.backendMessageId, rating, cleaned);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const isUser = message.role === "user";
 
   return (
     <article className={`msg-row ${isUser ? "msg-row-user" : "msg-row-assistant"}`}>
       <div className={`msg-bubble ${isUser ? "msg-bubble-user" : "msg-bubble-assistant"}`}>
         <div className="msg-role-label">
-          <span>{isUser ? "Sinh viên" : "Trợ lý CTUT"}</span>
+          <span className="sr-only">{isUser ? "Sinh viên" : "Trợ lý CTUT"}</span>
           {message.refused && <span className="tag-refused">Từ chối an toàn</span>}
         </div>
 
@@ -62,7 +49,14 @@ export function MessageBubble({
               />
             )
           ) : message.streaming ? (
-            <p className="muted-note">Đang tìm tài liệu và tạo câu trả lời...</p>
+            <p className="typing-indicator muted-note">
+              <span className="typing-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span>Đang tìm tài liệu và tạo câu trả lời...</span>
+            </p>
           ) : null}
           {message.stopped && <p className="muted-note">Đã dừng tạo câu trả lời.</p>}
           {message.error && <p className="error-inline">{message.error}</p>}
@@ -76,56 +70,13 @@ export function MessageBubble({
           />
         )}
 
-        {!isUser && !message.streaming && message.backendMessageId && (
-          <div className="feedback-bar">
-            <div className="feedback-actions">
-              <button
-                type="button"
-                className={`btn-vote ${message.feedbackRating === "up" ? "btn-vote-active" : ""}`}
-                aria-label="Hữu ích"
-                disabled={submitting || Boolean(message.feedbackRating)}
-                onClick={() => handleVote("up")}
-              >
-                <ThumbUpIcon size={15} />
-                <span>Hữu ích</span>
-              </button>
-              <button
-                type="button"
-                className={`btn-vote ${message.feedbackRating === "down" ? "btn-vote-active" : ""}`}
-                aria-label="Chưa chính xác"
-                disabled={submitting || Boolean(message.feedbackRating)}
-                onClick={() => handleVote("down")}
-              >
-                <ThumbDownIcon size={15} />
-                <span>Chưa đúng</span>
-              </button>
-              {!message.feedbackRating && (
-                <input
-                  type="text"
-                  className="feedback-comment-input"
-                  aria-label="Góp ý thêm (tùy chọn)"
-                  placeholder="Góp ý thêm (tùy chọn)..."
-                  maxLength={500}
-                  value={comment}
-                  disabled={submitting}
-                  onChange={(e) => setComment(e.target.value)}
-                />
-              )}
-            </div>
-            {message.feedbackStatus && (
-              <p
-                className={`feedback-status ${
-                  !message.feedbackRating
-                    ? "feedback-status-error"
-                    : message.feedbackStatus === "Đã ghi nhận phản hồi."
-                      ? "feedback-status-pass"
-                      : "feedback-status-muted"
-                }`}
-              >
-                {message.feedbackStatus}
-              </p>
-            )}
-          </div>
+        {!isUser && (
+          <MessageActions
+            message={message}
+            consent={consent}
+            onConsentChange={onConsentChange}
+            onFeedback={onFeedback}
+          />
         )}
       </div>
     </article>

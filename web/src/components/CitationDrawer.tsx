@@ -122,11 +122,12 @@ export function CitationDrawer({
         <button
           ref={closeBtnRef}
           type="button"
-          className="btn-secondary"
+          className="drawer-close-btn"
+          aria-label="Đóng"
+          title="Đóng"
           onClick={handleClose}
         >
-          <CloseIcon size={15} />
-          <span>Đóng</span>
+          <CloseIcon size={18} />
         </button>
       </div>
 

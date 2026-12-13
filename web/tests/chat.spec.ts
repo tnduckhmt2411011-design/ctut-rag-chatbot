@@ -189,7 +189,26 @@ test("shows_form_vs_chat_privacy_notices", async ({ page }) => {
 });
 
 test("consent_checkbox_default_off", async ({ page }) => {
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Sinh viên xem Điều 9." } },
+        { event: "sources", data: { sources: [] } },
+        {
+          event: "done",
+          data: { session_id: "sess-consent", message_id: "msg-consent", refused: false },
+        },
+      ]),
+    });
+  });
+
   await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Điều 9?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await page.getByRole("button", { name: "Hữu ích" }).click();
+
   const consentCheckbox = page.getByLabel(/Đồng ý lưu góp ý ẩn danh/i);
   await expect(consentCheckbox).not.toBeChecked();
 });
@@ -243,14 +262,15 @@ test("feedback_button_sends_request", async ({ page }) => {
   });
 
   await page.goto("/");
-  await page.getByLabel(/Đồng ý lưu góp ý ẩn danh/i).check();
   await page.getByLabel("Câu hỏi của bạn").fill("Điều 9 quy định gì?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
   await expect(page.getByText("Sinh viên xem Điều 9.")).toBeVisible();
   expect(chatPayloads[0]?.consent).toBe(false);
 
-  await page.getByLabel("Góp ý thêm (tùy chọn)").fill("Trả lời đúng trọng tâm");
   await page.getByRole("button", { name: "Hữu ích" }).click();
+  await page.getByLabel(/Đồng ý lưu góp ý ẩn danh/i).check();
+  await page.getByLabel("Góp ý thêm (tùy chọn)").fill("Trả lời đúng trọng tâm");
+  await page.getByRole("button", { name: "Gửi phản hồi" }).click();
 
   await expect(page.getByText("Đã ghi nhận phản hồi.")).toBeVisible();
   expect(feedbackPayloads[0]).toEqual({
@@ -777,10 +797,17 @@ test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ pa
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
 
   await expect(page.getByRole("button", { name: "Hữu ích" })).toBeVisible();
+  const copyBox = await page.getByRole("button", { name: "Sao chép câu trả lời" }).boundingBox();
   const helpfulBox = await page.getByRole("button", { name: "Hữu ích" }).boundingBox();
-  const commentBox = await page.getByLabel("Góp ý thêm (tùy chọn)").boundingBox();
+  expect(copyBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(copyBox?.width ?? 0).toBeGreaterThanOrEqual(44);
   expect(helpfulBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+
+  await page.getByRole("button", { name: "Hữu ích" }).click();
+  const commentBox = await page.getByLabel("Góp ý thêm (tùy chọn)").boundingBox();
+  const submitFeedbackBox = await page.getByRole("button", { name: "Gửi phản hồi" }).boundingBox();
   expect(commentBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  expect(submitFeedbackBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
   const inlineBtn = page.getByRole("button", { name: "Xem nguồn [1]" });
   await inlineBtn.click();
@@ -981,6 +1008,7 @@ test("short_desktop_keeps_composer_visible_and_feedback_error_uses_danger_tone",
   expect(headingLevels).toEqual([1, 2, 3, 2]);
 
   await page.getByRole("button", { name: "Hữu ích" }).click();
+  await page.getByRole("button", { name: "Gửi phản hồi" }).click();
   const errStatus = page.locator(".feedback-status-error");
   await expect(errStatus).toBeVisible();
   await expect(errStatus).toContainText("Lỗi máy chủ khi lưu góp ý.");
@@ -1099,6 +1127,88 @@ test("composer_autogrows_and_shows_counter_near_limit", async ({ page }) => {
   await expect(page.locator(".char-counter")).toHaveCount(0);
   await input.fill("x".repeat(800));
   await expect(page.locator(".char-counter")).toHaveText("800/1000");
+});
+
+test("copy_button_copies_answer_text", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Sinh viên xem Điều 9." } },
+        { event: "sources", data: { sources: [] } },
+        { event: "done", data: { session_id: "sess-cp", message_id: "msg-cp", refused: false } },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Điều 9?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await page.getByRole("button", { name: "Sao chép câu trả lời" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Đã sao chép" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Sinh viên xem Điều 9.");
+});
+
+test("copy_button_reports_failure_without_clipboard_api", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true }),
+  );
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Sinh viên xem Điều 9." } },
+        { event: "sources", data: { sources: [] } },
+        { event: "done", data: { session_id: "sess-cp2", message_id: "msg-cp2", refused: false } },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Điều 9?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await page.getByRole("button", { name: "Sao chép câu trả lời" }).click();
+  await expect(page.getByText("Không sao chép được")).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("assistant_answer_has_no_bubble_and_user_bubble_aligns_right", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Trả lời trơn." } },
+        { event: "sources", data: { sources: [] } },
+        {
+          event: "done",
+          data: { session_id: "sess-plain", message_id: "msg-plain", refused: false },
+        },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Hỏi?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Trả lời trơn.")).toBeVisible();
+  await expect(page.locator(".msg-bubble-assistant")).toHaveCSS(
+    "background-color",
+    "rgba(0, 0, 0, 0)",
+  );
+  await expect(page.locator(".msg-bubble-assistant")).toHaveCSS("border-top-width", "0px");
+  const user = (await page.locator(".msg-bubble-user").boundingBox())!;
+  const log = (await page.locator(".chat-thread-inner").boundingBox())!;
+  expect(Math.abs(user.x + user.width - (log.x + log.width))).toBeLessThanOrEqual(2);
+  await page.getByRole("button", { name: "Chưa chính xác" }).click();
+  await page.getByRole("button", { name: "Hủy" }).click();
+  await expect(page.getByLabel("Góp ý thêm (tùy chọn)")).toHaveCount(0);
 });
 
 
