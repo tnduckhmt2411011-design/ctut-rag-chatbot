@@ -679,14 +679,42 @@ test("quick_reference_renders_scannable_grade_scale_and_scholarship_tiers_withou
   await expect(tiers.nth(1)).toContainText("Giỏi");
   await expect(tiers.nth(2)).toContainText("Khá");
 
-  await page.setViewportSize({ width: 320, height: 568 });
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
-  );
-  expect(overflow).toBe(false);
-  const refBox = await quickRef.boundingBox();
-  expect(refBox).not.toBeNull();
-  expect(refBox!.x + refBox!.width).toBeLessThanOrEqual(320);
+  const assertNoGateChildOverflow = async () => {
+    const gateBoxes = await quickRef.locator(".qref-gate").evaluateAll((els) =>
+      els.map((el) => {
+        const box = el.getBoundingClientRect();
+        const children = Array.from(el.children).map((c) => c.getBoundingClientRect());
+        return {
+          clientWidth: el.clientWidth,
+          scrollWidth: el.scrollWidth,
+          overflowsParent: children.some((cb) => cb.left < box.left - 0.5 || cb.right > box.right + 0.5),
+        };
+      }),
+    );
+    expect(gateBoxes).toHaveLength(3);
+    for (const g of gateBoxes) {
+      expect(g.scrollWidth).toBeLessThanOrEqual(g.clientWidth);
+      expect(g.overflowsParent).toBe(false);
+    }
+  };
+
+  await assertNoGateChildOverflow();
+
+  for (const vp of [
+    { width: 1100, height: 800 },
+    { width: 390, height: 844 },
+    { width: 320, height: 568 },
+  ]) {
+    await page.setViewportSize(vp);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    );
+    expect(overflow).toBe(false);
+    const refBox = await quickRef.boundingBox();
+    expect(refBox).not.toBeNull();
+    expect(refBox!.x + refBox!.width).toBeLessThanOrEqual(vp.width);
+    await assertNoGateChildOverflow();
+  }
 });
 
 test("responsive_narrow_320_and_long_inputs_have_no_overflow", async ({ page }) => {

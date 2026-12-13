@@ -430,6 +430,8 @@
 }
 
 .qref-root {
+  container-type: inline-size;
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
@@ -602,9 +604,13 @@
   color: var(--color-ink);
 }
 
+.qref-letter.qref-tone-mid,
+.qref-tier-row .qref-tone-mid {
+  border: 1px solid var(--color-border);
+}
+
 .qref-tier-row .qref-tone-mid {
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
 }
 
 .qref-tone-warn {
@@ -635,6 +641,32 @@
 
 .qref-bar-fill.qref-tone-fail {
   background: var(--color-danger);
+}
+
+@container (max-width: 340px) {
+  .qref-gates {
+    grid-template-columns: 1fr;
+  }
+
+  .qref-gate {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+@container (max-width: 280px) {
+  .qref-bar-track {
+    display: none;
+  }
+
+  .qref-grade-row {
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+  }
+
+  .qref-tier-row {
+    gap: var(--space-2);
+  }
 }
 
 .scholarship-status-row {
@@ -729,33 +761,17 @@
   .calc-section,
   .scholarship-params,
   .result-card,
-  .quick-ref-card {
+  .quick-ref-card,
+  .quick-ref-details summary,
+  .quick-ref-details-body {
     padding: var(--space-3);
+  }
+
+  .quick-ref-details-body {
+    padding-top: 0;
   }
 
   .course-head-row {
     grid-template-columns: 1fr;
-  }
-
-  .qref-bar-track {
-    display: none;
-  }
-
-  .qref-grade-row {
-    grid-template-columns: 36px minmax(0, 1fr) auto;
-  }
-
-  .qref-gates {
-    grid-template-columns: 1fr;
-  }
-
-  .qref-gate {
-    flex-direction: row;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .qref-tier-row {
-    gap: var(--space-2);
   }
 }
