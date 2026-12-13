@@ -357,18 +357,17 @@
 }
 
 .copy-status {
-  margin-left: var(--space-1);
   font-size: 12px;
   font-weight: 500;
   color: var(--color-pass);
 }
 
-.copy-status-error {
-  color: var(--color-danger);
+.copy-status:not(:empty) {
+  margin-left: var(--space-1);
 }
 
-.copy-status:empty {
-  display: none;
+.copy-status-error {
+  color: var(--color-danger);
 }
 
 .feedback-panel {
@@ -711,7 +710,7 @@
 
   .composer-dock {
     max-width: calc(var(--chat-measure) + 32px);
-    padding: 0 16px 4px;
+    padding: 0 16px var(--space-3);
   }
 
   .greeting-title {
@@ -760,12 +759,6 @@
     min-width: 45px;
     min-height: 45px;
   }
-
-  .inline-link {
-    display: inline-flex;
-    align-items: center;
-    min-height: 45px;
-  }
 }
 
 @media (max-width: 380px) {
@@ -779,7 +772,7 @@
 
   .composer-dock {
     max-width: calc(var(--chat-measure) + 24px);
-    padding: 0 var(--space-3) var(--space-1);
+    padding: 0 var(--space-3) var(--space-3);
   }
 
   .composer-form {

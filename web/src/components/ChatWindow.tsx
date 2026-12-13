@@ -76,7 +76,10 @@ export function ChatWindow({
     if (messages.some((m) => m.streaming)) {
       return;
     }
-    if (messages === initialMessagesRef.current) {
+    if (
+      messages.length === initialMessagesRef.current.length &&
+      messages.every((m, idx) => m === initialMessagesRef.current[idx])
+    ) {
       return;
     }
     const id = conversationIdRef.current ?? createConversationId();
@@ -141,7 +144,7 @@ export function ChatWindow({
 
   const sendQuestion = async (rawQuestion: string) => {
     const cleaned = rawQuestion.trim();
-    if (!cleaned || isStreaming) {
+    if (!cleaned || isStreaming || abortRef.current !== null) {
       return;
     }
     stopRequestedRef.current = false;
@@ -166,6 +169,7 @@ export function ChatWindow({
     const controller = new AbortController();
     abortRef.current = controller;
     let receivedAnyToken = false;
+    let completed = false;
 
     try {
       await streamChat(
@@ -177,6 +181,9 @@ export function ChatWindow({
         },
         {
           onToken: (token) => {
+            if (!mountedRef.current) {
+              return;
+            }
             if (token) {
               receivedAnyToken = true;
             }
@@ -185,11 +192,18 @@ export function ChatWindow({
             );
           },
           onSources: (sources) => {
+            if (!mountedRef.current) {
+              return;
+            }
             setMessages((prev) =>
               prev.map((m) => (m.id === assistantMsgId ? { ...m, sources } : m)),
             );
           },
           onDone: (meta) => {
+            completed = true;
+            if (!mountedRef.current) {
+              return;
+            }
             if (meta.session_id) {
               setSessionId(meta.session_id);
             }
@@ -214,7 +228,7 @@ export function ChatWindow({
         controller.signal.aborted ||
         (err instanceof DOMException && err.name === "AbortError")
       ) {
-        if (stopRequestedRef.current) {
+        if (stopRequestedRef.current && !completed && mountedRef.current) {
           stopRequestedRef.current = false;
           if (receivedAnyToken) {
             setMessages((prev) =>
@@ -229,6 +243,9 @@ export function ChatWindow({
             setQuestion((prev) => (prev.trim() === "" ? cleaned : prev));
           }
         }
+        return;
+      }
+      if (!mountedRef.current) {
         return;
       }
       const msg =
@@ -250,6 +267,7 @@ export function ChatWindow({
       }
     } finally {
       if (abortRef.current === controller) {
+        stopRequestedRef.current = false;
         if (mountedRef.current) {
           setIsStreaming(false);
         }
@@ -262,7 +280,7 @@ export function ChatWindow({
     backendMessageId: string,
     rating: "up" | "down",
     comment: string | null,
-  ) => {
+  ): Promise<boolean> => {
     try {
       const res = await submitFeedback({
         message_id: backendMessageId,
@@ -270,6 +288,9 @@ export function ChatWindow({
         comment,
         consent,
       });
+      if (!mountedRef.current) {
+        return true;
+      }
       setMessages((prev) =>
         prev.map((m) =>
           m.backendMessageId === backendMessageId
@@ -283,13 +304,18 @@ export function ChatWindow({
             : m,
         ),
       );
+      return true;
     } catch (err) {
+      if (!mountedRef.current) {
+        return false;
+      }
       const detail = err instanceof Error ? err.message : "Gửi phản hồi thất bại.";
       setMessages((prev) =>
         prev.map((m) =>
           m.backendMessageId === backendMessageId ? { ...m, feedbackStatus: detail } : m,
         ),
       );
+      return false;
     }
   };
 

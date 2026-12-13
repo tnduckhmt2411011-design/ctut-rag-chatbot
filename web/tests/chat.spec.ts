@@ -790,6 +790,31 @@ test("compact_modal_traps_focus_and_mobile_touch_targets_meet_44px", async ({ pa
   });
 
   await page.goto("/");
+  const topbarBox = await page.locator(".mobile-topbar").boundingBox();
+  const menuBox = await page.getByRole("button", { name: "Mở menu" }).boundingBox();
+  const topNewChatBox = await page
+    .locator(".mobile-topbar")
+    .getByRole("button", { name: "Cuộc trò chuyện mới" })
+    .boundingBox();
+  expect(topbarBox).not.toBeNull();
+  expect(menuBox).not.toBeNull();
+  expect(topNewChatBox).not.toBeNull();
+  expect(menuBox!.height).toBeGreaterThanOrEqual(44);
+  expect(topNewChatBox!.height).toBeGreaterThanOrEqual(44);
+  expect(menuBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + 3);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(topbarBox!.y + topbarBox!.height - 4);
+  expect(topNewChatBox!.y).toBeGreaterThanOrEqual(topbarBox!.y + 3);
+  expect(topNewChatBox!.y + topNewChatBox!.height).toBeLessThanOrEqual(
+    topbarBox!.y + topbarBox!.height - 4,
+  );
+  await expect(page.locator(".privacy-notice .inline-link")).not.toHaveCSS(
+    "display",
+    "inline-flex",
+  );
+  const inlineLinkBox = await page.locator(".privacy-notice .inline-link").boundingBox();
+  expect(inlineLinkBox?.height ?? 999).toBeLessThan(28);
+  await expect(page.locator(".composer-dock")).toHaveCSS("padding-bottom", "12px");
+
   const cohortBox = await page.getByLabel("Chọn khóa").boundingBox();
   expect(cohortBox?.height ?? 0).toBeGreaterThanOrEqual(44);
 
@@ -1008,10 +1033,14 @@ test("short_desktop_keeps_composer_visible_and_feedback_error_uses_danger_tone",
   expect(headingLevels).toEqual([1, 2, 3, 2]);
 
   await page.getByRole("button", { name: "Hữu ích" }).click();
+  const commentInput = page.getByLabel("Góp ý thêm (tùy chọn)");
+  await commentInput.fill("Cần trích dẫn thêm Khoản 2 Điều 9.");
   await page.getByRole("button", { name: "Gửi phản hồi" }).click();
   const errStatus = page.locator(".feedback-status-error");
   await expect(errStatus).toBeVisible();
   await expect(errStatus).toContainText("Lỗi máy chủ khi lưu góp ý.");
+  await expect(commentInput).toBeVisible();
+  await expect(commentInput).toHaveValue("Cần trích dẫn thêm Khoản 2 Điều 9.");
 });
 
 test("stop_before_tokens_restores_question_without_error", async ({ page }) => {
@@ -1146,6 +1175,10 @@ test("copy_button_copies_answer_text", async ({ page, context }) => {
   await page.goto("/");
   await page.getByLabel("Câu hỏi của bạn").fill("Điều 9?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Sinh viên xem Điều 9.")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveCount(1);
+  await expect(page.locator(".copy-status")).toHaveCSS("margin-left", "0px");
+  expect((await page.locator(".copy-status").boundingBox())?.width ?? -1).toBe(0);
   await page.getByRole("button", { name: "Sao chép câu trả lời" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Đã sao chép" })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("Sinh viên xem Điều 9.");
@@ -1172,6 +1205,10 @@ test("copy_button_reports_failure_without_clipboard_api", async ({ page }) => {
   await page.goto("/");
   await page.getByLabel("Câu hỏi của bạn").fill("Điều 9?");
   await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Sinh viên xem Điều 9.")).toBeVisible();
+  await expect(page.getByRole("status")).toHaveCount(1);
+  await expect(page.locator(".copy-status")).toHaveCSS("margin-left", "0px");
+  expect((await page.locator(".copy-status").boundingBox())?.width ?? -1).toBe(0);
   await page.getByRole("button", { name: "Sao chép câu trả lời" }).click();
   await expect(page.getByText("Không sao chép được")).toBeVisible();
   expect(errors).toEqual([]);
@@ -1209,6 +1246,111 @@ test("assistant_answer_has_no_bubble_and_user_bubble_aligns_right", async ({ pag
   await page.getByRole("button", { name: "Chưa chính xác" }).click();
   await page.getByRole("button", { name: "Hủy" }).click();
   await expect(page.getByLabel("Góp ý thêm (tùy chọn)")).toHaveCount(0);
+});
+
+test("stop_after_done_before_eof_keeps_completed_answer", async ({ page }) => {
+  await page.addInitScript(() => {
+    const origFetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/chat/stream")) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                'event: token\ndata: {"text":"Nội dung hoàn chỉnh."}\n\n' +
+                  'event: sources\ndata: {"sources":[]}\n\n' +
+                  'event: done\ndata: {"session_id":"s-done","message_id":"m-done","refused":false}\n\n',
+              ),
+            );
+            init?.signal?.addEventListener("abort", () => {
+              controller.error(new DOMException("aborted", "AbortError"));
+            });
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+          }),
+        );
+      }
+      return origFetch(input, init);
+    };
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi xong trước EOF?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.getByText("Nội dung hoàn chỉnh.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Hữu ích" })).toBeVisible();
+  await page.getByRole("button", { name: "Dừng trả lời" }).click();
+
+  await expect(page.getByRole("button", { name: "Gửi câu hỏi" })).toBeVisible();
+  await expect(page.getByText("Nội dung hoàn chỉnh.")).toBeVisible();
+  await expect(page.getByText("Đã dừng tạo câu trả lời.")).toHaveCount(0);
+  await expect(page.locator(".error-banner")).toHaveCount(0);
+});
+
+test("reopened_conversation_pre_token_rollback_preserves_history_order", async ({ page }) => {
+  let failNextStream = false;
+  await page.route("**/chat/stream", async (route) => {
+    if (failNextStream) {
+      await route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Máy chủ tạm bận." }),
+      });
+      return;
+    }
+    const payload = route.request().postDataJSON() as { question?: string } | null;
+    const isFirst = payload?.question === "Câu hỏi cũ?";
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: isFirst ? "Trả lời cũ" : "Trả lời mới" } },
+        { event: "sources", data: { sources: [] } },
+        {
+          event: "done",
+          data: {
+            session_id: isFirst ? "s-old" : "s-new",
+            message_id: isFirst ? "m-old" : "m-new",
+            refused: false,
+          },
+        },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi cũ?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Trả lời cũ")).toBeVisible();
+
+  await page.getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
+  await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi mới?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.getByText("Trả lời mới")).toBeVisible();
+
+  const items = page.locator(".recent-item");
+  await expect(items).toHaveCount(2);
+  await expect(items.nth(0)).toContainText("Câu hỏi mới?");
+  await expect(items.nth(1)).toContainText("Câu hỏi cũ?");
+
+  await items.nth(1).click();
+  await expect(page.getByText("Trả lời cũ")).toBeVisible();
+
+  failNextStream = true;
+  await page.getByLabel("Câu hỏi của bạn").fill("Câu hỏi bị lỗi?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+  await expect(page.locator(".error-banner")).toContainText("Máy chủ tạm bận.");
+  await expect(page.getByLabel("Câu hỏi của bạn")).toHaveValue("Câu hỏi bị lỗi?");
+
+  await expect(items.nth(0)).toContainText("Câu hỏi mới?");
+  await expect(items.nth(1)).toContainText("Câu hỏi cũ?");
 });
 
 

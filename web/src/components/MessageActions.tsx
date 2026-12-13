@@ -13,7 +13,7 @@ export interface MessageActionsProps {
     backendMessageId: string,
     rating: "up" | "down",
     comment: string | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }
 
 type CopyState = "idle" | "copied" | "failed";
@@ -108,12 +108,14 @@ export function MessageActions({
     setSubmitting(true);
     try {
       const cleaned = comment.trim() ? comment.trim() : null;
-      await onFeedback(message.backendMessageId, pendingRating, cleaned);
+      const ok = await onFeedback(message.backendMessageId, pendingRating, cleaned);
       if (!mountedRef.current) {
         return;
       }
-      setPendingRating(null);
-      setComment("");
+      if (ok) {
+        setPendingRating(null);
+        setComment("");
+      }
     } finally {
       if (mountedRef.current) {
         setSubmitting(false);

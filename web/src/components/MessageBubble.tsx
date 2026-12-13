@@ -15,7 +15,7 @@ export interface MessageBubbleProps {
     backendMessageId: string,
     rating: "up" | "down",
     comment: string | null,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 }
 
 /** Claude-style message row: warm right-aligned user bubble, plain borderless assistant answer. */
