@@ -118,6 +118,7 @@ export default function HomePage() {
   const handleNewChat = () => {
     setChatKey((k) => k + 1);
     setActiveConversationId(null);
+    setDraftRequest(null);
     setActiveTab("chat");
     setMobileNavOpen(false);
   };
@@ -128,6 +129,7 @@ export default function HomePage() {
   };
 
   const handleOpenConversation = (_id: string) => {
+    setDraftRequest(null);
     setActiveTab("chat");
     setMobileNavOpen(false);
   };

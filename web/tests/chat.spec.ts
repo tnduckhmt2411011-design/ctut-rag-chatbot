@@ -493,6 +493,26 @@ test("sidebar_topic_prefills_composer_without_sending", async ({ page }) => {
   expect(streamCalls).toBe(0);
 });
 
+test("new_chat_clears_previous_topic_draft", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/");
+
+  await page.locator(".sidebar-topics").getByRole("button", { name: /Học bổng KKHT/ }).click();
+  const input = page.getByLabel("Câu hỏi của bạn");
+  await expect(input).toHaveValue(/học bổng/i);
+
+  await page.getByRole("button", { name: "Cuộc trò chuyện mới" }).click();
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+
+  await expect(input).toHaveValue("");
+  await expect(input).not.toBeFocused();
+});
+
 test("pre_token_stream_error_rolls_back_and_restores_question", async ({ page }) => {
   await page.route("**/chat/stream", async (route) => {
     await route.fulfill({

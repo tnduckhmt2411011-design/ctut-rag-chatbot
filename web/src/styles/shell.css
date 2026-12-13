@@ -486,6 +486,8 @@
   }
 
   :root[data-sidebar="collapsed"] .app-sidebar .brand-copy,
+  :root[data-sidebar="collapsed"] .app-sidebar .new-chat-btn > span:not(.new-chat-icon),
+  :root[data-sidebar="collapsed"] .app-sidebar .tab-btn > span,
   :root[data-sidebar="collapsed"] .app-sidebar .sidebar-scroll,
   :root[data-sidebar="collapsed"] .app-sidebar .theme-toggle-label,
   :root[data-sidebar="collapsed"] .app-sidebar .sidebar-meta-line span {
