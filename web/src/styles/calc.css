@@ -61,6 +61,13 @@
   gap: 10px;
 }
 
+.calc-scroll-region > .notice-box,
+.calc-workbench {
+  width: 100%;
+  max-width: 1040px;
+  margin-inline: auto;
+}
+
 .calc-workbench {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(300px, 1fr);
@@ -73,6 +80,43 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.calc-section,
+.scholarship-params {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: var(--space-4);
+}
+
+#panel-calc input:not([type="checkbox"]),
+#panel-calc select,
+#panel-calc textarea {
+  background: var(--color-surface);
+  color: var(--color-ink);
+  border-color: var(--color-border-strong);
+}
+
+#panel-calc input:not([type="checkbox"])::placeholder,
+#panel-calc textarea::placeholder {
+  color: var(--color-muted);
+  opacity: 1;
+}
+
+#panel-calc select option {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+
+#panel-calc input:not([type="checkbox"]):focus-visible,
+#panel-calc select:focus-visible,
+#panel-calc textarea:focus-visible {
+  border-color: var(--color-primary);
+}
+
+.calc-workbench .consent-toggle {
+  color: var(--color-ink);
 }
 
 .calc-summary-col {
@@ -123,7 +167,7 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 14px;
-  background: var(--color-surface);
+  background: var(--color-surface-alt);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
 }
@@ -150,7 +194,7 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--space-3);
-  margin-top: var(--space-2);
+  margin-top: var(--space-3);
   align-items: end;
 }
 
@@ -168,7 +212,7 @@
 .quick-ref-card {
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   padding: var(--space-4);
 }
 
@@ -221,7 +265,7 @@
   position: relative;
   height: 10px;
   border-radius: var(--radius-pill);
-  background: var(--color-border);
+  background: var(--color-border-strong);
 }
 
 .gpa-meter-fill {
@@ -235,7 +279,7 @@
   top: 0;
   bottom: 0;
   width: 2px;
-  background: color-mix(in srgb, var(--color-ink) 28%, transparent);
+  background: color-mix(in srgb, var(--color-ink) 32%, transparent);
   transform: translateX(-50%);
   pointer-events: none;
   z-index: 1;
@@ -328,21 +372,36 @@
 }
 
 .breakdown-table-wrap {
+  width: 100%;
   overflow-x: auto;
+  margin-top: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
 }
 
 .breakdown-table {
   width: 100%;
   border-collapse: collapse;
-  margin-top: var(--space-2);
   font-size: 0.875rem;
+  color: var(--color-ink);
 }
 
 .breakdown-table th,
 .breakdown-table td {
   border-bottom: 1px solid var(--color-border);
-  padding: 7px 8px;
+  padding: 8px 10px;
   text-align: left;
+}
+
+.breakdown-table th {
+  background: var(--color-surface-alt);
+  font-weight: 600;
+  color: var(--color-ink);
+}
+
+.breakdown-table tbody tr:last-child td {
+  border-bottom: none;
 }
 
 .breakdown-table td:nth-child(2),
@@ -352,7 +411,7 @@
 
 .quick-ref-details {
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--color-surface);
 }
 
@@ -383,7 +442,9 @@
   gap: 6px;
   padding: 5px 8px;
   border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border);
   background: var(--color-surface-alt);
+  color: var(--color-ink);
   font-family: var(--font-family-mono);
   font-size: 0.78rem;
 }
@@ -392,7 +453,25 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin: var(--space-2) 0;
+  margin: var(--space-3) 0 var(--space-2);
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-alt);
+}
+
+.scholarship-status-row:has(.status-pass) {
+  background: var(--color-pass-bg);
+  border-color: var(--color-pass-border);
+}
+
+.scholarship-status-row:has(.status-fail) {
+  background: var(--color-danger-bg);
+  border-color: var(--color-danger-border);
+}
+
+.scholarship-status-row svg {
+  flex-shrink: 0;
 }
 
 .status-pass {
@@ -409,6 +488,20 @@
   margin: 8px 0 0;
   padding-left: 18px;
   font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--color-ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #panel-calc input:not([type="checkbox"]):hover:not(:disabled),
+  #panel-calc select:hover:not(:disabled),
+  #panel-calc textarea:hover:not(:disabled) {
+    border-color: var(--color-primary);
+  }
+
+  .quick-ref-details summary:hover {
+    color: var(--color-primary-hover);
+  }
 }
 
 @media (max-width: 1099px) {
@@ -448,6 +541,11 @@
 
 @media (max-width: 380px) {
   .calc-scroll-region {
+    padding: var(--space-3);
+  }
+
+  .calc-section,
+  .scholarship-params {
     padding: var(--space-3);
   }
 

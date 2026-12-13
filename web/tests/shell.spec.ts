@@ -46,9 +46,6 @@ function contrast(hexA: string, hexB: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-// Keep hexToRgb helper available without unused-var warnings.
-void hexToRgb;
-
 test("theme_follows_system_color_scheme", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "dark" });
   await page.goto("/");
@@ -290,4 +287,27 @@ test("active_conversation_reopen_topbar_and_delete_behave_cleanly", async ({ pag
   await expect(page.locator(".sidebar-backdrop")).toHaveCount(0);
   await page.getByRole("button", { name: "Mở menu" }).click();
   await expect(page.locator(".recent-empty")).toBeVisible();
+});
+
+test("calc_view_follows_dark_theme_tokens", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+  const [surface, sectionBg, inputBg, inputColor] = await page.evaluate(() => {
+    const cs = getComputedStyle(document.documentElement);
+    const sec = document.querySelector(".calc-section")!;
+    const inp = document.querySelector("#panel-calc input")!;
+    return [
+      cs.getPropertyValue("--color-surface").trim(),
+      getComputedStyle(sec).backgroundColor,
+      getComputedStyle(inp).backgroundColor,
+      getComputedStyle(inp).color,
+    ];
+  });
+  expect(sectionBg).toBe(hexToRgb(surface));
+  expect(inputBg).not.toBe("rgb(255, 255, 255)");
+  expect(inputColor).toBe("rgb(242, 240, 232)");
+  const width = (await page.locator(".calc-workbench").boundingBox())!.width;
+  expect(width).toBeLessThanOrEqual(1040);
 });
