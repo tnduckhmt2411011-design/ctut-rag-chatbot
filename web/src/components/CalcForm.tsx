@@ -12,22 +12,43 @@ import {
 import { checkScholarshipTool, computeGpaTool, type ToolCoursePayload } from "@/lib/api";
 import type { CourseCategory, CourseInputRow, GpaResult, ScholarshipResult } from "@/lib/types";
 
+type QrefTone = "high" | "good" | "mid" | "warn" | "fail";
+
 interface GradeBandItem {
   min: string;
   letter: string;
   point4: string;
+  tone: QrefTone;
+  barPct: number;
 }
 
 const CTUT_GRADE_BANDS: GradeBandItem[] = [
-  { min: "≥ 9.5", letter: "A+", point4: "4.0" },
-  { min: "8.5–9.4", letter: "A", point4: "3.8" },
-  { min: "8.0–8.4", letter: "B+", point4: "3.5" },
-  { min: "7.0–7.9", letter: "B", point4: "3.0" },
-  { min: "6.5–6.9", letter: "C+", point4: "2.5" },
-  { min: "5.5–6.4", letter: "C", point4: "2.0" },
-  { min: "5.0–5.4", letter: "D+", point4: "1.5" },
-  { min: "4.0–4.9", letter: "D", point4: "1.0" },
-  { min: "< 4.0", letter: "F", point4: "0.0" },
+  { min: "≥ 9.5", letter: "A+", point4: "4.0", tone: "high", barPct: 100 },
+  { min: "8.5–9.4", letter: "A", point4: "3.8", tone: "high", barPct: 95 },
+  { min: "8.0–8.4", letter: "B+", point4: "3.5", tone: "good", barPct: 87.5 },
+  { min: "7.0–7.9", letter: "B", point4: "3.0", tone: "good", barPct: 75 },
+  { min: "6.5–6.9", letter: "C+", point4: "2.5", tone: "mid", barPct: 62.5 },
+  { min: "5.5–6.4", letter: "C", point4: "2.0", tone: "mid", barPct: 50 },
+  { min: "5.0–5.4", letter: "D+", point4: "1.5", tone: "warn", barPct: 37.5 },
+  { min: "4.0–4.9", letter: "D", point4: "1.0", tone: "warn", barPct: 25 },
+  { min: "< 4.0", letter: "F", point4: "0.0", tone: "fail", barPct: 6 },
+];
+
+const SCHOLARSHIP_GATES = [
+  { value: "≥ 12 TC", label: "Học kỳ chính" },
+  { value: "≥ 5.0 / 1.5", label: "Thi lần 1" },
+  { value: "Không", label: "Kỷ luật" },
+];
+
+const SCHOLARSHIP_TIERS: Array<{
+  tier: string;
+  gpa: string;
+  drl: string;
+  tone: QrefTone;
+}> = [
+  { tier: "Xuất sắc", gpa: "≥ 3.60", drl: "≥ 90", tone: "high" },
+  { tier: "Giỏi", gpa: "≥ 3.20", drl: "≥ 80", tone: "good" },
+  { tier: "Khá", gpa: "≥ 2.50", drl: "≥ 65", tone: "mid" },
 ];
 
 function makeCourseRow(seed: number): CourseInputRow {
@@ -43,27 +64,52 @@ function makeCourseRow(seed: number): CourseInputRow {
 
 function QuickReferenceContent() {
   return (
-    <div>
-      <p className="muted-note">
-        Thang điểm quy đổi 4 bậc theo <strong>QĐ 336/2025</strong> &amp; <strong>QĐ 400/2021</strong>{" "}
-        (đại học chính quy CTUT):
-      </p>
-      <div className="quick-ref-grid">
-        {CTUT_GRADE_BANDS.map((band) => (
-          <div key={band.letter} className="quick-ref-band">
-            <span>
-              <strong>{band.letter}</strong> ({band.min})
-            </span>
-            <span>{band.point4}</span>
-          </div>
-        ))}
+    <div className="qref-root">
+      <div className="qref-section">
+        <div className="qref-section-head">
+          <span className="qref-section-title">Thang điểm quy đổi</span>
+          <span className="qref-section-doc">QĐ 336/2025 · 400/2021</span>
+        </div>
+        <div className="qref-grade-list">
+          {CTUT_GRADE_BANDS.map((band) => (
+            <div key={band.letter} className="qref-grade-row">
+              <span className={`qref-letter qref-tone-${band.tone}`}>{band.letter}</span>
+              <span className="qref-range">{band.min}</span>
+              <span className="qref-bar-track" aria-hidden="true">
+                <span
+                  className={`qref-bar-fill qref-tone-${band.tone}`}
+                  style={{ width: `${band.barPct}%` }}
+                />
+              </span>
+              <span className="qref-point">{band.point4}</span>
+            </div>
+          ))}
+        </div>
       </div>
-      <p className="muted-note">
-        Điều kiện học bổng KKHT (<strong>QĐ 447/2025</strong> &amp;{" "}
-        <strong>QĐ 342/2025</strong>): học kỳ chính đăng ký ≥ 12 TC, không môn thi lần 1 dưới
-        5.0 (hệ 10) hoặc 1.5 (hệ 4), không kỷ luật. Mức xét: Khá (GPA ≥ 2.50, ĐRL ≥ 65), Giỏi
-        (GPA ≥ 3.20, ĐRL ≥ 80), Xuất sắc (GPA ≥ 3.60, ĐRL ≥ 90).
-      </p>
+
+      <div className="qref-section qref-section-divided">
+        <div className="qref-section-head">
+          <span className="qref-section-title">Học bổng KKHT</span>
+          <span className="qref-section-doc">QĐ 447/2025 · 342/2025</span>
+        </div>
+        <div className="qref-gates">
+          {SCHOLARSHIP_GATES.map((gate) => (
+            <div key={gate.label} className="qref-gate">
+              <span className="qref-gate-value">{gate.value}</span>
+              <span className="qref-gate-label">{gate.label}</span>
+            </div>
+          ))}
+        </div>
+        <div className="qref-tiers">
+          {SCHOLARSHIP_TIERS.map((item) => (
+            <div key={item.tier} className="qref-tier-row">
+              <span className={`qref-tier-badge qref-tone-${item.tone}`}>{item.tier}</span>
+              <span className="qref-tier-metric">GPA {item.gpa}</span>
+              <span className="qref-tier-metric">ĐRL {item.drl}</span>
+            </div>
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

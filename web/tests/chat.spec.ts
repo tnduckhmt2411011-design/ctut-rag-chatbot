@@ -640,6 +640,55 @@ test("calc_form_shows_quick_reference_then_collapses_with_milestone_scale", asyn
   await expect(details).toHaveAttribute("open", "");
 });
 
+test("quick_reference_renders_scannable_grade_scale_and_scholarship_tiers_without_wrapping", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Tính GPA & Học bổng" }).click();
+
+  const quickRef = page.locator(".quick-ref-card");
+  await expect(quickRef).toBeVisible();
+  await expect(quickRef.locator("h3, h4")).toHaveCount(0);
+
+  const gradeRows = quickRef.locator(".qref-grade-row");
+  await expect(gradeRows).toHaveCount(9);
+  await expect(gradeRows.first().locator(".qref-letter")).toHaveText("A+");
+  await expect(gradeRows.first().locator(".qref-point")).toHaveText("4.0");
+  await expect(gradeRows.last().locator(".qref-letter")).toHaveText("F");
+  await expect(gradeRows.last().locator(".qref-point")).toHaveText("0.0");
+
+  const rangeHeights = await quickRef
+    .locator(".qref-range")
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().height));
+  expect(rangeHeights).toHaveLength(9);
+  for (const h of rangeHeights) {
+    expect(h).toBeGreaterThan(0);
+    expect(h).toBeLessThanOrEqual(24);
+  }
+
+  const gates = quickRef.locator(".qref-gate");
+  await expect(gates).toHaveCount(3);
+  await expect(gates.nth(0)).toContainText("≥ 12 TC");
+  await expect(gates.nth(1)).toContainText("≥ 5.0 / 1.5");
+  await expect(gates.nth(2)).toContainText("Không");
+
+  const tiers = quickRef.locator(".qref-tier-row");
+  await expect(tiers).toHaveCount(3);
+  await expect(tiers.nth(0)).toContainText("Xuất sắc");
+  await expect(tiers.nth(1)).toContainText("Giỏi");
+  await expect(tiers.nth(2)).toContainText("Khá");
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+  );
+  expect(overflow).toBe(false);
+  const refBox = await quickRef.boundingBox();
+  expect(refBox).not.toBeNull();
+  expect(refBox!.x + refBox!.width).toBeLessThanOrEqual(320);
+});
+
 test("responsive_narrow_320_and_long_inputs_have_no_overflow", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 568 });
   await page.goto("/");
