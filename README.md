@@ -56,8 +56,9 @@ Toàn bộ unit/integration test chạy **100% offline**, không gọi mạng v�
 ```powershell
 $env:PYTHONUTF8="1"
 python -m uv run --no-sync ruff check .
-python -m uv run --no-sync python scripts/validate_manifest.py
 python -m uv run --no-sync pytest -q
+# Kiểm tra kho tài liệu gốc (cần có thư mục data/raw/ cục bộ; bỏ qua trên clone mới chưa tải dữ liệu):
+python -m uv run --no-sync python scripts/validate_manifest.py
 ```
 Kiểm thử frontend trong `web/`:
 ```powershell

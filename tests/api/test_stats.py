@@ -71,11 +71,18 @@ class _ControllableLLM:
 
     def stream(self, messages: list[Message]) -> Iterator[str]:
         del messages
-        if self.fail_mid_stream:
-            self.fail_mid_stream = False
-            yield "Phần đầu "
-            raise LLMError("Mid-stream failure", status_code=503)
-        yield "Theo quy chế [1]."
+        if self.fail_next:
+            self.fail_next = False
+            raise LLMError("Upstream busy pre-stream", status_code=503)
+
+        def _gen() -> Iterator[str]:
+            if self.fail_mid_stream:
+                self.fail_mid_stream = False
+                yield "Phần đầu "
+                raise LLMError("Mid-stream failure", status_code=503)
+            yield "Theo quy chế [1]."
+
+        return _gen()
 
 
 def test_stats_requires_admin_token() -> None:
@@ -85,20 +92,30 @@ def test_stats_requires_admin_token() -> None:
     cfg_unset = Settings(_env_file=None, gemini_api_key=None, admin_token=None)
     app_unset = create_app(pipeline=pipeline, settings=cfg_unset)
     with TestClient(app_unset) as client:
-        assert client.get("/stats").status_code == 401
-        assert client.get("/stats", headers={"X-Admin-Token": "anything"}).status_code == 401
+        r_no_hdr = client.get("/stats")
+        assert r_no_hdr.status_code == 401
+        assert r_no_hdr.headers.get("cache-control") == "no-store"
+        r_hdr_unset = client.get("/stats", headers={"X-Admin-Token": "anything"})
+        assert r_hdr_unset.status_code == 401
+        assert r_hdr_unset.headers.get("cache-control") == "no-store"
 
     # 2. Enforce exact token match when ADMIN_TOKEN is configured (including non-ASCII config).
     cfg_non_ascii = Settings(_env_file=None, gemini_api_key=None, admin_token="mật-khẩu")
     app_non_ascii = create_app(pipeline=pipeline, settings=cfg_non_ascii)
     with TestClient(app_non_ascii) as client:
-        assert client.get("/stats", headers={"X-Admin-Token": "wrong"}).status_code == 401
+        r_non_ascii = client.get("/stats", headers={"X-Admin-Token": "wrong"})
+        assert r_non_ascii.status_code == 401
+        assert r_non_ascii.headers.get("cache-control") == "no-store"
 
     cfg = Settings(_env_file=None, gemini_api_key=None, admin_token="secret-admin-42")
     app = create_app(pipeline=pipeline, settings=cfg)
     with TestClient(app) as client:
-        assert client.get("/stats").status_code == 401
-        assert client.get("/stats", headers={"X-Admin-Token": "wrong"}).status_code == 401
+        r_missing = client.get("/stats")
+        assert r_missing.status_code == 401
+        assert r_missing.headers.get("cache-control") == "no-store"
+        r_wrong = client.get("/stats", headers={"X-Admin-Token": "wrong"})
+        assert r_wrong.status_code == 401
+        assert r_wrong.headers.get("cache-control") == "no-store"
 
         ok_resp = client.get("/stats", headers={"X-Admin-Token": "secret-admin-42"})
         assert ok_resp.status_code == 200
@@ -152,7 +169,11 @@ def test_stats_contains_no_question_text(tmp_path: Path) -> None:
         r4 = client.post("/chat", json={"question": "Câu hỏi gây lỗi 503?"})
         assert r4.status_code == 503
 
-        # 5) /chat/stream mid-stream LLMError
+        # 5) /chat/stream pre-stream LLMError (503) & mid-stream LLMError
+        llm.fail_next = True
+        r5_pre = client.post("/chat/stream", json={"question": "Câu hỏi lỗi pre-stream?"})
+        assert r5_pre.status_code == 503
+
         llm.fail_mid_stream = True
         r5 = client.post("/chat/stream", json={"question": "Câu hỏi lỗi giữa stream?"})
         assert r5.status_code == 200
@@ -185,9 +206,9 @@ def test_stats_contains_no_question_text(tmp_path: Path) -> None:
         "feedback_up",
         "feedback_down",
     }
-    assert body["requests_total"] == 5
+    assert body["requests_total"] == 6
     assert body["refusals_total"] == 1
-    assert body["llm_errors_total"] == 2
+    assert body["llm_errors_total"] == 3
     assert body["feedback_up"] == 1
     assert body["feedback_down"] == 1
     assert isinstance(body["latency_p50_s"], float) and body["latency_p50_s"] >= 0.0

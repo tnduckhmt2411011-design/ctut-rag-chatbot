@@ -17,7 +17,12 @@ def test_dockerfiles_and_compose_meet_task16_requirements() -> None:
     assert "FROM python:3.12-slim" in api_df_text
     assert "--workers" in api_df_text and '"1"' in api_df_text
     assert "USER appuser" in api_df_text
+    assert "chown -R appuser:appuser /app/data /home/appuser" in api_df_text
     assert "HEALTHCHECK" in api_df_text
+
+    dockerignore_text = dockerignore.read_text(encoding="utf-8")
+    assert "**/__pycache__" in dockerignore_text
+    assert "**/*.py[cod]" in dockerignore_text
 
     web_df_text = web_dockerfile.read_text(encoding="utf-8")
     assert "FROM node:24-alpine" in web_df_text
@@ -30,6 +35,8 @@ def test_dockerfiles_and_compose_meet_task16_requirements() -> None:
     services = compose["services"]
     assert {"qdrant", "api", "web"} <= set(services.keys())
     assert services["qdrant"]["image"] == "qdrant/qdrant:v1.20.2"
+    qdrant_hc = " ".join(services["qdrant"]["healthcheck"]["test"])
+    assert "^HTTP/1\\.[01] 200" in qdrant_hc
     assert "./data/index:/app/data/index" in services["api"]["volumes"]
     assert "hf_cache:/home/appuser/.cache" in services["api"]["volumes"]
     assert "hf_cache" in compose["volumes"]

@@ -18,7 +18,7 @@ RUN uv sync --frozen --no-dev
 
 RUN adduser --disabled-password --gecos "" --uid 1000 appuser \
     && mkdir -p /app/data/index /app/data/logs /home/appuser/.cache \
-    && chown -R appuser:appuser /app /home/appuser
+    && chown -R appuser:appuser /app/data /home/appuser
 
 USER appuser
 
