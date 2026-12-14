@@ -1922,3 +1922,124 @@ def test_generate_stage_enable_tools_and_category_filter_and_resume_guard(tmp_pa
     )
     assert scored["tool_call_correct"] == pytest.approx(1.0)
     assert "tools_enabled" in report_path.read_text(encoding="utf-8")
+
+
+def test_score_stage_writes_summary_json_when_requested(tmp_path: Path) -> None:
+    from ctut_rag.config import Settings
+
+    answers_path = tmp_path / "answers_summary.jsonl"
+    chunk_dict = {
+        "id": "doc-1:0",
+        "doc_id": "doc-1",
+        "text": "Điều 8: Sinh viên đạt điểm chữ A+ quy đổi 4.0.",
+        "title": "Quy chế 2025",
+        "article": "Điều 8",
+        "page": 11,
+        "effective": True,
+        "issued_date": "2025-04-03",
+        "cohort_from": 2025,
+        "cohort_to": None,
+        "score": 0.90,
+    }
+    _write_jsonl(
+        answers_path,
+        [
+            {
+                "id": "pol-1",
+                "split": "dev",
+                "category": "policy",
+                "question": "A+ là mấy điểm?",
+                "history": [],
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": None,
+                "expected_value": None,
+                "answer": "Điểm A+ là 4.0 [1].",
+                "refused": False,
+                "contexts": ["[1] Điều 8: Sinh viên đạt điểm chữ A+ quy đổi 4.0."],
+                "retrieved_chunks": [chunk_dict],
+                "generator": "gemini/gemini-3.5-flash-lite",
+                "generator_backend": "gemini",
+                "top_k": 5,
+                "latency_s": 1.25,
+                "input_tokens": 120,
+                "output_tokens": 30,
+                "thinking_tokens": 0,
+                "tool_calls": [],
+            },
+            {
+                "id": "calc-1",
+                "split": "dev",
+                "category": "calc",
+                "question": "Tính GPA?",
+                "history": [],
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": "compute_gpa",
+                "expected_value": 3.5,
+                "answer": "GPA là 3.5 [1].",
+                "refused": False,
+                "contexts": ["[1] Điều 8: Sinh viên đạt điểm chữ A+ quy đổi 4.0."],
+                "retrieved_chunks": [chunk_dict],
+                "generator": "gemini/gemini-3.5-flash-lite",
+                "generator_backend": "gemini",
+                "top_k": 5,
+                "latency_s": 2.0,
+                "input_tokens": 180,
+                "output_tokens": 45,
+                "thinking_tokens": 0,
+                "tool_calls": [{"name": "compute_gpa", "arguments": {"courses": []}}],
+            },
+        ],
+    )
+    summary_path = tmp_path / "nested" / "summary.json"
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    returned = run_score_stage(
+        answers_path,
+        tmp_path / "report.md",
+        judge_backend="ollama",
+        judge_llm=FakeLLM(
+            "ollama/qwen2.5:7b-instruct",
+            replies=['{"faithful": true}', '{"faithful": false}'],
+        ),
+        settings=cfg,
+        summary_out=summary_path,
+    )
+
+    assert summary_path.is_file()
+    payload = json.loads(summary_path.read_text(encoding="utf-8"))
+    assert payload["header"]["generator"] == "gemini/gemini-3.5-flash-lite"
+    assert payload["header"]["judge"] == "ollama/qwen2.5:7b-instruct"
+    assert payload["header"]["split"] == "dev"
+    assert payload["summary"] == returned
+    assert payload["summary"]["recall_at_5"] == pytest.approx(1.0)
+    assert payload["summary"]["mrr"] == pytest.approx(1.0)
+    assert payload["summary"]["faithfulness"] == pytest.approx(0.5)
+    assert payload["summary"]["refusal_accuracy"] == pytest.approx(1.0)
+    assert payload["summary"]["tool_call_correct"] == pytest.approx(1.0)
+    assert payload["summary"]["latency_p50_s"] == pytest.approx(1.25)
+    assert payload["summary"]["latency_p95_s"] == pytest.approx(2.0)
+    assert payload["summary"]["input_tokens"] == 300
+    assert payload["summary"]["output_tokens"] == 75
+    assert payload["summary"]["thinking_tokens"] == 0
+    assert set(payload["summary"]["by_category"]) == {"policy", "calc"}
+
+
+def test_score_cli_accepts_summary_out_flag() -> None:
+    from eval.run_eval import build_arg_parser
+
+    args = build_arg_parser().parse_args(
+        [
+            "--stage",
+            "score",
+            "--answers",
+            "a.jsonl",
+            "--judge",
+            "ollama",
+            "--out",
+            "r.md",
+            "--summary-out",
+            "s.json",
+        ]
+    )
+    assert args.summary_out == Path("s.json")

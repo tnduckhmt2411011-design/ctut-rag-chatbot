@@ -415,3 +415,29 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 - **Kiểm thử & Ảnh chụp màn hình:**
   - Backend TDD: `tests/api/test_stream.py` (`5` tests) + `tests/api/test_feedback.py` (`5` tests) + `tests/test_config.py::test_cors_origins_env_override_normalized`; toàn bộ suite offline đạt **`328 passed`**, `ruff check .` sạch.
   - Frontend TDD (`web/tests/chat.spec.ts`): `11/11` kịch bản Playwright Chromium PASSED (`0` `console.error`, `0` `pageerror`, `0` tràn ngang ở mobile `390x844`, kiểm thử abort khi reset, chunk CRLF tách đôi và trạng thái loại trừ `CalcForm`), `npx tsc --noEmit` & `npm run build` sạch; ảnh chụp sản phẩm production lưu tại `docs/screenshots/{chat-desktop,calc-desktop,chat-mobile}.png`.
+
+---
+
+# Báo cáo Đối sánh API vs Local (`PBI-15` / Task 15)
+
+## 16. Đối sánh Gemini API vs Ollama CPU trên cùng ngữ cảnh (`split="dev"`, `n=60`)
+
+- **Công cụ & kiểm chứng (`eval/compare.py`, `eval/run_eval.py`, `tests/eval/test_compare.py`):**
+  - Bổ sung `--summary-out` cho `--stage score` trong `eval/run_eval.py` (`22/22` tests `tests/eval/test_run_eval_stages.py`), xây dựng `compare_reports()` và `select_stratified_subset()` trong `eval/compare.py` (`11/11` tests `tests/eval/test_compare.py` phủ đủ bảng chỉ số, ô thiếu `"–"`, giữ nguyên giá trị `0.0`, kiểm tra `split="test"` và CLI hai chế độ).
+- **Thiết lập thực nghiệm (`git_sha: 9a677cf`, `split="dev"`, tách tiến trình tuyệt đối):**
+  - Chạy 1 lượt `--stage retrieve` dùng chung toàn tập `dev` (`112` câu: Hybrid + `intfloat/multilingual-e5-small` + `mmarco-mMiniLMv2-L12-H384-v1` `k=15` + `--enable-rewrite` qua Gemini) đạt **`Recall@5 = 72.41%`**, **`MRR = 0.5519`** (`n=87` câu hợp lệ).
+  - Rút tập con phân tầng cố định **`n=60`** (`seed=42`, giữ đủ **`12/12`** câu `calc`, `16 policy`, `14 procedure`, `12 out_of_scope`, `6 multi_turn`; `0` sai khác ngữ cảnh giữa hai model, `Recall@5 = 70.83%` trên `48` câu hợp lệ, `MRR = 0.5587`).
+  - Sinh câu trả lời (`--enable-tools`, `min_score=0.05`) với **`gemini/gemini-3.5-flash-lite`** (Cloud API Free Tier, `--max-rpm 10`) và **`ollama/qwen2.5:7b-instruct`** (`7.6B`, **`Q4_K_M`**, Windows 11 CPU-only `Intel Core i5-13420H` 8C/12T, `15.7 GiB` RAM, Ollama `v0.40.19`, `OLLAMA_CONTEXT_LENGTH=8192`, `~5.0–5.2 GiB` peak RAM); chấm chéo hai chiều không cùng backend. Chi tiết đầy đủ trong [`eval/reports/api_vs_local.md`](../eval/reports/api_vs_local.md).
+
+| Chỉ số đối sánh (`split="dev"`, `n=60`, `seed=42`) | `gemini/gemini-3.5-flash-lite` | `ollama/qwen2.5:7b-instruct` (CPU `Q4_K_M`) | Ghi chú |
+|---|---:|---:|---|
+| **Recall@5 / MRR (chung `n=48` hợp lệ)** | **70.83%** / **0.5587** | **70.83%** / **0.5587** | Cùng `eval/contexts_compare_dev60.jsonl` |
+| **Faithfulness tổng thể (`n=48` không từ chối cứng)** | **56.25%** (`27/48`) | 54.17% (`26/48`) | `judge_errors=0`; kéo xuống bởi `calc` (`2/12`) |
+| **Faithfulness nhóm tri thức (`n=32`, bỏ `calc`/`OOS`)** | **71.88%** (`23/32`) | 68.75% (`22/32`) | `multi_turn`: Gemini `100.0%` vs Ollama `66.7%` |
+| **Tỷ lệ câu tri thức có trích dẫn `[n]` (`n=32`)** | **100.0%** (`32/32`) | 53.1% (`17/32`) | Ollama bỏ sót `[n]` ở `15/32` câu |
+| **Refusal Accuracy (cổng cứng, `n=60`)** | **86.67%** (`TP=8/12`, `FP=4/48`) | **86.67%** (`TP=8/12`, `FP=4/48`) | Kết hợp từ chối mềm OOS: `100%` vs `91.7%` |
+| **Tool Call Correct (`calc`, `n=12`, tự động)** | **100.00%** (`12/12`) | 75.00% (`9/12`) | Đúng ngữ nghĩa hậu kiểm: **`12/12`** vs **`6/12`** (`50.0%`) |
+| **Latency `avg / p50 / p95`** *(không so trực tiếp)* | `3.802s` / `1.772s` / `11.267s` | `101.291s` / `114.727s` / `171.009s` | Khác hạ tầng đám mây (+RTT) vs CPU laptop |
+| **Token (`in / out / thinking`) & Phí API trực tiếp** | `209,067 / 12,284 / 0` (`$0.00`) | `207,420 / 9,676 / 0` (`$0.00`) | Free tier giới hạn RPM/RPD; Local tốn điện/CPU |
+
+- **Kết luận kiến trúc:** Trên phần cứng CPU-only 16 GB RAM, `qwen2.5:7b-instruct` (`~2 phút/câu`, `~5.0–5.2 GiB` RAM, sai `6/12` bài toán `calc` khi kiểm tra tham số/tổng hợp và sót `[n]` gần nửa số câu) chưa phù hợp triển khai phục vụ sinh viên thời gian thực không GPU. Thực nghiệm xác nhận thiết kế lai cho v1.0 là tối ưu: dùng **Gemini API** cho hỏi đáp quy chế công khai (trích dẫn `100%`, gọi tool `100%`) và dùng **`/tools/gpa`, `/tools/scholarship` tất định (0 LLM)** cho mọi bài toán nhập điểm nhạy cảm của sinh viên.

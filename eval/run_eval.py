@@ -1286,6 +1286,7 @@ def run_score_stage(
     judge_llm: LLMClient | None = None,
     settings: Settings | None = None,
     scored_items_out: Path | None = None,
+    summary_out: Path | None = None,
 ) -> dict[str, Any]:
     """Score generated answers using a cross-model judge without calling retrieval or generator."""
     selected_judge = judge_backend.strip().lower()
@@ -1633,6 +1634,17 @@ def run_score_stage(
         with out_path.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(format_eval_report(summary, header))
 
+        if summary_out is not None:
+            summary_out.parent.mkdir(parents=True, exist_ok=True)
+            with summary_out.open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump(
+                    {"header": header, "summary": summary},
+                    handle,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                handle.write("\n")
+
         if scored_items_out is not None:
             scored_items_out.parent.mkdir(parents=True, exist_ok=True)
             with scored_items_out.open("w", encoding="utf-8", newline="\n") as handle:
@@ -1671,6 +1683,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--enable-tools", action="store_true")
     parser.add_argument("--rules", type=Path)
     parser.add_argument("--scored-items-out", type=Path)
+    parser.add_argument("--summary-out", type=Path)
     return parser
 
 
@@ -1738,6 +1751,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rerank_model=args.rerank_model,
             allow_test_split=args.allow_test_split,
             scored_items_out=args.scored_items_out,
+            summary_out=args.summary_out,
         )
         faith_str = (
             f"{summary['faithfulness']:.4f}"
