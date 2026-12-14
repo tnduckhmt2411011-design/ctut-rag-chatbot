@@ -32,6 +32,7 @@ from ctut_rag.retrieval.index_io import load_chunks, load_index_meta
 from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
+from eval._io import load_jsonl as _load_jsonl
 from eval.cache import CachingLLM
 from eval.judge import judge_faithfulness
 from eval.metrics import (
@@ -150,25 +151,6 @@ def _git_short_sha() -> str:
         ).strip() or "unknown"
     except Exception:
         return "unknown"
-
-
-def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        raise FileNotFoundError(f"Không tìm thấy file JSONL: {path}")
-    rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line_num, raw_line in enumerate(handle, start=1):
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"JSON không hợp lệ tại {path}:{line_num}: {exc}") from exc
-            if not isinstance(obj, dict):
-                raise ValueError(f"Mỗi dòng tại {path}:{line_num} phải là JSON object.")
-            rows.append(obj)
-    return rows
 
 
 def _append_jsonl_row(path: Path, row: Mapping[str, Any]) -> None:
@@ -1286,6 +1268,7 @@ def run_score_stage(
     judge_llm: LLMClient | None = None,
     settings: Settings | None = None,
     scored_items_out: Path | None = None,
+    summary_out: Path | None = None,
 ) -> dict[str, Any]:
     """Score generated answers using a cross-model judge without calling retrieval or generator."""
     selected_judge = judge_backend.strip().lower()
@@ -1633,6 +1616,17 @@ def run_score_stage(
         with out_path.open("w", encoding="utf-8", newline="\n") as handle:
             handle.write(format_eval_report(summary, header))
 
+        if summary_out is not None:
+            summary_out.parent.mkdir(parents=True, exist_ok=True)
+            with summary_out.open("w", encoding="utf-8", newline="\n") as handle:
+                json.dump(
+                    {"header": header, "summary": summary},
+                    handle,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                handle.write("\n")
+
         if scored_items_out is not None:
             scored_items_out.parent.mkdir(parents=True, exist_ok=True)
             with scored_items_out.open("w", encoding="utf-8", newline="\n") as handle:
@@ -1671,6 +1665,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--enable-tools", action="store_true")
     parser.add_argument("--rules", type=Path)
     parser.add_argument("--scored-items-out", type=Path)
+    parser.add_argument("--summary-out", type=Path)
     return parser
 
 
@@ -1738,6 +1733,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             rerank_model=args.rerank_model,
             allow_test_split=args.allow_test_split,
             scored_items_out=args.scored_items_out,
+            summary_out=args.summary_out,
         )
         faith_str = (
             f"{summary['faithfulness']:.4f}"
