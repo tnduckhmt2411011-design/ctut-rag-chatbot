@@ -1,0 +1,69 @@
+from pathlib import Path
+
+import yaml
+
+
+def test_dockerfiles_and_compose_meet_task16_requirements() -> None:
+    dockerfile = Path("Dockerfile")
+    web_dockerfile = Path("web/Dockerfile")
+    dockerignore = Path(".dockerignore")
+    web_dockerignore = Path("web/.dockerignore")
+    compose_path = Path("docker-compose.yml")
+
+    for req_file in (dockerfile, web_dockerfile, dockerignore, web_dockerignore, compose_path):
+        assert req_file.is_file(), f"Thiếu file đóng gói: {req_file}"
+
+    api_df_text = dockerfile.read_text(encoding="utf-8")
+    assert "FROM python:3.12-slim" in api_df_text
+    assert "--workers" in api_df_text and '"1"' in api_df_text
+    assert "USER appuser" in api_df_text
+    assert "HEALTHCHECK" in api_df_text
+
+    web_df_text = web_dockerfile.read_text(encoding="utf-8")
+    assert "FROM node:24-alpine" in web_df_text
+    assert "server.js" in web_df_text
+    assert "USER nextjs" in web_df_text
+
+    compose_raw = compose_path.read_text(encoding="utf-8")
+    assert "AIza" not in compose_raw
+    compose = yaml.safe_load(compose_raw)
+    services = compose["services"]
+    assert {"qdrant", "api", "web"} <= set(services.keys())
+    assert services["qdrant"]["image"] == "qdrant/qdrant:v1.20.2"
+    assert "./data/index:/app/data/index" in services["api"]["volumes"]
+    assert "hf_cache:/home/appuser/.cache" in services["api"]["volumes"]
+    assert "hf_cache" in compose["volumes"]
+    assert services["web"]["depends_on"]["api"]["condition"] == "service_healthy"
+
+
+def test_ci_workflow_is_valid_yaml_and_runs_required_offline_checks() -> None:
+    ci_path = Path(".github/workflows/ci.yml")
+    assert ci_path.is_file(), "Thiếu .github/workflows/ci.yml"
+
+    raw = ci_path.read_text(encoding="utf-8")
+    data = yaml.safe_load(raw)
+    # PyYAML 1.1 parses bare `on:` as boolean True if unquoted, or str "on".
+    triggers = data.get("on") or data.get(True)
+    assert triggers is not None
+    jobs = data["jobs"]
+    assert {"backend-ci", "frontend-ci", "docker-validate"} <= set(jobs.keys())
+
+    backend_steps = " ".join(
+        " ".join(str(step.get("run", "")).replace("\\\n", " ").split())
+        for step in jobs["backend-ci"]["steps"]
+    )
+    assert "ruff check ." in backend_steps
+    assert "pytest -q" in backend_steps
+    assert "ci_eval_smoke.py" in backend_steps
+    assert "eval.run_eval --stage score" in backend_steps
+    assert "nvidia-|triton|cuda-" in backend_steps
+
+    frontend_steps = "\n".join(str(step.get("run", "")) for step in jobs["frontend-ci"]["steps"])
+    assert "npm run typecheck" in frontend_steps
+    assert "node --test" in frontend_steps
+    assert "npm run build" in frontend_steps
+
+    docker_steps = "\n".join(str(step.get("run", "")) for step in jobs["docker-validate"]["steps"])
+    assert "docker compose config -q" in docker_steps
+    assert "docker build -t ctut-rag-api:ci ." in docker_steps
+    assert "docker build -t ctut-rag-web:ci ./web" in docker_steps

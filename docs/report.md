@@ -441,3 +441,24 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 | **Token (`in / out / thinking`) & Phí API trực tiếp** | `209,067 / 12,284 / 0` (`$0.00`) | `207,420 / 9,676 / 0` (`$0.00`) | Free tier giới hạn RPM/RPD; Local tốn điện/CPU |
 
 - **Kết luận kiến trúc:** Trên phần cứng CPU-only 16 GB RAM, `qwen2.5:7b-instruct` (`~2 phút/câu`, `~5.0–5.2 GiB` RAM, sai `6/12` bài toán `calc` khi kiểm tra tham số/tổng hợp và sót `[n]` gần nửa số câu) chưa phù hợp triển khai phục vụ sinh viên thời gian thực không GPU. Thực nghiệm xác nhận thiết kế lai cho v1.0 là tối ưu: dùng **Gemini API** cho hỏi đáp quy chế công khai (trích dẫn `100%`, gọi tool `100%`) và dùng **`/tools/gpa`, `/tools/scholarship` tất định (0 LLM)** cho mọi bài toán nhập điểm nhạy cảm của sinh viên.
+
+---
+
+# Báo cáo Đóng gói, CI & Quan sát Vận hành (`PBI-16` / Task 16)
+
+## 17. API `/health` & `/stats`, Khôi phục Chỉ mục, Docker & GitHub Actions CI (Task 16)
+
+- **Quan sát & khôi phục chỉ mục (`src/ctut_rag/api/{stats.py,schemas.py,main.py}`):**
+  - Mở rộng `HealthResponse` (`GET /health`) trả `{"status": "ok", "index_chunks": int}` lấy từ `VectorStore.count()` (lưu tại `app.state.vector_store` hoặc suy ra từ retriever).
+  - Trong `lifespan` khi có `data/index/chunks.jsonl`, gọi `restore_index(store, cfg.index_dir, embedder)` ngay lúc khởi động để tự nạp lại Qdrant rỗng từ `chunks.jsonl` + `embed_cache` (bỏ qua embed lại nếu số lượng và `dim` đã khớp).
+  - Bổ sung `StatsCollector` (`threading.Lock` + `deque` giới hạn `10,000` mẫu độ trễ) và `GET /stats` bảo vệ fail-closed bằng `X-Admin-Token` (`hmac.compare_digest` trên UTF-8 bytes, `Cache-Control: no-store`, trả `401` khi thiếu/sai hoặc `ADMIN_TOKEN` chưa cấu hình), chỉ xuất `requests_total`, `refusals_total`, `llm_errors_total`, `latency_p50_s`, `latency_p95_s`, `feedback_up`, `feedback_down` (**0% nội dung câu hỏi/bình luận/PII**).
+  - Kiểm chứng TDD offline: `tests/api/test_health.py` (`2` tests), `tests/api/test_stats.py` (`3` tests), tổng `tests/api/` **`54 passed`**.
+- **Đóng gói container & CI offline (`Dockerfile`, `web/Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `scripts/ci_eval_smoke.py`):**
+  - `Dockerfile` dùng `python:3.12-slim`, `uv sync --frozen --no-dev`, user non-root `appuser`, healthcheck `/health` và `uvicorn ... --workers 1`; `web/Dockerfile` multi-stage `node:24-alpine` xuất bundle `standalone` chạy dưới user `nextjs`; `docker-compose.yml` ghép `qdrant` (`qdrant/qdrant:v1.20.2`), `api` (mount `./data/index:/app/data/index`, `hf_cache`) và `web` (chờ `api` healthy).
+  - `scripts/ci_eval_smoke.py` + `tests/eval/test_ci_smoke.py` chạy quy trình `--stage retrieve` (`:memory:` + fake embedder trên `tests/fixtures/mini_corpus/chunks.jsonl`) → `--stage generate` (fake LLM + tool `compute_gpa`) → `python -m eval.run_eval --stage score` (100% cache hit, 0 mạng) → kiểm tra báo cáo/JSON (`tests/test_deploy_config.py` + `tests/eval/test_ci_smoke.py` xanh).
+  - `.github/workflows/ci.yml` gồm 3 job: `backend-ci` (kiểm tra 0 gói GPU trong `uv.lock`, `ruff check .`, `validate_manifest.py`, `pytest -q`, `ci_eval_smoke.py` + `--stage score`), `frontend-ci` (`npm ci`, `typecheck`, `node --test`, `npm run build`), và `docker-validate` (`docker compose config -q`, build & smoke-check image `api` và `web` trên Linux `ubuntu-latest`).
+- **Định cỡ Host & Hạn mức Gemini Free Tier cho Beta:**
+  - Đối chiếu số đo Task 9: bộ `intfloat/multilingual-e5-small` + `BM25` + `mmarco-mMiniLMv2` (`k=15`) dùng **`~2.74 GB` peak RSS** (`~1.83s/câu` CPU) sau khi loại `bge-reranker-v2-m3` (`4.64 GB`, `22.3s/câu`). Với Qdrant + Next.js standalone + OS, chọn host tối thiểu **`4–8 GB` RAM** có reverse proxy HTTPS (`TRUST_PROXY=true` khi proxy viết lại `X-Forwarded-For`).
+  - Với `≥ 20` sinh viên Beta trong `3–5` ngày (~`100–300` câu/ngày, ~`150–450` lượt gọi API gồm rewrite/tool call), `RateLimiter` `20 req/phút/IP` và `/stats` giúp theo dõi hạn mức RPM/RPD của Gemini Free Tier trước khi cân nhắc nâng gói nếu vượt trần.
+- **Trạng thái hoàn thành hiện tại & việc còn lại (Steps 3, 6, 7):**
+  - Toàn bộ mã nguồn, đóng gói container, CI GitHub Actions và `README.md` (nêu rõ giới hạn `SessionStore` trong RAM + `--workers 1`) đã hoàn tất; do máy dev Windows chưa cài Docker Desktop, kiểm chứng build/chạy container thực tế thực hiện trên job `docker-validate` của GitHub Actions `ubuntu-latest`. Các bước triển khai lên host HTTPS công khai và chạy thử nghiệm Closed Beta `≥ 20` sinh viên (`split="beta"`) chờ chủ dự án cung cấp host triển khai.

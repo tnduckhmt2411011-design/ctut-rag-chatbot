@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend-ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies (frozen CPU lockfile)
+        run: uv sync --frozen
+
+      - name: Verify zero GPU packages in uv.lock
+        run: |
+          if grep -Eq 'nvidia-|triton|cuda-' uv.lock; then
+            echo "Found forbidden GPU packages in uv.lock"
+            exit 1
+          fi
+
+      - name: Lint with Ruff
+        run: uv run --no-sync ruff check .
+
+      - name: Validate manifest metadata
+        run: uv run --no-sync python scripts/validate_manifest.py
+
+      - name: Run offline unit and integration tests
+        run: uv run --no-sync pytest -q
+
+      - name: Run mini-corpus offline eval pipeline smoke
+        run: |
+          uv run --no-sync python scripts/ci_eval_smoke.py --prepare --work-dir /tmp/ci_eval
+          uv run --no-sync python -m eval.run_eval \
+            --stage score \
+            --answers /tmp/ci_eval/answers_mini.jsonl \
+            --judge ollama \
+            --cache /tmp/ci_eval/cache_judge_mini.jsonl \
+            --out /tmp/ci_eval/report_mini.md \
+            --summary-out /tmp/ci_eval/summary_mini.json
+          uv run --no-sync python scripts/ci_eval_smoke.py --verify --work-dir /tmp/ci_eval
+
+  frontend-ci:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run Node unit tests
+        run: node --test tests/*.test.ts
+
+      - name: Build production Next.js bundle
+        run: npm run build
+
+  docker-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml syntax
+        run: docker compose config -q
+
+      - name: Build and smoke-check API image
+        run: |
+          docker build -t ctut-rag-api:ci .
+          docker run --rm ctut-rag-api:ci python -c "import ctut_rag.api.main; print('API_IMPORT_OK')"
+
+      - name: Build and smoke-check Web image
+        run: |
+          docker build -t ctut-rag-web:ci ./web
+          docker run --rm ctut-rag-web:ci node -e "require('fs').accessSync('server.js'); console.log('WEB_STANDALONE_OK')"
