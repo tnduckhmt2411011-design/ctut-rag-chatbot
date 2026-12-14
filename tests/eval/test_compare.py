@@ -460,3 +460,188 @@ def test_compare_cli_subset_and_report_modes(tmp_path: Path) -> None:
     assert "CPU-only 16 GB RAM" in written
     assert "Q4_K_M" in written
     assert "## Nhận định" in written
+
+
+def test_compare_sanitizes_multiline_hardware_and_handles_top_k_and_mismatched_meta() -> None:
+    report_a = {
+        "model_id": "gemini/a",
+        "hardware": "Cloud\nAPI\r\nTier",
+        "quantization": "FP\n16",
+        "split": "dev",
+        "git_sha": "aaa1111",
+        "total_items": 60,
+        "top_k": 10,
+        "recall_at_k": 0.80,
+        "by_category": {
+            "policy": {"count": 10, "refused": 0, "recall": 0.8, "faithfulness": 0.9},
+        },
+    }
+    report_b = {
+        "model_id": "ollama/b",
+        "hardware": "Local\nCPU",
+        "quantization": "Q4\n_K_M",
+        "split": "beta",
+        "git_sha": "bbb2222",
+        "total_items": 40,
+        "top_k": 10,
+        "recall_at_k": 0.70,
+        "by_category": {
+            "policy": {"count": 10, "refused": 1, "recall": 0.7, "faithfulness": 0.8},
+        },
+    }
+
+    md = compare_reports(report_a, report_b)
+
+    assert "- **Phần cứng Model A:** Cloud API Tier; quantization: FP 16" in md
+    assert "- **Phần cứng Model B:** Local CPU; quantization: Q4 _K_M" in md
+    assert "- **Tập đánh giá (`split`):** `dev vs beta`" in md
+    assert "- **Số câu đánh giá:** `60 vs 40`" in md
+    assert "- **git_sha:** `aaa1111 vs bbb2222`" in md
+    assert _extract_table_row(md, "Recall@5")[1:3] == ["–", "–"]
+    assert "| Nhóm | Số câu | Recall@10 (chung) |" in md
+
+    diff_k = compare_reports(
+        {
+            "model_id": "gemini/a",
+            "top_k": 5,
+            "by_category": {"policy": {"count": 5, "refused": 0, "recall": 0.6}},
+        },
+        {
+            "model_id": "ollama/b",
+            "top_k": 10,
+            "by_category": {"policy": {"count": 5, "refused": 0, "recall": 0.6}},
+        },
+    )
+    assert "| Nhóm | Số câu | Recall@k (chung) |" in diff_k
+
+
+def test_select_stratified_subset_validates_limit_and_seed_types() -> None:
+    rows = [{"id": "d1", "split": "dev", "category": "policy"}]
+    with pytest.raises(ValueError, match="limit"):
+        select_stratified_subset(rows, limit=True, seed=42)
+    with pytest.raises(ValueError, match="limit"):
+        select_stratified_subset(rows, limit=0, seed=42)
+    with pytest.raises(ValueError, match="seed"):
+        select_stratified_subset(rows, limit=1, seed=False)
+
+
+def test_compare_cli_rejects_conflicting_or_incomplete_flags_and_invalid_costs(
+    tmp_path: Path,
+) -> None:
+    sum_a = tmp_path / "a.json"
+    sum_b = tmp_path / "b.json"
+    sum_a.write_text(json.dumps({"model_id": "gemini/a", "split": "dev"}), encoding="utf-8")
+    sum_b.write_text(json.dumps({"model_id": "ollama/b", "split": "dev"}), encoding="utf-8")
+    sub_in = tmp_path / "in.jsonl"
+    sub_in.write_text(json.dumps({"id": "1", "split": "dev", "category": "policy"}) + "\n")
+
+    # Conflicting subset + report mode flags
+    with pytest.raises(SystemExit) as exc_conflict:
+        main(
+            [
+                "--subset-in",
+                str(sub_in),
+                "--subset-out",
+                str(tmp_path / "out.jsonl"),
+                "--a",
+                str(sum_a),
+                "--b",
+                str(sum_b),
+                "--out",
+                str(tmp_path / "rep.md"),
+            ]
+        )
+    assert exc_conflict.value.code == 2
+
+    # Incomplete subset mode
+    with pytest.raises(SystemExit) as exc_half_sub:
+        main(["--subset-in", str(sub_in)])
+    assert exc_half_sub.value.code == 2
+
+    # Incomplete report mode
+    with pytest.raises(SystemExit) as exc_half_rep:
+        main(["--a", str(sum_a), "--out", str(tmp_path / "rep.md")])
+    assert exc_half_rep.value.code == 2
+
+    # Invalid negative/NaN/Inf CLI costs
+    for bad_cost in ("-0.5", "nan", "inf"):
+        with pytest.raises(SystemExit) as exc_cost:
+            main(
+                [
+                    "--a",
+                    str(sum_a),
+                    "--b",
+                    str(sum_b),
+                    "--cost-a",
+                    bad_cost,
+                    "--out",
+                    str(tmp_path / "rep.md"),
+                ]
+            )
+        assert exc_cost.value.code == 2
+
+    # Missing analysis file
+    with pytest.raises(FileNotFoundError, match="missing_analysis.md"):
+        main(
+            [
+                "--a",
+                str(sum_a),
+                "--b",
+                str(sum_b),
+                "--analysis-file",
+                str(tmp_path / "missing_analysis.md"),
+                "--out",
+                str(tmp_path / "rep.md"),
+            ]
+        )
+
+
+def test_compare_cli_enforces_test_split_guard_and_reports_malformed_json(
+    tmp_path: Path,
+) -> None:
+    bad_jsonl = tmp_path / "bad.jsonl"
+    bad_jsonl.write_text('{"id": "ok"}\n{broken\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"bad\.jsonl:2"):
+        main(["--subset-in", str(bad_jsonl), "--subset-out", str(tmp_path / "out.jsonl")])
+
+    non_obj_jsonl = tmp_path / "list.jsonl"
+    non_obj_jsonl.write_text("[1, 2, 3]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"list\.jsonl:1"):
+        main(["--subset-in", str(non_obj_jsonl), "--subset-out", str(tmp_path / "out.jsonl")])
+
+    bad_json = tmp_path / "bad.json"
+    ok_json = tmp_path / "ok.json"
+    bad_json.write_text("{broken", encoding="utf-8")
+    ok_json.write_text(json.dumps({"model_id": "ollama/b", "split": "dev"}), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"bad\.json"):
+        main(["--a", str(bad_json), "--b", str(ok_json), "--out", str(tmp_path / "rep.md")])
+
+    non_obj_json = tmp_path / "arr.json"
+    non_obj_json.write_text("[1, 2]", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"arr\.json"):
+        main(["--a", str(non_obj_json), "--b", str(ok_json), "--out", str(tmp_path / "rep.md")])
+
+    test_json = tmp_path / "test_split.json"
+    test_json.write_text(
+        json.dumps({"header": {"split": "test", "generator": "gemini/a"}, "summary": {}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="split='test'"):
+        main(["--a", str(test_json), "--b", str(ok_json), "--out", str(tmp_path / "rep.md")])
+
+    allowed_out = tmp_path / "allowed.md"
+    assert (
+        main(
+            [
+                "--a",
+                str(test_json),
+                "--b",
+                str(ok_json),
+                "--allow-test-split",
+                "--out",
+                str(allowed_out),
+            ]
+        )
+        == 0
+    )
+    assert allowed_out.is_file()

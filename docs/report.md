@@ -423,7 +423,7 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 ## 16. Đối sánh Gemini API vs Ollama CPU trên cùng ngữ cảnh (`split="dev"`, `n=60`)
 
 - **Công cụ & kiểm chứng (`eval/compare.py`, `eval/run_eval.py`, `tests/eval/test_compare.py`):**
-  - Bổ sung `--summary-out` cho `--stage score` trong `eval/run_eval.py` (`22/22` tests `tests/eval/test_run_eval_stages.py`), xây dựng `compare_reports()` và `select_stratified_subset()` trong `eval/compare.py` (`11/11` tests `tests/eval/test_compare.py` phủ đủ bảng chỉ số, ô thiếu `"–"`, giữ nguyên giá trị `0.0`, kiểm tra `split="test"` và CLI hai chế độ).
+  - Bổ sung `--summary-out` cho `--stage score` trong `eval/run_eval.py` (`22/22` tests `tests/eval/test_run_eval_stages.py`), xây dựng `compare_reports()` và `select_stratified_subset()` trong `eval/compare.py` (`15/15` tests `tests/eval/test_compare.py` phủ đủ bảng chỉ số, ô thiếu `"–"`, giữ nguyên giá trị `0.0`, kiểm tra `split="test"`, xử lý JSON/JSONL lỗi và CLI hai chế độ).
 - **Thiết lập thực nghiệm (`git_sha: 9a677cf`, `split="dev"`, tách tiến trình tuyệt đối):**
   - Chạy 1 lượt `--stage retrieve` dùng chung toàn tập `dev` (`112` câu: Hybrid + `intfloat/multilingual-e5-small` + `mmarco-mMiniLMv2-L12-H384-v1` `k=15` + `--enable-rewrite` qua Gemini) đạt **`Recall@5 = 72.41%`**, **`MRR = 0.5519`** (`n=87` câu hợp lệ).
   - Rút tập con phân tầng cố định **`n=60`** (`seed=42`, giữ đủ **`12/12`** câu `calc`, `16 policy`, `14 procedure`, `12 out_of_scope`, `6 multi_turn`; `0` sai khác ngữ cảnh giữa hai model, `Recall@5 = 70.83%` trên `48` câu hợp lệ, `MRR = 0.5587`).

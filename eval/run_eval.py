@@ -32,6 +32,7 @@ from ctut_rag.retrieval.index_io import load_chunks, load_index_meta
 from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
+from eval._io import load_jsonl as _load_jsonl
 from eval.cache import CachingLLM
 from eval.judge import judge_faithfulness
 from eval.metrics import (
@@ -150,25 +151,6 @@ def _git_short_sha() -> str:
         ).strip() or "unknown"
     except Exception:
         return "unknown"
-
-
-def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        raise FileNotFoundError(f"Không tìm thấy file JSONL: {path}")
-    rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line_num, raw_line in enumerate(handle, start=1):
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            try:
-                obj = json.loads(stripped)
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"JSON không hợp lệ tại {path}:{line_num}: {exc}") from exc
-            if not isinstance(obj, dict):
-                raise ValueError(f"Mỗi dòng tại {path}:{line_num} phải là JSON object.")
-            rows.append(obj)
-    return rows
 
 
 def _append_jsonl_row(path: Path, row: Mapping[str, Any]) -> None:

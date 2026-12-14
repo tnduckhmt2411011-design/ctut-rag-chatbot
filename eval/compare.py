@@ -7,6 +7,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from eval._io import load_jsonl
+
 _DASH = "–"
 
 
@@ -17,8 +19,12 @@ def _clean_str(value: Any) -> str | None:
     return None
 
 
+def _collapse_ws(text: str) -> str:
+    return " ".join(text.splitlines()).strip()
+
+
 def _escape_cell(text: str) -> str:
-    cleaned = " ".join(text.replace("|", "\\|").splitlines()).strip()
+    cleaned = _collapse_ws(text.replace("|", "\\|"))
     return cleaned or _DASH
 
 
@@ -76,6 +82,7 @@ def _normalize_report_payload(payload: Mapping[str, Any], default_name: str) -> 
         "hardware": _pick_str(sources, "hardware", "hardware_note"),
         "quantization": _pick_str(sources, "quantization"),
         "cost_note": _pick_str(sources, "cost_note"),
+        "top_k": top_k,
         "total_items": _as_int(_pick_first(sources, "total_items")),
         "recall_at_5": _as_finite_float(recall_raw),
         "mrr": _as_finite_float(_pick_first(sources, "mrr")),
@@ -134,14 +141,31 @@ def _fmt_cost(value: float | None, note: str | None) -> str:
 
 
 def _format_hardware_desc(norm: Mapping[str, Any]) -> str:
-    hw = norm["hardware"]
-    quant = norm["quantization"]
+    hw = _collapse_ws(norm["hardware"]) if norm["hardware"] else ""
+    quant = _collapse_ws(norm["quantization"]) if norm["quantization"] else ""
     parts: list[str] = []
     if hw:
         parts.append(hw)
     if quant and (not hw or quant.lower() not in hw.lower()):
         parts.append(f"quantization: {quant}")
     return "; ".join(parts) if parts else _DASH
+
+
+def _format_pair_meta(val_a: Any, val_b: Any) -> str | None:
+    if val_a is not None and val_b is not None:
+        return str(val_a) if val_a == val_b else f"{val_a} vs {val_b}"
+    if val_a is not None:
+        return str(val_a)
+    if val_b is not None:
+        return str(val_b)
+    return None
+
+
+def _resolve_recall_label(top_k_a: int | None, top_k_b: int | None) -> str:
+    if top_k_a is not None and top_k_b is not None:
+        return f"Recall@{top_k_a}" if top_k_a == top_k_b else "Recall@k"
+    resolved = top_k_a if top_k_a is not None else top_k_b
+    return f"Recall@{resolved}" if resolved is not None else "Recall@5"
 
 
 def compare_reports(a: Mapping[str, Any], b: Mapping[str, Any]) -> str:
@@ -154,11 +178,9 @@ def compare_reports(a: Mapping[str, Any], b: Mapping[str, Any]) -> str:
     label_a = _escape_cell(norm_a["model_id"])
     label_b = _escape_cell(norm_b["model_id"])
 
-    split = norm_a["split"] or norm_b["split"]
-    git_sha = norm_a["git_sha"] or norm_b["git_sha"]
-    total_items = (
-        norm_a["total_items"] if norm_a["total_items"] is not None else norm_b["total_items"]
-    )
+    split = _format_pair_meta(norm_a["split"], norm_b["split"])
+    git_sha = _format_pair_meta(norm_a["git_sha"], norm_b["git_sha"])
+    total_items = _format_pair_meta(norm_a["total_items"], norm_b["total_items"])
 
     lines = [
         f"# So sánh Mô hình API vs Local ({label_a} vs {label_b})",
@@ -264,13 +286,14 @@ def compare_reports(a: Mapping[str, Any], b: Mapping[str, Any]) -> str:
     cat_a = norm_a["by_category"] or {}
     cat_b = norm_b["by_category"] or {}
     if cat_a or cat_b:
+        recall_label = _resolve_recall_label(norm_a["top_k"], norm_b["top_k"])
         lines.extend(
             [
                 "",
                 "## Chi tiết theo nhóm câu hỏi (`category`)",
                 "",
                 (
-                    f"| Nhóm | Số câu | Recall@5 (chung) | Faithfulness ({label_a}) | "
+                    f"| Nhóm | Số câu | {recall_label} (chung) | Faithfulness ({label_a}) | "
                     f"Faithfulness ({label_b}) | Từ chối ({label_a}) | Từ chối ({label_b}) |"
                 ),
                 "|---|---:|---:|---:|---:|---:|---:|",
@@ -378,26 +401,13 @@ def select_stratified_subset(
     return [row for _, row in selected]
 
 
-def _load_jsonl(path: Path) -> list[dict[str, Any]]:
-    if not path.is_file():
-        raise FileNotFoundError(f"Không tìm thấy file JSONL: {path}")
-    rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as handle:
-        for line_num, raw_line in enumerate(handle, start=1):
-            stripped = raw_line.strip()
-            if not stripped:
-                continue
-            obj = json.loads(stripped)
-            if not isinstance(obj, dict):
-                raise ValueError(f"Mỗi dòng tại {path}:{line_num} phải là JSON object.")
-            rows.append(obj)
-    return rows
-
-
 def _load_json_mapping(path: Path) -> dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"Không tìm thấy file JSON: {path}")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON không hợp lệ tại {path}: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"File JSON {path} phải là JSON object.")
     return data
@@ -453,10 +463,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    if args.subset_in is not None or args.subset_out is not None:
+    subset_mode = args.subset_in is not None or args.subset_out is not None
+    report_mode = args.a is not None or args.b is not None or args.out is not None
+    if subset_mode and report_mode:
+        parser.error("Không được dùng đồng thời cờ lọc tập con (--subset-*) và so sánh (--a/--b).")
+
+    if subset_mode:
         if args.subset_in is None or args.subset_out is None:
             parser.error("Chế độ lọc tập con yêu cầu cả --subset-in và --subset-out.")
-        rows = _load_jsonl(args.subset_in)
+        rows = load_jsonl(args.subset_in)
         include_cats = tuple(args.include_categories or ["calc"])
         subset = select_stratified_subset(
             rows,
@@ -476,6 +491,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.a is None or args.b is None or args.out is None:
         parser.error("Chế độ so sánh báo cáo yêu cầu --a, --b và --out.")
 
+    for flag, cost_val in (("--cost-a", args.cost_a), ("--cost-b", args.cost_b)):
+        if cost_val is not None and (not math.isfinite(cost_val) or cost_val < 0):
+            parser.error(f"{flag} phải là số hữu hạn >= 0.")
+
     data_a = _apply_cli_overrides(
         _load_json_mapping(args.a),
         hardware=args.hardware_a,
@@ -490,6 +509,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         cost=args.cost_b,
         cost_note=args.cost_note_b,
     )
+    if not args.allow_test_split:
+        norm_a = _normalize_report_payload(data_a, "Model A")
+        norm_b = _normalize_report_payload(data_b, "Model B")
+        if "test" in (norm_a["split"], norm_b["split"]):
+            raise ValueError(
+                "Không được phép xuất báo cáo trên split='test' trước Task 17 "
+                "(trừ khi truyền --allow-test-split)."
+            )
+
     markdown = compare_reports(data_a, data_b)
     if args.analysis_file is not None:
         if not args.analysis_file.is_file():
