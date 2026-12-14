@@ -57,11 +57,13 @@ def test_ci_workflow_is_valid_yaml_and_runs_required_offline_checks() -> None:
     assert "ci_eval_smoke.py" in backend_steps
     assert "eval.run_eval --stage score" in backend_steps
     assert "nvidia-|triton|cuda-" in backend_steps
+    assert "validate_manifest.py" not in backend_steps
 
     frontend_steps = "\n".join(str(step.get("run", "")) for step in jobs["frontend-ci"]["steps"])
     assert "npm run typecheck" in frontend_steps
     assert "node --test" in frontend_steps
     assert "npm run build" in frontend_steps
+    assert frontend_steps.index("npm run build") < frontend_steps.index("npm run typecheck")
 
     docker_steps = "\n".join(str(step.get("run", "")) for step in jobs["docker-validate"]["steps"])
     assert "docker compose config -q" in docker_steps

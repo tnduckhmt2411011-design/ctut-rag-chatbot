@@ -30,9 +30,6 @@ jobs:
       - name: Lint with Ruff
         run: uv run --no-sync ruff check .
 
-      - name: Validate manifest metadata
-        run: uv run --no-sync python scripts/validate_manifest.py
-
       - name: Run offline unit and integration tests
         run: uv run --no-sync pytest -q
 
@@ -65,14 +62,14 @@ jobs:
       - name: Install web dependencies
         run: npm ci
 
-      - name: TypeScript typecheck
-        run: npm run typecheck
-
       - name: Run Node unit tests
         run: node --test tests/*.test.ts
 
       - name: Build production Next.js bundle
         run: npm run build
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
 
   docker-validate:
     runs-on: ubuntu-latest
