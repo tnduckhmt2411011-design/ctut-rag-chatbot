@@ -73,3 +73,4 @@ class HealthResponse(BaseModel):
     """Response payload for ``GET /health``."""
 
     status: Literal["ok"] = "ok"
+    index_chunks: int = 0

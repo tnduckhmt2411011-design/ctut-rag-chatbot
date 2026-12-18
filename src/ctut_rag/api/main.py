@@ -1,3 +1,4 @@
+import hmac
 import ipaddress
 import json
 import logging
@@ -12,7 +13,7 @@ from itertools import chain
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -22,6 +23,7 @@ from ctut_rag.api.feedback import FeedbackRequest, FeedbackResponse, save_feedba
 from ctut_rag.api.safe_logging import log_event, redact_for_log
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.api.session import SessionStore
+from ctut_rag.api.stats import StatsCollector, StatsResponse
 from ctut_rag.api.tools_router import router as tools_router
 from ctut_rag.config import Settings
 from ctut_rag.generation.guardrails import PROMPT_INJECTION_REPLY
@@ -31,7 +33,7 @@ from ctut_rag.llm.base import LLMError, Message, make_client, sanitize_error_det
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.hybrid import HybridRetriever
-from ctut_rag.retrieval.index_io import load_chunks
+from ctut_rag.retrieval.index_io import load_chunks, restore_index
 from ctut_rag.retrieval.reranker import CrossEncoderReranker
 from ctut_rag.retrieval.store import VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
@@ -235,6 +237,20 @@ def _log_llm_error(
     )
 
 
+def _resolve_index_chunks(request: Request) -> int:
+    store = getattr(request.app.state, "vector_store", None)
+    if store is not None and callable(getattr(store, "count", None)):
+        return int(store.count())
+    pipeline_obj = getattr(request.app.state, "pipeline", None)
+    if pipeline_obj is not None:
+        retriever = getattr(pipeline_obj, "retriever", None)
+        for candidate in (retriever, getattr(retriever, "dense", None)):
+            nested_store = getattr(candidate, "store", None)
+            if nested_store is not None and callable(getattr(nested_store, "count", None)):
+                return int(nested_store.count())
+    return 0
+
+
 def create_app(
     pipeline: RagPipeline | None = None,
     settings: Settings | None = None,
@@ -246,6 +262,8 @@ def create_app(
     log_path: Path | None = None,
     feedback_path: Path | None = None,
     cors_origins: Sequence[str] | None = None,
+    vector_store: VectorStore | None = None,
+    stats_collector: StatsCollector | None = None,
 ) -> FastAPI:
     """Create the FastAPI application, wiring lazy lifespan initialization when needed."""
     active_settings = (
@@ -298,9 +316,11 @@ def create_app(
                 )
             )
             store = stack.enter_context(VectorStore(cfg.qdrant_url))
+            app_instance.state.vector_store = store
             dense = DenseRetriever(embedder=embedder, store=store)
             chunks_path = cfg.index_dir / "chunks.jsonl"
             if chunks_path.is_file():
+                restore_index(store, cfg.index_dir, embedder)
                 bm25 = Bm25Index(
                     load_chunks(cfg.index_dir),
                     cache_path=cfg.index_dir / "bm25_tokens.json",
@@ -346,6 +366,7 @@ def create_app(
                 yield
             finally:
                 app_instance.state.pipeline = None
+                app_instance.state.vector_store = vector_store
                 if rules is None:
                     app_instance.state.rules = None
 
@@ -366,6 +387,10 @@ def create_app(
     app_instance.state.runtime_settings = active_settings
     app_instance.state.log_path = log_path
     app_instance.state.feedback_path = feedback_path
+    app_instance.state.vector_store = vector_store
+    app_instance.state.stats = (
+        stats_collector if stats_collector is not None else StatsCollector()
+    )
     if pipeline is not None:
         app_instance.state.pipeline = pipeline
     if rules is not None:
@@ -412,8 +437,33 @@ def create_app(
         return JSONResponse(status_code=422, content={"detail": safe_errors})
 
     @app_instance.get("/health", response_model=HealthResponse)
-    def health() -> HealthResponse:
-        return HealthResponse(status="ok")
+    def health(request: Request) -> HealthResponse:
+        return HealthResponse(status="ok", index_chunks=_resolve_index_chunks(request))
+
+    @app_instance.get("/stats", response_model=StatsResponse)
+    def stats(
+        request: Request,
+        x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
+    ) -> JSONResponse:
+        runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
+        expected = runtime_cfg.admin_token
+        if (
+            not isinstance(expected, str)
+            or not expected
+            or not x_admin_token
+            or not hmac.compare_digest(x_admin_token.encode("utf-8"), expected.encode("utf-8"))
+        ):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Không có quyền truy cập."},
+                headers={"Cache-Control": "no-store"},
+            )
+        collector: StatsCollector = request.app.state.stats
+        return JSONResponse(
+            status_code=200,
+            content=collector.snapshot().model_dump(),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app_instance.post(
         "/chat",
@@ -426,12 +476,19 @@ def create_app(
         rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
         store: Annotated[SessionStore, Depends(get_session_store)],
     ) -> ChatResponse:
+        collector: StatsCollector = request.app.state.stats
         reused_sid, history = _resolve_session_history(store, payload.session_id)
-        result = rag_pipeline.answer(
-            payload.question,
-            history=history,
-            cohort=payload.cohort,
-        )
+        t0 = time.perf_counter()
+        try:
+            result = rag_pipeline.answer(
+                payload.question,
+                history=history,
+                cohort=payload.cohort,
+            )
+        except LLMError:
+            collector.record_llm_error(latency_s=time.perf_counter() - t0)
+            raise
+        collector.record_chat(refused=result.refused, latency_s=time.perf_counter() - t0)
         runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
         event_log_path: Path | None = getattr(request.app.state, "log_path", None)
         active_session_id = _persist_chat_turn(
@@ -462,9 +519,11 @@ def create_app(
         rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
         store: Annotated[SessionStore, Depends(get_session_store)],
     ) -> StreamingResponse:
+        collector: StatsCollector = request.app.state.stats
         reused_sid, history = _resolve_session_history(store, payload.session_id)
         runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
         event_log_path: Path | None = getattr(request.app.state, "log_path", None)
+        t0 = time.perf_counter()
         event_iter = rag_pipeline.stream_answer(
             payload.question,
             history=history,
@@ -473,7 +532,11 @@ def create_app(
         try:
             first_event = next(event_iter)
         except StopIteration:
+            collector.record_llm_error(latency_s=time.perf_counter() - t0)
             raise LLMError("LLM trả về phản hồi rỗng.") from None
+        except LLMError:
+            collector.record_llm_error(latency_s=time.perf_counter() - t0)
+            raise
 
         def _event_generator() -> Iterator[str]:
             try:
@@ -486,6 +549,10 @@ def create_app(
                         ]
                         yield _sse_frame("sources", {"sources": source_items})
                     elif event_name == "done":
+                        collector.record_chat(
+                            refused=event_data.refused,
+                            latency_s=time.perf_counter() - t0,
+                        )
                         active_session_id = _persist_chat_turn(
                             store,
                             reused_sid,
@@ -505,6 +572,7 @@ def create_app(
                             },
                         )
             except LLMError as exc:
+                collector.record_llm_error(latency_s=time.perf_counter() - t0)
                 _log_llm_error("/chat/stream", exc, settings=runtime_cfg)
                 yield _sse_frame("error", {"detail": LLM_OVERLOAD_MESSAGE})
 
@@ -528,6 +596,8 @@ def create_app(
             recorded = save_feedback(payload, feedback_path=fb_path)
         except OSError:
             return JSONResponse(status_code=503, content={"detail": FEEDBACK_ERROR_MESSAGE})
+        collector: StatsCollector = request.app.state.stats
+        collector.record_feedback(payload.rating)
         return FeedbackResponse(recorded=recorded, message_id=payload.message_id)
 
     return app_instance

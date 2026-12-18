@@ -242,7 +242,7 @@ def test_health_endpoint_returns_ok() -> None:
         response = client.get("/health")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
+    assert response.json() == {"status": "ok", "index_chunks": 0}
 
 
 def test_chat_endpoint_rejects_client_supplied_history() -> None:
@@ -423,7 +423,7 @@ def test_lifespan_initializes_and_releases_qdrant_lock_on_shutdown(tmp_path: Pat
         assert app.state.pipeline is not None
         resp = client.get("/health")
         assert resp.status_code == 200
-        assert resp.json() == {"status": "ok"}
+        assert resp.json() == {"status": "ok", "index_chunks": 0}
 
     assert app.state.pipeline is None
     with VectorStore(str(qdrant_dir)) as reopened:
