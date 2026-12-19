@@ -463,3 +463,51 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - Với `≥ 20` sinh viên Beta trong `3–5` ngày (~`100–300` câu/ngày, ~`150–450` lượt gọi API gồm rewrite/tool call), `RateLimiter` `20 req/phút/IP` và `/stats` giúp theo dõi hạn mức RPM/RPD của Gemini Free Tier trước khi cân nhắc nâng gói nếu vượt trần.
 - **Trạng thái hoàn thành hiện tại & việc còn lại (Steps 6, 7):**
   - Toàn bộ mã nguồn, đóng gói container, kiểm chứng `docker compose` cục bộ (**Step 3**), CI GitHub Actions (**Step 4**) và `README.md` (nêu rõ giới hạn `SessionStore` trong RAM + `--workers 1`) đã hoàn tất. Theo quyết định chủ dự án, các bước triển khai lên host HTTPS công khai (**Step 6**) và Closed Beta `≥ 20` sinh viên (`split="beta"`, **Step 7**) được hoãn sang **`v1.1`** để ưu tiên làm mới corpus trước khi mở công khai; bản **`v1.0.0`** đóng băng snapshot dữ liệu hiện tại cho đánh giá cuối ở Task 17.
+
+---
+
+# Báo cáo Đánh giá Cuối cùng & Chốt `v1.0.0` (`PBI-17` / Task 17)
+
+## 18. Kết quả đánh giá trên tập niêm phong `split="test"` (`n=48`), đối chiếu KPI và tổng kết `v1.0.0`
+
+- **Quy trình niêm phong & tái lập (`eval/reports/final.md`):**
+  - Thực hiện **lần đầu và duy nhất** trên `split="test"` (`48` câu: `17 policy`, `7 procedure`, `12 out_of_scope`, `6 calc`, `6 multi_turn`; gồm `4` biến thể bỏ dấu `test-var-01..04`; `0` câu rò rỉ từ `eval/questions_seed.txt`) với mã nguồn đóng băng trên `main` (**`git_sha: e98e2ce`** sau PR #17).
+  - Chạy **3 tiến trình tách biệt tuyệt đối**: `--stage retrieve` (`max_tokens=300`, `intfloat/multilingual-e5-small` + BM25 RRF + `mmarco-mMiniLMv2` `k=15` + viết tắt + rewrite `gemini-3.5-flash-lite`) → `--stage generate` (`gemini/gemini-3.5-flash-lite`, `min_score=0.05`, `--enable-tools`, `0` lỗi API) → `--stage score` (`ollama/qwen2.5:7b-instruct`, `OLLAMA_CONTEXT_LENGTH=8192`, `judge_errors=0`, tắt sạch Ollama ngay sau khi hoàn tất).
+  - *Ghi chú kỹ thuật minh bạch:* lượt chạy thử đầu tiên chạm `HTTP 429` do `.env` cục bộ trỏ `GEMINI_MODEL=gemini-flash-latest` (phân giải sang `gemini-3.8-flash`); đã xóa toàn bộ 4 file cache trung gian đó và chạy lại sạch từ đầu với đúng model đóng băng **`gemini-3.5-flash-lite`**. Không chỉnh sửa mã nguồn, prompt, ngưỡng hay quy tắc nào sau khi thấy điểm `test`.
+
+### 18.1. Tổng hợp tiến hóa toàn bộ thí nghiệm (Task 5 → Task 17)
+
+| Giai đoạn / Thí nghiệm | Tập đo | Model / Cấu hình chính | Recall@5 | MRR | Faithfulness | Refusal Acc | Tool Call | Latency (`avg` / `p95`) |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| Task 5 (Embedding) | `dev-30` | `e5-small` vs `e5-base` (dense) | `76.7%` vs `73.3%` | `0.5906` vs `0.5801` | – | – | – | `48.4ms` / `63.0ms` *(query)* |
+| Task 8 (Baseline) | `dev-112` | Dense `500`, `min_score=0.35`, Gemini | `47.13%` (`n=87`) | `0.3580` | `27.68%` *(tay `92.5%`)* | `77.68%` (`TP=0/25`) | `0.00%` | `1.122s` / `1.907s` |
+| Task 9 (Hybrid+Rerank) | `dev-112` | Hybrid `300` + `mmarco` `k=15`, `0.05` | `65.52%` (`+18.39 pp`) | `0.4874` | `73.20%` (`71/97`) | `78.57%` (`TP=8/25`) | – | `2.004s` / `4.712s` |
+| Task 10 (Rewrite+Abbr) | `dev-112` | + `abbreviations.yaml` + rewrite | `71.26%` (`mt 91.7%`) | `0.5423` | – | – | – | – |
+| Task 12 (`calc` dev) | `dev-calc` (`12`) | Gemini vs Ollama CPU | `75.00%` | `0.468` | – | – | `91.7%` vs `58.3%` | `2.10s` vs `132.15s` *(avg)* |
+| Task 13 (Guardrails) | `dev-oos` (`25`) | + `guardrails` + `min_score=0.05` | – | – | – | `TP 72%` *(kết hợp `92%`)* | – | `0.336s` / `1.457s` |
+| Task 15 (API vs Local) | `dev-60` | Gemini vs Ollama (cùng `dev-60` ctx) | `70.83%` *(full `72.41%`)* | `0.5587` *(full `0.5519`)* | `56.25%` vs `54.17%` *(tri thức `71.9%` vs `68.8%`)* | `86.67%` vs `86.67%` | `100%` vs `75%` *(ngữ nghĩa `50%`)* | `3.802s/11.267s` vs `101.291s/171.009s` |
+| **Task 17 (`v1.0.0` Final)** | **`test-48`** | **Frozen `main` (`e98e2ce`), Gemini** | **`63.89%`** (`23/36`) | **`0.5486`** | **`68.29%`** *(tri thức **`80.00%`**)* | **`89.58%`** (`FP=0`) | **`100.00%`** (`6/6`) | **`1.166s` / `2.118s`** |
+
+### 18.2. Đối chiếu KPI Tuần 12 & Phân tích khái quát hóa (`dev` vs `test`)
+
+| Chỉ số KPI | Mục tiêu Tuần 12 | `dev` (T10/T15) | **`test` đóng băng (`n=48`)** | Đánh giá KPI |
+|---|---:|---:|---:|---|
+| Quy mô Gold set | `≥ 150`, `≥ 20%` OOS | `160` (`23.1%` OOS) | **`160`** (`112 dev` + `48 test`) | **Đạt** |
+| Recall@5 toàn tập hợp lệ | `≥ 75%` | `72.41%` (`dev-112`) | **`63.89%`** (`23/36`, `-8.52 pp`) | **Chưa đạt** |
+| Recall@5 có dấu (`pol`+`proc`) | `≥ 80%` | `72.7%` (T10) | **`65.00%`** (`pol 50.0%`, `proc 100.0%`) | **Chưa đạt** |
+| Recall@5 biến thể không dấu | `≥ 65%` | `52.6%` (`n=19`) | **`25.00%`** (`1/4` — `3/3` trượt theo `policy` gốc) | **Chưa đạt** |
+| Faithfulness (Judge `qwen2.5:7b`) | `≥ 85%` | `56.25%` *(tri thức `71.88%`)* | **`68.29%`** *(tri thức **`80.00%`**)* | **Chưa đạt** |
+| Refusal Accuracy toàn tập | `≥ 85%` | `86.67%` (`dev-60`) | **`89.58%`** (`43/48`) | **Đạt** |
+| OOS hard-refusal `TP` / `FP` | `TP ≥ 80%` / `FP ≤ 10%` | `66.7%` / `8.3%` | **`58.33%`** (`7/12`) / **`0.00%`** (`0/36`) | `TP` cứng **Chưa đạt** *(kết hợp **`100%`**)* / **`FP` Đạt** |
+| Tool Call Correct (`calc`) | `100%` | `100.00%` (`12/12`) | **`100.00%`** (`6/6` tự động & ngữ nghĩa) | **Đạt** |
+| Latency `avg` / `p95` | `< 6.0s` / `< 10.0s` | `3.802s` / `11.267s` | **`1.166s` / `2.118s`** (`p50=1.235s`) | **Đạt** |
+| URL công khai & Beta `≥ 20` SV | `≥ 20` SV, `≥ 4/5` | – | `split="beta"` = `0` câu | **Hoãn sang `v1.1`** |
+
+- **Mức quá khớp & nhận xét khoa học:**
+  - Chỉ số `MRR` giữ ổn định gần như tuyệt đối (`0.5519` → `0.5486`, `-0.0033`), `Refusal Accuracy` tăng nhẹ (`86.67%` → `89.58%` với **`0` từ chối nhầm** và **`100%` từ chối OOS kết hợp**), `Tool Call Correct` đạt **`100%` (`6/6`)**, và độ trễ cải thiện mạnh (`p95 = 2.118s`).
+  - Độ hụt **`-8.52 pp` trên `Recall@5`** (`72.41%` → `63.89%`) đến chủ yếu từ nhóm `policy` (`41.18%`, `7/17`): `qc-so-tay-sinh-vien-ctut-2023` và `qc-quy-che-cong-tac-sinh-vien-*` cạnh tranh top-5 với quy chế chuẩn (`QĐ 336/2025`, `QĐ 422/2025`), cùng `3` câu bị báo cáo `ctdt-bao-cao-tu-danh-gia-*` chen vào (`test-pol-05`, `test-calc-03`, `test-calc-04`). Ba biến thể không dấu trượt (`test-var-01..03`) là bản bỏ dấu của đúng 3 câu `policy` trượt bản có dấu (`test-pol-01, 06, 15`), trong khi `test-var-04` (`procedure`) HIT.
+- **Độ tin cậy của LLM-judge (`ollama/qwen2.5:7b-instruct`):**
+  - Ở Task 8 (trước 4 bản vá PR #8), `judge_agreement` với chấm tay `40` mẫu chỉ đạt `27.5%` do thiếu quy tắc câu từ chối và cắt ngắn ngữ cảnh; sau khi vá **chưa đo lại `judge_agreement` trên mẫu chấm tay mới** (cần thực hiện ở `v1.1` để kiểm chứng mốc `≥ 80%`). Sau khi vá, `Faithfulness` tri thức trên `test` đạt **`80.00%`** (`24/30`, `policy 82.4%`, `procedure 85.7%`, trích dẫn `[n]` đạt `96.67%` `29/30`), nhưng vẫn còn **2 artifact cấu trúc**: (1) `5/6` câu `calc` bị chấm `False` vì kết quả tính từ tool Python không xuất hiện trong văn bản chunk; (2) `2/5` câu từ chối mềm trung thực (`test-oos-04, 07`) bị chấm `False`.
+- **Tài liệu liên quan & Lộ trình `v1.1`:**
+  - Chi tiết đầy đủ trong [`eval/reports/final.md`](../eval/reports/final.md), [`eval/reports/api_vs_local.md`](../eval/reports/api_vs_local.md) và kịch bản quay video [`docs/demo-script.md`](demo-script.md).
+  - Mốc **`v1.1`** tập trung: (1) làm mới corpus 2025–2026 & cảnh báo độ tươi văn bản, (2) hạ trọng số/tách riêng báo cáo tự đánh giá CTĐT và `Sổ tay 2023` để tăng `Recall@5` nhóm `policy`, (3) bổ sung `OpenAICompatibleClient` thử nghiệm model GPU trên Colab Pro, (4) truyền output tool vào LLM-judge + chấm tay mở rộng, và (5) triển khai HTTPS công khai + Closed Beta `≥ 20` sinh viên (`split="beta"`).
