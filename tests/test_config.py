@@ -15,6 +15,12 @@ ENV_KEYS = (
     "LLM_BACKEND",
     "OLLAMA_URL",
     "OLLAMA_MODEL",
+    "OPENAI_COMPAT_URL",
+    "OPENAI_COMPAT_API_KEY",
+    "OPENAI_COMPAT_MODEL",
+    "OPENAI_COMPAT_TEMPERATURE",
+    "OPENAI_COMPAT_MAX_TOKENS",
+    "OPENAI_COMPAT_TIMEOUT",
     "RERANK_CANDIDATES",
     "MIN_SCORE",
     "TORCH_THREADS",
@@ -145,3 +151,83 @@ def test_cors_origins_env_override_normalized(monkeypatch: pytest.MonkeyPatch) -
     )
     settings = Settings(_env_file=None)
     assert settings.cors_origin_list() == ["https://a.example", "https://b.example"]
+
+
+def test_openai_compat_settings_defaults_env_override_and_env_example(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_settings_env(monkeypatch)
+
+    defaults = Settings(_env_file=None)
+    assert defaults.llm_backend == "gemini"
+    assert defaults.openai_compat_url is None
+    assert defaults.openai_compat_api_key is None
+    assert defaults.openai_compat_model == "qwen4-35b-a3b-ud-iq4_xs"
+    assert defaults.openai_compat_temperature == 0.2
+    assert defaults.openai_compat_max_tokens == 1536
+    assert defaults.openai_compat_timeout == 95.0
+
+    monkeypatch.setenv("LLM_BACKEND", "openai_compat")
+    monkeypatch.setenv("OPENAI_COMPAT_URL", "https://colab.example.com/v1")
+    monkeypatch.setenv("OPENAI_COMPAT_API_KEY", "oc-env-key-123")
+    monkeypatch.setenv("OPENAI_COMPAT_MODEL", "qwen4-custom")
+    monkeypatch.setenv("OPENAI_COMPAT_TEMPERATURE", "0.5")
+    monkeypatch.setenv("OPENAI_COMPAT_MAX_TOKENS", "2048")
+    monkeypatch.setenv("OPENAI_COMPAT_TIMEOUT", "120.5")
+
+    overridden = Settings(_env_file=None)
+    assert overridden.llm_backend == "openai_compat"
+    assert overridden.openai_compat_url == "https://colab.example.com/v1"
+    assert overridden.openai_compat_api_key == "oc-env-key-123"
+    assert overridden.openai_compat_model == "qwen4-custom"
+    assert overridden.openai_compat_temperature == 0.5
+    assert overridden.openai_compat_max_tokens == 2048
+    assert overridden.openai_compat_timeout == 120.5
+
+    _clear_settings_env(monkeypatch)
+    from_example = Settings(_env_file=Path(".env.example"))
+    assert from_example.llm_backend == "gemini"
+    assert from_example.openai_compat_url is None
+    assert from_example.openai_compat_api_key is None
+    assert from_example.openai_compat_model == "qwen4-35b-a3b-ud-iq4_xs"
+    assert from_example.openai_compat_temperature == 0.2
+    assert from_example.openai_compat_max_tokens == 1536
+    assert from_example.openai_compat_timeout == 95.0
+
+
+def test_openai_compat_settings_reject_booleans_and_normalize_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_settings_env(monkeypatch)
+
+    invalid_cases: list[dict[str, object]] = [
+        {"openai_compat_temperature": True},
+        {"openai_compat_max_tokens": False},
+        {"openai_compat_timeout": True},
+        {"openai_compat_temperature": 2.5},
+        {"openai_compat_temperature": float("nan")},
+        {"openai_compat_max_tokens": 0},
+        {"openai_compat_timeout": 0.0},
+        {"openai_compat_model": "   "},
+    ]
+    for kwargs in invalid_cases:
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **kwargs)  # type: ignore[arg-type]
+
+    for raw_max_tokens in ("", "   ", "none", "NONE"):
+        cfg = Settings(_env_file=None, openai_compat_max_tokens=raw_max_tokens)  # type: ignore[arg-type]
+        assert cfg.openai_compat_max_tokens is None
+
+    for raw_temp in ("none", "NONE"):
+        cfg = Settings(_env_file=None, openai_compat_temperature=raw_temp)  # type: ignore[arg-type]
+        assert cfg.openai_compat_temperature is None
+
+    cfg_blank = Settings(
+        _env_file=None,
+        openai_compat_url="   ",
+        openai_compat_api_key="   ",
+        openai_compat_model="  my-model  ",
+    )
+    assert cfg_blank.openai_compat_url is None
+    assert cfg_blank.openai_compat_api_key is None
+    assert cfg_blank.openai_compat_model == "my-model"

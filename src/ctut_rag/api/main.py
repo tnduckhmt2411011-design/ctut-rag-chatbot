@@ -227,8 +227,12 @@ def _log_llm_error(
     *,
     settings: Settings | None = None,
 ) -> None:
-    secret = settings.gemini_api_key if settings is not None else None
-    safe_detail = redact_for_log(sanitize_error_detail(str(exc), secret=secret))
+    secrets: tuple[str | None, ...] = (
+        (settings.gemini_api_key, settings.openai_compat_api_key)
+        if settings is not None
+        else ()
+    )
+    safe_detail = redact_for_log(sanitize_error_detail(str(exc), secrets=secrets))
     logger.warning(
         "LLMError on %s (status=%s): %s",
         endpoint,
@@ -269,7 +273,13 @@ def create_app(
     active_settings = (
         settings
         if settings is not None
-        else Settings(_env_file=None, gemini_api_key=None, log_consent=False, trust_proxy=False)
+        else Settings(
+            _env_file=None,
+            gemini_api_key=None,
+            openai_compat_api_key=None,
+            log_consent=False,
+            trust_proxy=False,
+        )
     )
     resolved_trust_proxy = (
         trust_proxy
