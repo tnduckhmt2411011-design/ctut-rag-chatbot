@@ -167,7 +167,7 @@ def build_http_client(
 
 
 def make_client(settings: Settings, backend: str | None = None) -> LLMClient:
-    """Instantiate the configured LLM client (``gemini`` or ``ollama``)."""
+    """Instantiate the configured LLM client (``gemini``, ``ollama``, or ``openai_compat``)."""
     selected = (backend if backend is not None else settings.llm_backend).strip().lower()
     if selected == "gemini":
         if not settings.gemini_api_key:
@@ -179,4 +179,33 @@ def make_client(settings: Settings, backend: str | None = None) -> LLMClient:
         from ctut_rag.llm.ollama import OllamaClient
 
         return OllamaClient(base_url=settings.ollama_url, model=settings.ollama_model)
+    if selected == "openai_compat":
+        base_url = (
+            settings.openai_compat_url.strip()
+            if isinstance(settings.openai_compat_url, str)
+            else ""
+        )
+        if not base_url:
+            raise LLMError(
+                "Thiếu OPENAI_COMPAT_URL trong cấu hình để khởi tạo OpenAICompatibleClient."
+            )
+        model = (
+            settings.openai_compat_model.strip()
+            if isinstance(settings.openai_compat_model, str)
+            else ""
+        )
+        if not model:
+            raise LLMError(
+                "Thiếu OPENAI_COMPAT_MODEL trong cấu hình để khởi tạo OpenAICompatibleClient."
+            )
+        from ctut_rag.llm.openai_compat import OpenAICompatibleClient
+
+        return OpenAICompatibleClient(
+            base_url=base_url,
+            model=model,
+            api_key=settings.openai_compat_api_key,
+            timeout=settings.openai_compat_timeout,
+            temperature=settings.openai_compat_temperature,
+            max_tokens=settings.openai_compat_max_tokens,
+        )
     raise ValueError(f"LLM backend không được hỗ trợ: {selected!r}")
