@@ -511,3 +511,28 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 - **Tài liệu liên quan & Lộ trình `v1.1`:**
   - Chi tiết đầy đủ trong [`eval/reports/final.md`](../eval/reports/final.md), [`eval/reports/api_vs_local.md`](../eval/reports/api_vs_local.md) và kịch bản quay video [`docs/demo-script.md`](demo-script.md).
   - Mốc **`v1.1`** tập trung: (1) làm mới corpus 2025–2026 & cảnh báo độ tươi văn bản, (2) hạ trọng số/tách riêng báo cáo tự đánh giá CTĐT và `Sổ tay 2023` để tăng `Recall@5` nhóm `policy`, (3) bổ sung `OpenAICompatibleClient` thử nghiệm model GPU trên Colab Pro, (4) truyền output tool vào LLM-judge + chấm tay mở rộng, và (5) triển khai HTTPS công khai + Closed Beta `≥ 20` sinh viên (`split="beta"`).
+
+---
+
+# Phát triển `v1.1` — Cụm 1: `OpenAICompatibleClient` & Thử nghiệm `Qwen4-35B-A3B` trên Colab Pro `L4`
+
+## 19. Đối sánh 3 chiều `dev-60` (`Gemini` vs `Ollama CPU` vs `Colab Pro Qwen4-35B-A3B`)
+
+- **Hạ tầng adapter mới (0 gói phụ thuộc mới, 0 gói GPU trong `uv.lock`):**
+  - Bổ sung `OpenAICompatibleClient` dựa trên `httpx` (`src/ctut_rag/llm/openai_compat.py`), mở rộng `ToolCall.call_id`/`Message.tool_call_id` (giữ nguyên 100% mã băm SHA-256 cache JSONL cũ của Gemini/Ollama), lọc sạch `<think>...</think>` kể cả bị cắt từng ký tự qua SSE (`_ThinkTagStreamFilter`), tắt `follow_redirects=False`, chặn URL có userinfo/query/fragment, che đa secret + regex `Bearer` trước khi cắt log lỗi, và tích hợp vào `Settings`, `api/main.py`, `docker-compose.yml`, `eval/run_eval.py` (kèm chốt chặn chấm cùng họ `qwen`↔`qwen`, `gemini`↔`gemini` và resume lười).
+  - Chuẩn hóa notebook Colab Pro [`notebooks/colab_qwen4_35b_a3b_rag.ipynb`](../notebooks/colab_qwen4_35b_a3b_rag.ipynb) chạy đúng `llama.cpp` (`llama-server` bản CUDA `b13523`), truyền `LLAMA_API_KEY` qua biến môi trường (`--no-webui`, `--jinja`, `CTX_SIZE=16384`, `KV=q8_0`, `-n 2048`, `--reasoning off`, `--temp 0.2`, `--presence-penalty 1.5`), đã kiểm tra bảo mật tunnel (`GET /` → `404`, unauth `401`, auth `200`).
+- **Kết quả đối sánh 3 chiều trên `eval/contexts_compare_dev60.jsonl` (`n=60`, `Recall@5=70.83%`, `MRR=0.5587`, `0` câu `split="test"`):**
+
+| Chỉ số | `gemini/gemini-3.5-flash-lite` | `ollama/qwen2.5:7b-instruct` (CPU) | `openai_compat/qwen4-35b-a3b-ud-iq4_xs` (Colab Pro `L4`) |
+|---|---:|---:|---:|
+| Faithfulness tổng (`n=48`) | 56.25% *(judge `qwen4`: **77.08%**)* | 54.17% (`26/48`) | **83.33% (`40/48`)** |
+| Faithfulness tri thức (`n=32`) | 71.88% *(judge `qwen4`: **93.75%**)* | 68.75% (`22/32`) | **96.88% (`31/32`)** |
+| Trích dẫn `[n]` tri thức (`n=32`) | **100.0%** (`32/32`) | 53.1% (`17/32`) | **100.0%** (`32/32`) |
+| OOS kết hợp (cứng + mềm, `n=12`) | **100.0%** (`12/12`) | 91.7% (`11/12`) | **100.0%** (`12/12`) |
+| Tool Call tự động / Ngữ nghĩa (`n=12`) | **100% / 100%** | 75.0% / 50.0% | 58.3% / 58.3% *(8/12 nếu tính `calc-10`)* |
+| Rò rỉ `<think>` | 0/60 | 0/60 | **0/60** |
+| Latency `p50` / `p95` *(không so trực tiếp)* | `1.772s` / `11.267s` | `114.727s` / `171.009s` | `9.510s` / `17.231s` |
+
+- **Lưu ý phương pháp & kết luận:** *(1)* Không so trực tiếp độ trễ giữa Cloud API, **Self-hosted Open-weight LLM trên GPU đám mây Colab Pro** (`L4` `19,310/23,034 MiB`, ~`17.1` phút GPU, chưa có số CU/`$/CU` nên không quy đổi USD) qua Cloudflare Quick Tunnel, và CPU laptop. *(2)* Ở Task 15, `gemini` được chấm bởi `ollama/qwen2.5:7b-instruct` (khắt khe hơn), trong khi `ollama` và `qwen4` dùng chung judge `gemini/gemini-3.5-flash-lite`; khi chấm lại `answers_compare_gemini.jsonl` bằng `qwen4` (`108.9s`), Faithfulness tri thức của Gemini tăng từ `71.88%` lên **`93.75%`** (còn `calc` vẫn chỉ `25.0%` vì judge chưa thấy output tool).
+- **Quyết định kiến trúc:** Giữ **Gemini API** + endpoint tất định `/tools/*` cho phục vụ sinh viên 24/7 (không dùng Cloudflare Quick Tunnel làm production); dùng **`Qwen4-35B-A3B` trên Colab Pro `L4`** làm **LLM-judge nhanh**, đánh giá chéo, và demo GPU ngắn phiên. Chi tiết đầy đủ tại [`eval/reports/api_vs_colab_qwen4.md`](../eval/reports/api_vs_colab_qwen4.md).
+
