@@ -1,5 +1,6 @@
 "use client";
 
+import { getSourceFreshnessMeta } from "@/lib/sourceFreshness";
 import type { SourceItem } from "@/lib/types";
 
 interface SourceListProps {
@@ -28,6 +29,7 @@ export function SourceList({
             src.page !== null ? `Tr. ${src.page}` : null,
           ].filter(Boolean);
           const isActive = activeSourceIndex === idx;
+          const freshnessMeta = getSourceFreshnessMeta(src);
           return (
             <button
               key={`${src.doc_id}-${idx}`}
@@ -39,6 +41,11 @@ export function SourceList({
               onClick={(e) => onSelectSource(idx, e.currentTarget)}
             >
               <span className="source-badge">{src.cited ? `[${idx + 1}]` : "liên quan"}</span>
+              {freshnessMeta && (
+                <span className={`source-freshness source-freshness-${freshnessMeta.tone}`}>
+                  {freshnessMeta.chipLabel}
+                </span>
+              )}
               <span className="source-title">{src.title}</span>
               {locationParts.length > 0 && (
                 <span className="source-meta">{locationParts.join(" · ")}</span>

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CloseIcon, ExternalLinkIcon } from "@/components/Icons";
 import { isSafeHttpUrl } from "@/lib/api";
+import { getSourceFreshnessMeta } from "@/lib/sourceFreshness";
 import type { SourceItem } from "@/lib/types";
 
 interface CitationDrawerProps {
@@ -99,6 +100,8 @@ export function CitationDrawer({
     return null;
   }
 
+  const freshnessMeta = getSourceFreshnessMeta(activeSource);
+
   const drawerBody = (
     <div
       ref={dialogRef}
@@ -110,11 +113,18 @@ export function CitationDrawer({
     >
       <div className="modal-header">
         <div className="modal-heading-group">
-          <span
-            className={`source-badge ${activeSource.cited ? "badge-cited" : "badge-related"}`}
-          >
-            {activeSource.cited ? "Trích dẫn trực tiếp" : "Tài liệu liên quan"}
-          </span>
+          <div className="modal-badge-row">
+            <span
+              className={`source-badge ${activeSource.cited ? "badge-cited" : "badge-related"}`}
+            >
+              {activeSource.cited ? "Trích dẫn trực tiếp" : "Tài liệu liên quan"}
+            </span>
+            {freshnessMeta && (
+              <span className={`source-freshness source-freshness-${freshnessMeta.tone}`}>
+                {freshnessMeta.drawerLabel}
+              </span>
+            )}
+          </div>
           <h2 id="source-modal-title" className="modal-title">
             {activeSource.title}
           </h2>
@@ -150,7 +160,16 @@ export function CitationDrawer({
         <span className="meta-pill">Mã tài liệu: {activeSource.doc_id}</span>
         {activeSource.article && <span className="meta-pill">Mục: {activeSource.article}</span>}
         {activeSource.page !== null && <span className="meta-pill">Trang: {activeSource.page}</span>}
+        {freshnessMeta?.formattedDate && (
+          <span className="meta-pill">Ban hành: {freshnessMeta.formattedDate}</span>
+        )}
       </div>
+
+      {freshnessMeta?.supersededNotice && (
+        <div className="modal-superseded-note" role="note">
+          {freshnessMeta.supersededNotice}
+        </div>
+      )}
 
       <div className="modal-snippet">
         <p>{activeSource.snippet}</p>

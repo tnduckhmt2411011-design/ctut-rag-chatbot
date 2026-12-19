@@ -67,6 +67,9 @@ test("contrast_ratios_meet_wcag_aa_in_both_themes", async ({ page }) => {
     ["danger", "danger-bg"],
     ["pass", "pass-bg"],
     ["accent-ink", "accent-soft"],
+    ["primary", "info-bg"],
+    ["muted", "surface-alt"],
+    ["accent-ink", "warn-bg"],
   ];
 
   for (const scheme of ["light", "dark"] as const) {

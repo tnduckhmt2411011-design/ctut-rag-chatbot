@@ -316,6 +316,43 @@
   white-space: nowrap;
 }
 
+.source-freshness {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  padding: 2px var(--space-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.source-freshness-pass {
+  color: var(--color-pass);
+  background: var(--color-pass-bg);
+  border-color: var(--color-pass-border);
+}
+
+.source-freshness-info {
+  color: var(--color-primary);
+  background: var(--color-info-bg);
+  border-color: var(--color-info-border);
+}
+
+.source-freshness-neutral {
+  color: var(--color-muted);
+  background: var(--color-surface-alt);
+  border-color: var(--color-border-strong);
+}
+
+.source-freshness-warn {
+  color: var(--color-accent-ink);
+  background: var(--color-warn-bg);
+  border-color: var(--color-warn-border);
+}
+
 /* Message Actions & Feedback Panel */
 .msg-actions-wrap {
   margin-top: var(--space-2);
@@ -731,9 +768,16 @@
   }
 
   .source-chip {
+    flex-wrap: wrap;
+    border-radius: var(--radius-md);
+    row-gap: 4px;
     height: auto;
     min-height: 45px;
     padding: var(--space-2) var(--space-3);
+  }
+
+  .source-title {
+    flex: 1 1 120px;
   }
 
   .select-input.cohort-pill {

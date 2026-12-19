@@ -1544,4 +1544,161 @@ test("long_chat_thread_never_creates_outer_page_vertical_scroll", async ({ page 
   expect(calcStats.regionScrolled).toBeGreaterThan(0);
 });
 
+test("source_freshness_badges_superseded_notice_legacy_storage_and_mobile_wrap", async ({ page }) => {
+  const supersededNotice =
+    "Tài liệu tham khảo cũ — nhà trường đã ban hành văn bản cập nhật mới hơn.";
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.route("**/chat/stream", async (route) => {
+    await route.fulfill({
+      status: 200,
+      headers: { "content-type": "text/event-stream; charset=utf-8" },
+      body: buildSseBody([
+        { event: "token", data: { text: "Tổng hợp từ 4 tài liệu [1][2][3][4]." } },
+        {
+          event: "sources",
+          data: {
+            sources: [
+              {
+                doc_id: "qd-336",
+                title: "Quy chế đào tạo trình độ đại học CTUT",
+                article: "Điều 9",
+                page: 10,
+                source_url: "https://ctuet.edu.vn/qd-336.pdf",
+                snippet: "Văn bản hiện hành năm 2026.",
+                cited: true,
+                issued_date: "2026-07-09",
+                doc_tier: "primary",
+                freshness: "current",
+                superseded_by: null,
+              },
+              {
+                doc_id: "st-2026",
+                title: "Sổ tay sinh viên khóa 2026",
+                article: "Mục 2",
+                page: 4,
+                source_url: "https://ctuet.edu.vn/st-2026.pdf",
+                snippet: "Hướng dẫn học vụ dành cho tân sinh viên.",
+                cited: true,
+                issued_date: "2026-08-15",
+                doc_tier: "handbook",
+                freshness: "handbook",
+                superseded_by: null,
+              },
+              {
+                doc_id: "bc-2025",
+                title: "Báo cáo thường niên 2025",
+                article: "Phần I",
+                page: 12,
+                source_url: "https://ctuet.edu.vn/bc-2025.pdf",
+                snippet: "Số liệu tham khảo năm 2025.",
+                cited: true,
+                issued_date: "2025-05-20",
+                doc_tier: "report",
+                freshness: "reference",
+                superseded_by: null,
+              },
+              {
+                doc_id: "qd-old",
+                title: "Quy định học vụ bản cũ đã được thay thế",
+                article: "Điều 3",
+                page: 2,
+                source_url: "https://ctuet.edu.vn/qd-old.pdf",
+                snippet: "Nội dung từ văn bản cũ.",
+                cited: true,
+                issued_date: "2025-03-10",
+                doc_tier: "primary",
+                freshness: "aging",
+                superseded_by: "qd-336",
+              },
+            ],
+          },
+        },
+        {
+          event: "done",
+          data: { session_id: "sess-fresh", message_id: "msg-fresh", refused: false },
+        },
+      ]),
+    });
+  });
+
+  await page.goto("/");
+  await page.getByLabel("Câu hỏi của bạn").fill("Tình trạng hiệu lực tài liệu?");
+  await page.getByRole("button", { name: "Gửi câu hỏi" }).click();
+
+  await expect(page.locator(".source-chip")).toHaveCount(4);
+  await expect(page.locator(".source-freshness-pass")).toHaveText("Hiện hành 2026");
+  await expect(page.locator(".source-freshness-info")).toHaveText("Sổ tay 2026");
+  await expect(page.locator(".source-freshness-neutral")).toHaveText("Báo cáo 2025");
+  await expect(page.locator(".source-freshness-warn")).toHaveText("Bản cũ 2025");
+
+  await page.getByRole("button", { name: /Quy định học vụ bản cũ/ }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator(".source-freshness-warn")).toHaveText("Tham khảo cũ (2025)");
+  await expect(dialog).toContainText("Ban hành: 10/03/2025");
+  await expect(dialog.getByRole("note")).toHaveText(supersededNotice);
+
+  await dialog.getByRole("button", { name: "Nguồn [1]" }).click();
+  await expect(dialog.locator(".source-freshness-pass")).toHaveText("Hiện hành (2026)");
+  await expect(dialog).toContainText("Ban hành: 09/07/2026");
+  await expect(dialog.getByRole("note")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Đóng" }).click();
+  await expect(dialog).toBeHidden();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const mobileMetrics = await page.evaluate(() => {
+    const chips = Array.from(document.querySelectorAll<HTMLElement>(".source-chip"));
+    return {
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      chipHeights: chips.map((el) => el.getBoundingClientRect().height),
+      titleWidths: chips.map((el) => el.querySelector<HTMLElement>(".source-title")?.getBoundingClientRect().width ?? 0),
+    };
+  });
+  expect(mobileMetrics.overflow).toBe(false);
+  expect(mobileMetrics.chipHeights).toHaveLength(4);
+  for (const h of mobileMetrics.chipHeights) {
+    expect(h).toBeGreaterThanOrEqual(45);
+  }
+  for (const w of mobileMetrics.titleWidths) {
+    expect(w).toBeGreaterThan(0);
+  }
+
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.evaluate(() => {
+    const legacy = [
+      {
+        id: "c-legacy",
+        title: "Hội thoại cũ không có freshness",
+        sessionId: "sess-legacy",
+        updatedAt: Date.now() + 1000,
+        messages: [
+          { id: "u-legacy", role: "user", content: "Câu hỏi cũ?", sources: [] },
+          {
+            id: "a-legacy",
+            role: "assistant",
+            content: "Trả lời cũ [1].",
+            sources: [
+              {
+                doc_id: "legacy-1",
+                title: "Tài liệu lưu trữ cũ",
+                article: "Điều 1",
+                page: 1,
+                source_url: null,
+                snippet: "Không có trường freshness.",
+                cited: true,
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    sessionStorage.setItem("ctut.conversations.v1", JSON.stringify(legacy));
+  });
+  await page.reload();
+  await page.locator(".recent-item", { hasText: "Hội thoại cũ không có freshness" }).click();
+  await expect(page.getByRole("button", { name: /Tài liệu lưu trữ cũ/ })).toBeVisible();
+  await expect(page.locator(".source-freshness")).toHaveCount(0);
+});
+
 
