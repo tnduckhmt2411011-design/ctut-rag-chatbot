@@ -1,7 +1,7 @@
 from datetime import date
-from typing import Any
+from typing import Any, cast
 
-from ctut_rag.ingest.models import Chunk
+from ctut_rag.ingest.models import VALID_DOC_TIERS, Chunk, DocTier, infer_doc_tier
 
 
 def _require_str(record: dict[str, Any], key: str) -> str:
@@ -51,6 +51,24 @@ def _parse_optional_date(record: dict[str, Any], key: str) -> date | None:
     return date.fromisoformat(value)
 
 
+def _parse_doc_tier(
+    record: dict[str, Any],
+    doc_id: str,
+    title: str,
+    doc_type: str | None,
+) -> DocTier:
+    value = record.get("doc_tier")
+    if value is None:
+        return infer_doc_tier(doc_id, title, doc_type)
+    if not isinstance(value, str):
+        raise ValueError(f"Field 'doc_tier' must be str or null, got {type(value).__name__}")
+    normalized = value.strip().lower()
+    if normalized not in VALID_DOC_TIERS:
+        allowed = ", ".join(sorted(VALID_DOC_TIERS))
+        raise ValueError(f"Field 'doc_tier' must be one of [{allowed}], got {value!r}")
+    return cast(DocTier, normalized)
+
+
 def chunk_to_record(chunk: Chunk) -> dict[str, Any]:
     """Serialize a Chunk into a JSON/Qdrant-compatible mapping preserving all schema fields."""
     return {
@@ -65,16 +83,22 @@ def chunk_to_record(chunk: Chunk) -> dict[str, Any]:
         "source_url": chunk.source_url,
         "cohort_from": chunk.cohort_from,
         "cohort_to": chunk.cohort_to,
+        "doc_type": chunk.doc_type,
+        "doc_tier": chunk.doc_tier,
+        "superseded_by": chunk.superseded_by,
     }
 
 
 def record_to_chunk(record: dict[str, Any]) -> Chunk:
     """Deserialize and validate a mapping back into a Chunk instance."""
+    doc_id = _require_str(record, "doc_id")
+    title = _require_str(record, "title")
+    doc_type = _optional_str(record, "doc_type")
     return Chunk(
         id=_require_str(record, "id"),
-        doc_id=_require_str(record, "doc_id"),
+        doc_id=doc_id,
         text=_require_str(record, "text"),
-        title=_require_str(record, "title"),
+        title=title,
         article=_optional_str(record, "article"),
         page=_optional_int(record, "page"),
         effective=_parse_bool(record, "effective", default=True),
@@ -82,4 +106,7 @@ def record_to_chunk(record: dict[str, Any]) -> Chunk:
         source_url=_optional_str(record, "source_url"),
         cohort_from=_optional_int(record, "cohort_from"),
         cohort_to=_optional_int(record, "cohort_to"),
+        doc_type=doc_type,
+        doc_tier=_parse_doc_tier(record, doc_id, title, doc_type),
+        superseded_by=_optional_str(record, "superseded_by"),
     )

@@ -452,3 +452,35 @@ def test_oversized_table_header_splits_within_max_tokens() -> None:
     joined = " ".join(c.text for c in chunks)
     assert "Sứ mạng" in joined
     assert "CTUT." in joined
+
+
+def test_chunker_copies_doc_type_tier_and_superseded_by() -> None:
+    doc = Document(
+        doc_id="qc-st-2023",
+        title="Sổ tay sinh viên 2023",
+        doc_type="quy_che_dao_tao",
+        source_url="https://ctuet.edu.vn/st2023.pdf",
+        issued_date=date(2023, 4, 26),
+        effective=False,
+        path="data/raw/st2023.pdf",
+        cohort_from=2023,
+        cohort_to=2025,
+        doc_tier="handbook",
+        superseded_by="qc-st-2026",
+        source_note="Superseded in manifest only",
+    )
+    pages = [
+        ParsedPage(
+            page=1,
+            text="Điều 1. Giới thiệu\nNội dung một.\nĐiều 2. Học vụ\nNội dung hai.",
+        )
+    ]
+
+    chunks = chunk_document(doc, pages, max_tokens=200, overlap_tokens=20)
+
+    assert len(chunks) >= 2
+    for chunk in chunks:
+        assert chunk.doc_type == "quy_che_dao_tao"
+        assert chunk.doc_tier == "handbook"
+        assert chunk.superseded_by == "qc-st-2026"
+        assert not hasattr(chunk, "source_note")

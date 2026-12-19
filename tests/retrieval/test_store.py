@@ -209,3 +209,19 @@ def test_store_exact_cohort_boundaries_and_effective_combination() -> None:
             h.chunk.doc_id
             for h in store.search([1.0, 0.0], only_effective=False, cohort=2024)
         } == {"bounded-eff", "bounded-ineff", "all-eff"}
+
+
+def test_vector_store_sample_payload() -> None:
+    with VectorStore(":memory:") as store:
+        assert store.sample_payload() is None
+
+        chunk = _chunk("s1:0", "s1")
+        store.upsert([chunk], [[1.0, 0.0]])
+        sample = store.sample_payload()
+
+    assert isinstance(sample, dict)
+    assert "doc_type" in sample
+    assert "doc_tier" in sample
+    assert "superseded_by" in sample
+    assert sample["doc_tier"] == "primary"
+    assert sample["superseded_by"] is None

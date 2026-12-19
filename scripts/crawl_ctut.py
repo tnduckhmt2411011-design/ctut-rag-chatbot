@@ -431,6 +431,9 @@ _MANIFEST_FIELDS = (
     "path",
     "cohort_from",
     "cohort_to",
+    "doc_tier",
+    "superseded_by",
+    "source_note",
 )
 _META_DATE_KEYS = frozenset(
     {
@@ -848,6 +851,9 @@ def write_manifest_csv(docs: list[Document], path: Path) -> None:
                     "path": doc.path.replace("\\", "/"),
                     "cohort_from": "" if doc.cohort_from is None else str(doc.cohort_from),
                     "cohort_to": "" if doc.cohort_to is None else str(doc.cohort_to),
+                    "doc_tier": doc.doc_tier,
+                    "superseded_by": doc.superseded_by or "",
+                    "source_note": doc.source_note or "",
                 }
             )
 

@@ -2,8 +2,9 @@ import csv
 from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
+from typing import cast
 
-from ctut_rag.ingest.models import Document
+from ctut_rag.ingest.models import VALID_DOC_TIERS, DocTier, Document, infer_doc_tier
 
 REQUIRED_COLUMNS = (
     "doc_id",
@@ -89,6 +90,29 @@ def _is_blank_row(row: dict[str | None, str | list[str] | None]) -> bool:
     return True
 
 
+def _parse_optional_str(raw: object) -> str | None:
+    cleaned = raw.strip() if isinstance(raw, str) else ""
+    return cleaned or None
+
+
+def _parse_doc_tier(
+    raw: object,
+    doc_id: str,
+    title: str,
+    doc_type: str,
+    row_num: int,
+) -> DocTier:
+    cleaned = raw.strip().lower() if isinstance(raw, str) else ""
+    if not cleaned:
+        return infer_doc_tier(doc_id, title, doc_type)
+    if cleaned not in VALID_DOC_TIERS:
+        allowed = ", ".join(sorted(VALID_DOC_TIERS))
+        raise ManifestError(
+            f"Row {row_num}: invalid doc_tier '{raw}' (expected one of: {allowed})"
+        )
+    return cast(DocTier, cleaned)
+
+
 def _parse_row(
     row: dict[str | None, str | list[str] | None],
     row_num: int,
@@ -99,16 +123,22 @@ def _parse_row(
         raise ManifestError(f"Row {row_num}: duplicate doc_id '{doc_id}'")
     seen_ids.add(doc_id)
 
+    title = _require_non_empty(row, "title", row_num)
+    doc_type = _require_non_empty(row, "doc_type", row_num)
+
     return Document(
         doc_id=doc_id,
-        title=_require_non_empty(row, "title", row_num),
-        doc_type=_require_non_empty(row, "doc_type", row_num),
+        title=title,
+        doc_type=doc_type,
         source_url=_require_non_empty(row, "source_url", row_num),
         issued_date=_parse_optional_date(row.get("issued_date"), "issued_date", row_num),
         effective=_parse_bool(row.get("effective"), "effective", row_num),
         path=_require_non_empty(row, "path", row_num).replace("\\", "/"),
         cohort_from=_parse_optional_int(row.get("cohort_from"), "cohort_from", row_num),
         cohort_to=_parse_optional_int(row.get("cohort_to"), "cohort_to", row_num),
+        doc_tier=_parse_doc_tier(row.get("doc_tier"), doc_id, title, doc_type, row_num),
+        superseded_by=_parse_optional_str(row.get("superseded_by")),
+        source_note=_parse_optional_str(row.get("source_note")),
     )
 
 
