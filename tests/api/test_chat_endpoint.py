@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from ctut_rag.api.main import create_app, get_pipeline
+from ctut_rag.api.main import _to_source_responses, create_app, get_pipeline
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import RagPipeline
-from ctut_rag.ingest.models import Chunk
+from ctut_rag.ingest.models import Chunk, DocTier
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolSpec
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 
@@ -22,6 +22,10 @@ def _sample_chunk(
     article: str | None = "Điều 10",
     page: int | None = 14,
     text: str = "Điều 10: Sinh viên có GPA từ 3.60 trở lên đạt loại Xuất sắc.",
+    *,
+    doc_type: str | None = None,
+    doc_tier: DocTier = "primary",
+    superseded_by: str | None = None,
 ) -> RetrievedChunk:
     return RetrievedChunk(
         chunk=Chunk(
@@ -36,6 +40,9 @@ def _sample_chunk(
             source_url=f"https://ctuet.edu.vn/{doc_id}.pdf",
             cohort_from=2025,
             cohort_to=None,
+            doc_type=doc_type,
+            doc_tier=doc_tier,
+            superseded_by=superseded_by,
         ),
         score=0.91,
     )
@@ -93,7 +100,7 @@ class FakeLLM:
 
 def test_chat_endpoint_returns_schema() -> None:
     chunks = [
-        _sample_chunk(),
+        _sample_chunk(doc_type="quy_che"),
         _sample_chunk(
             chunk_id="hd-2025:0",
             doc_id="hd-2025",
@@ -101,6 +108,9 @@ def test_chat_endpoint_returns_schema() -> None:
             article="Điều 3",
             page=5,
             text="Điều 3: Mức khen thưởng cuối năm học.",
+            doc_type="huong_dan",
+            doc_tier="handbook",
+            superseded_by="hd-2026",
         ),
     ]
     retriever = FakeRetriever(chunks)
@@ -133,15 +143,49 @@ def test_chat_endpoint_returns_schema() -> None:
             "source_url",
             "snippet",
             "cited",
+            "issued_date",
+            "doc_type",
+            "doc_tier",
+            "freshness",
+            "superseded_by",
         }
     assert body["sources"][0]["doc_id"] == "qc-2025"
     assert body["sources"][0]["cited"] is False
+    assert body["sources"][0]["issued_date"] == "2025-04-03"
+    assert body["sources"][0]["doc_type"] == "quy_che"
+    assert body["sources"][0]["doc_tier"] == "primary"
+    assert body["sources"][0]["freshness"] == "current"
+    assert body["sources"][0]["superseded_by"] is None
     assert body["sources"][1]["doc_id"] == "hd-2025"
     assert body["sources"][1]["article"] == "Điều 3"
     assert body["sources"][1]["page"] == 5
     assert body["sources"][1]["cited"] is True
+    assert body["sources"][1]["doc_type"] == "huong_dan"
+    assert body["sources"][1]["doc_tier"] == "handbook"
+    assert body["sources"][1]["freshness"] == "aging"
+    assert body["sources"][1]["superseded_by"] == "hd-2026"
     assert retriever.calls == [("Mức khen thưởng được xét khi nào?", 5, 2025)]
     assert [m.role for m in llm.calls[0]] == ["system", "user"]
+
+
+def test_to_source_responses_legacy_object_defaults() -> None:
+    legacy = SimpleNamespace(
+        doc_id="legacy-doc",
+        title="Tài liệu cũ",
+        article="Điều 1",
+        page=2,
+        source_url="https://ctuet.edu.vn/legacy.pdf",
+        snippet="Nội dung.",
+        cited=True,
+    )
+    responses = _to_source_responses([legacy])
+    assert len(responses) == 1
+    item = responses[0]
+    assert item.issued_date is None
+    assert item.doc_type is None
+    assert item.doc_tier == "primary"
+    assert item.freshness == "current"
+    assert item.superseded_by is None
 
 
 def test_chat_endpoint_rejects_empty_question() -> None:

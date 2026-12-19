@@ -19,7 +19,7 @@ from ctut_rag.generation.guardrails import (
 )
 from ctut_rag.generation.prompts import REFUSAL_TEXT, build_messages
 from ctut_rag.generation.rewrite import expand_abbreviations, rewrite_query
-from ctut_rag.ingest.models import Chunk
+from ctut_rag.ingest.models import Chunk, DocTier, FreshnessTag, compute_freshness
 from ctut_rag.llm.base import (
     LLMClient,
     LLMError,
@@ -115,6 +115,11 @@ class Source:
     source_url: str | None
     snippet: str
     cited: bool
+    issued_date: str | None = None
+    doc_type: str | None = None
+    doc_tier: DocTier = "primary"
+    freshness: FreshnessTag = "current"
+    superseded_by: str | None = None
 
 
 @dataclass(slots=True)
@@ -229,6 +234,11 @@ def _chunk_to_source(chunk: Chunk, *, cited: bool) -> Source:
         source_url=chunk.source_url,
         snippet=_make_snippet(chunk.text, title=chunk.title),
         cited=cited,
+        issued_date=chunk.issued_date.isoformat() if chunk.issued_date is not None else None,
+        doc_type=chunk.doc_type,
+        doc_tier=chunk.doc_tier,
+        freshness=compute_freshness(chunk.doc_tier, chunk.issued_date, chunk.superseded_by),
+        superseded_by=chunk.superseded_by,
     )
 
 

@@ -212,6 +212,11 @@ def _to_source_responses(sources: Sequence[Any]) -> list[SourceResponse]:
             source_url=src.source_url,
             snippet=src.snippet,
             cited=src.cited,
+            issued_date=getattr(src, "issued_date", None),
+            doc_type=getattr(src, "doc_type", None),
+            doc_tier=getattr(src, "doc_tier", "primary"),
+            freshness=getattr(src, "freshness", "current"),
+            superseded_by=getattr(src, "superseded_by", None),
         )
         for src in sources
     ]

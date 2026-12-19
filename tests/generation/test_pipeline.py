@@ -655,3 +655,94 @@ def test_format_chunk_block_metadata_tags() -> None:
         "Lưu ý: Văn bản tham khảo cũ (đã có bản cập nhật mới hơn)\n"
         "Nội dung chính"
     )
+
+
+def test_chunk_to_source_populates_freshness_fields() -> None:
+    chunks = [
+        RetrievedChunk(
+            chunk=Chunk(
+                id="cur:0",
+                doc_id="qc-2025",
+                text="Quy chế hiện hành 2025.",
+                title="Quy chế đào tạo 2025",
+                article="Điều 1",
+                page=1,
+                effective=True,
+                issued_date=date(2025, 4, 3),
+                source_url="https://ctuet.edu.vn/qc-2025.pdf",
+                doc_type="quy_che",
+                doc_tier="primary",
+                superseded_by=None,
+            ),
+            score=0.95,
+        ),
+        RetrievedChunk(
+            chunk=Chunk(
+                id="old:0",
+                doc_id="qc-2021",
+                text="Quy chế cũ đã thay thế.",
+                title="Quy chế đào tạo 2021",
+                article="Điều 2",
+                page=2,
+                effective=True,
+                issued_date=date(2021, 9, 1),
+                source_url="https://ctuet.edu.vn/qc-2021.pdf",
+                doc_type="quy_che",
+                doc_tier="primary",
+                superseded_by="qc-2025",
+            ),
+            score=0.90,
+        ),
+        RetrievedChunk(
+            chunk=Chunk(
+                id="hb:0",
+                doc_id="so-tay-2024",
+                text="Sổ tay sinh viên.",
+                title="Sổ tay sinh viên 2024",
+                article=None,
+                page=5,
+                effective=True,
+                issued_date=None,
+                source_url="https://ctuet.edu.vn/so-tay.pdf",
+                doc_type="so_tay",
+                doc_tier="handbook",
+                superseded_by=None,
+            ),
+            score=0.88,
+        ),
+        RetrievedChunk(
+            chunk=Chunk(
+                id="rep:0",
+                doc_id="bc-2025",
+                text="Báo cáo tự đánh giá.",
+                title="Báo cáo tự đánh giá 2025",
+                article=None,
+                page=9,
+                effective=True,
+                issued_date=date(2025, 1, 15),
+                source_url="https://ctuet.edu.vn/bc.pdf",
+                doc_type="bao_cao",
+                doc_tier="report",
+                superseded_by=None,
+            ),
+            score=0.85,
+        ),
+    ]
+    pipeline = RagPipeline(
+        retriever=FakeRetriever(chunks),
+        llm=FakeLLM(reply="Theo quy chế [1]."),
+        min_score=0.50,
+        top_k=5,
+    )
+
+    answer = pipeline.answer("Quy chế đào tạo hiện hành?")
+
+    def _source_tuple(src: Source) -> tuple[str | None, str | None, str, str, str | None]:
+        return (src.issued_date, src.doc_type, src.doc_tier, src.freshness, src.superseded_by)
+
+    assert len(answer.sources) == 4
+    s_cur, s_old, s_hb, s_rep = answer.sources
+    assert _source_tuple(s_cur) == ("2025-04-03", "quy_che", "primary", "current", None)
+    assert _source_tuple(s_old) == ("2021-09-01", "quy_che", "primary", "aging", "qc-2025")
+    assert _source_tuple(s_hb) == (None, "so_tay", "handbook", "handbook", None)
+    assert _source_tuple(s_rep) == ("2025-01-15", "bao_cao", "report", "reference", None)
