@@ -18,6 +18,7 @@ from ctut_rag.llm import (
     ToolSpec,
     make_client,
 )
+from ctut_rag.llm.base import build_http_client, sanitize_error_detail, validate_http_url
 
 SHARED_TOOL_SCHEMA = {
     "type": "object",
@@ -1384,3 +1385,75 @@ def test_gemini_stream_retries_pretoken_transport_error_but_not_midstream() -> N
 
     assert stream_local_attempts == 1
     assert stream_local_sleeps == []
+
+
+def test_sanitize_error_detail_redacts_bearer_and_multiple_secrets_longest_first() -> None:
+    raw = "err Authorization: Bearer " + ("x" * 20) + " key=sk-short-plus-long key=sk-short"
+    out = sanitize_error_detail(
+        raw,
+        secret="sk-short",
+        secrets=["sk-short-plus-long", None, ""],
+        max_len=45,
+    )
+    assert "x" * 10 not in out
+    assert "Bearer [REDACTED]" in out
+    assert "sk-short-plus-long" not in out
+    assert "sk-short" not in out
+    assert "-plus-long" not in out
+
+    # Case without `secret` (e.g. pipeline.py:365) and lowercase bearer before max_len truncation
+    out_no_secret = sanitize_error_detail("header: bearer " + ("y" * 50) + " tail", max_len=35)
+    assert "Bearer [REDACTED]" in out_no_secret
+    assert "y" * 10 not in out_no_secret
+
+    # Longest-first replacement even when full output fits within max_len
+    out_full = sanitize_error_detail(
+        "a=sk-short-plus-long b=sk-short bearer tok-123",
+        secret="sk-short",
+        secrets=["sk-short-plus-long"],
+        max_len=200,
+    )
+    assert out_full == "a=[REDACTED] b=[REDACTED] Bearer [REDACTED]"
+
+
+def test_validate_http_url_forbids_credentials_and_query() -> None:
+    cleaned = validate_http_url(
+        "https://demo.trycloudflare.com/v1/",
+        forbid_credentials_or_query=True,
+    )
+    assert cleaned == "https://demo.trycloudflare.com/v1"
+    for bad_url in [
+        "https://u:p@host.example/v1",
+        "https://host.example/v1?api_key=abc",
+        "https://host.example/v1#frag",
+        "https://@host.example/v1",
+        "https://host.example/v1?",
+    ]:
+        with pytest.raises(ValueError):
+            validate_http_url(bad_url, forbid_credentials_or_query=True)
+
+    # Default forbid_credentials_or_query=False preserves legacy behavior
+    assert validate_http_url("https://u:p@host.example/v1?api_key=abc/") == (
+        "https://u:p@host.example/v1?api_key=abc"
+    )
+
+
+def test_build_http_client_follow_redirects_default_false_and_override() -> None:
+    default_client, owns = build_http_client(timeout=5.0, transport=None, client=None)
+    try:
+        assert owns is True
+        assert default_client.follow_redirects is False
+    finally:
+        default_client.close()
+
+    redirect_client, owns_redirect = build_http_client(
+        timeout=5.0,
+        transport=None,
+        client=None,
+        follow_redirects=True,
+    )
+    try:
+        assert owns_redirect is True
+        assert redirect_client.follow_redirects is True
+    finally:
+        redirect_client.close()

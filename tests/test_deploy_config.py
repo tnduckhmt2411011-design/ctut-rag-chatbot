@@ -41,6 +41,14 @@ def test_dockerfiles_and_compose_meet_task16_requirements() -> None:
     assert "hf_cache:/home/appuser/.cache" in services["api"]["volumes"]
     assert "hf_cache" in compose["volumes"]
     assert services["web"]["depends_on"]["api"]["condition"] == "service_healthy"
+    assert {
+        "OPENAI_COMPAT_URL",
+        "OPENAI_COMPAT_API_KEY",
+        "OPENAI_COMPAT_MODEL",
+        "OPENAI_COMPAT_TEMPERATURE",
+        "OPENAI_COMPAT_MAX_TOKENS",
+        "OPENAI_COMPAT_TIMEOUT",
+    } <= set(services["api"]["environment"].keys())
 
 
 def test_ci_workflow_is_valid_yaml_and_runs_required_offline_checks() -> None:

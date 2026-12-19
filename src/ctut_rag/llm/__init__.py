@@ -10,6 +10,7 @@ from ctut_rag.llm.base import (
 )
 from ctut_rag.llm.gemini import GeminiClient
 from ctut_rag.llm.ollama import OllamaClient
+from ctut_rag.llm.openai_compat import OpenAICompatibleClient
 
 __all__ = [
     "GeminiClient",
@@ -18,6 +19,7 @@ __all__ = [
     "LLMResponse",
     "Message",
     "OllamaClient",
+    "OpenAICompatibleClient",
     "Role",
     "ToolCall",
     "ToolSpec",

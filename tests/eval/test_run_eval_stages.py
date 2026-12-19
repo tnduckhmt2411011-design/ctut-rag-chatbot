@@ -2043,3 +2043,246 @@ def test_score_cli_accepts_summary_out_flag() -> None:
         ]
     )
     assert args.summary_out == Path("s.json")
+
+
+def test_detect_backend_distinguishes_openai_compat_qwen_from_ollama() -> None:
+    from eval.run_eval import _detect_backend
+
+    assert _detect_backend("openai_compat/qwen4-35b-a3b-ud-iq4_xs") == "openai_compat"
+    assert _detect_backend("ollama/qwen2.5:7b-instruct") == "ollama"
+    assert _detect_backend("gemini/gemini-3.5-flash-lite") == "gemini"
+    assert _detect_backend("custom-model", "openai_compat") == "openai_compat"
+
+
+def test_eval_openai_compat_cross_family_guard_resume_and_lazy_judge_cache_parity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    from ctut_rag.config import Settings
+    from ctut_rag.llm.openai_compat import OpenAICompatibleClient
+    from eval.cache import CachingLLM
+    from eval.run_eval import _LazyJudgeClient, build_arg_parser
+
+    def _answer_row(
+        item_id: str,
+        generator: str,
+        backend: str,
+        *,
+        answer: str = "Điểm A+ là 4.0 [1].",
+        context: str = "Điều 8: Sinh viên đạt điểm chữ A+ quy đổi 4.0.",
+    ) -> dict[str, object]:
+        return {
+            "id": item_id,
+            "split": "dev",
+            "category": "policy",
+            "question": "Thang điểm A+?",
+            "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+            "should_refuse": False,
+            "refused": False,
+            "answer": answer,
+            "contexts": [context],
+            "retrieved_chunks": [],
+            "generator": generator,
+            "generator_backend": backend,
+            "top_k": 5,
+            "latency_s": 0.2,
+        }
+
+    # 1. Cross-family & same-base-model guards across different backends
+    cross_cases = (
+        (
+            "openai_compat",
+            "openai_compat/qwen4-35b-a3b-ud-iq4_xs",
+            "ollama",
+            "ollama/qwen2.5:7b-instruct",
+        ),
+        (
+            "gemini",
+            "gemini/gemini-3.5-flash-lite",
+            "openai_compat",
+            "openai_compat/gemini-2.5-flash",
+        ),
+        (
+            "openai_compat",
+            "openai_compat/custom-llama-8b",
+            "ollama",
+            "ollama/custom-llama-8b",
+        ),
+    )
+    for idx, (gen_backend, gen_model, judge_backend, judge_model) in enumerate(cross_cases):
+        ans_path = tmp_path / f"cross_{idx}.jsonl"
+        _write_jsonl(ans_path, [_answer_row("q1", gen_model, gen_backend)])
+        judge = FakeLLM(judge_model, replies=['{"faithful": true}'])
+        with pytest.raises(ValueError, match="chấm chéo|cùng họ|trùng tên model"):
+            run_score_stage(
+                ans_path,
+                tmp_path / f"cross_{idx}.md",
+                judge_backend=judge_backend,
+                judge_llm=judge,
+                settings=Settings(_env_file=None, gemini_api_key=None),
+            )
+        assert judge.calls == []
+
+    # 2. Mixed generators with same generator_backend must be rejected (no silent most_common)
+    mixed_gen_path = tmp_path / "mixed_gen.jsonl"
+    _write_jsonl(
+        mixed_gen_path,
+        [
+            _answer_row("q1", "openai_compat/model-a", "openai_compat"),
+            _answer_row("q2", "openai_compat/model-a", "openai_compat"),
+            _answer_row("q3", "openai_compat/model-b", "openai_compat"),
+        ],
+    )
+    judge_ok = FakeLLM("gemini/gemini-3.5-flash-lite", replies=['{"faithful": true}'])
+    with pytest.raises(ValueError, match="generator"):
+        run_score_stage(
+            mixed_gen_path,
+            tmp_path / "mixed_gen.md",
+            judge_backend="gemini",
+            judge_llm=judge_ok,
+            settings=Settings(_env_file=None, gemini_api_key=None),
+        )
+    assert judge_ok.calls == []
+
+    # 3. 100%-complete resume file with mismatched generator must fail without make_client()
+    ctx_path = tmp_path / "ctx_done.jsonl"
+    _write_jsonl(
+        ctx_path,
+        [
+            {
+                "id": "q1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Thang điểm A+?",
+                "history": [],
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "top_k": 5,
+                "retrieved_chunks": [],
+            }
+        ],
+    )
+    ans_done = tmp_path / "ans_done.jsonl"
+    _write_jsonl(
+        ans_done,
+        [_answer_row("q1", "openai_compat/old-model", "openai_compat")],
+    )
+
+    def _forbid_make_client(*args: object, **kwargs: object) -> object:
+        raise AssertionError("make_client must not be called on completed resume check")
+
+    monkeypatch.setattr("eval.run_eval.make_client", _forbid_make_client)
+    cfg_new_model = Settings(
+        _env_file=None,
+        gemini_api_key=None,
+        openai_compat_url=None,
+        openai_compat_model="new-model",
+    )
+    with pytest.raises(ValueError, match="generator"):
+        run_generate_stage(
+            ctx_path,
+            ans_done,
+            backend="openai_compat",
+            top_k=5,
+            llm=None,
+            settings=cfg_new_model,
+        )
+
+    # 4. _LazyJudgeClient blank model fail-fast, missing URL error, and cache parity
+    cfg_blank = Settings.model_construct(
+        openai_compat_url="http://localhost:8080",
+        openai_compat_api_key=None,
+        openai_compat_model="   ",
+        openai_compat_timeout=95.0,
+    )
+    with pytest.raises(LLMError):
+        _LazyJudgeClient("openai_compat", cfg_blank)
+
+    cfg_no_url = Settings(
+        _env_file=None,
+        gemini_api_key=None,
+        openai_compat_url=None,
+        openai_compat_model="qwen4-35b-a3b-ud-iq4_xs",
+    )
+    lazy_oc = _LazyJudgeClient("openai_compat", cfg_no_url)
+    assert lazy_oc.model_id == "openai_compat/qwen4-35b-a3b-ud-iq4_xs"
+    assert lazy_oc.cache_params == {"temperature": 0.0, "max_tokens": 64}
+    assert _LazyJudgeClient("ollama", cfg_no_url).cache_params is None
+    assert _LazyJudgeClient("gemini", cfg_no_url).cache_params is None
+    with pytest.raises(LLMError):
+        lazy_oc._get_inner()
+
+    cache_path = tmp_path / "judge_openai_compat_cache.jsonl"
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            json={
+                "model": "qwen4-35b-a3b-ud-iq4_xs",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"faithful": true}'},
+                    }
+                ],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+    )
+    with OpenAICompatibleClient(
+        base_url="http://localhost:8080",
+        model="qwen4-35b-a3b-ud-iq4_xs",
+        temperature=0.0,
+        max_tokens=64,
+        transport=transport,
+    ) as pre_judge:
+        with CachingLLM(pre_judge, cache_path) as pre_cached:
+            assert (
+                judge_faithfulness(
+                    "Điểm A+ là 4.0 [1].",
+                    ["Điều 8: Sinh viên đạt điểm chữ A+ quy đổi 4.0."],
+                    pre_cached,
+                )
+                is True
+            )
+
+    def _forbid_oc_client(*args: object, **kwargs: object) -> object:
+        raise AssertionError("OpenAICompatibleClient must not be constructed on 100% cache hit")
+
+    monkeypatch.setattr("eval.run_eval.OpenAICompatibleClient", _forbid_oc_client)
+    ans_gemini = tmp_path / "answers_gemini_for_oc_judge.jsonl"
+    _write_jsonl(
+        ans_gemini,
+        [_answer_row("q1", "gemini/gemini-3.5-flash-lite", "gemini")],
+    )
+    score_res = run_score_stage(
+        ans_gemini,
+        tmp_path / "report_oc_judge.md",
+        judge_backend="openai_compat",
+        cache_path=cache_path,
+        settings=cfg_no_url,
+    )
+    assert score_res["faithfulness"] == pytest.approx(1.0)
+    assert "openai_compat/qwen4-35b-a3b-ud-iq4_xs" in (
+        tmp_path / "report_oc_judge.md"
+    ).read_text(encoding="utf-8")
+
+    # 5. CLI parser accepts openai_compat for --backend, --judge, --rewrite-backend
+    args = build_arg_parser().parse_args(
+        [
+            "--stage",
+            "generate",
+            "--out",
+            "out.jsonl",
+            "--backend",
+            "openai_compat",
+            "--judge",
+            "openai_compat",
+            "--rewrite-backend",
+            "openai_compat",
+        ]
+    )
+    assert args.backend == "openai_compat"
+    assert args.judge == "openai_compat"
+    assert args.rewrite_backend == "openai_compat"

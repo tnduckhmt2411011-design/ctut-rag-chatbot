@@ -670,3 +670,55 @@ def test_chat_logs_sanitized_llm_error_diagnostic(caplog: pytest.LogCaptureFixtu
     assert secret not in caplog.text
     assert "sv@ctuet.edu.vn" not in caplog.text
     assert "2311005" not in caplog.text
+
+
+def test_chat_logs_redact_openai_compat_api_key_and_bearer_token(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    cfg = Settings(
+        _env_file=None,
+        gemini_api_key="AIza-GEM-111",
+        openai_compat_api_key="oc-secret-222222",
+    )
+    retriever = FakeRetriever([_sample_chunk()])
+    llm = FakeLLM(
+        error=LLMError(
+            "fail oc-secret-222222 AIza-GEM-111 Authorization: Bearer tok-leak-333",
+            status_code=503,
+        )
+    )
+    pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
+    app = create_app(pipeline=pipeline, settings=cfg)
+
+    with caplog.at_level(logging.WARNING, logger="ctut_rag.api.main"):
+        with TestClient(app) as client:
+            response = client.post("/chat", json={"question": "Học phí học kỳ này?"})
+
+    assert response.status_code == 503
+    assert "oc-secret-222222" not in caplog.text
+    assert "AIza-GEM-111" not in caplog.text
+    assert "tok-leak-333" not in caplog.text
+
+
+def test_create_app_default_settings_do_not_inherit_host_openai_compat_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_COMPAT_API_KEY", "host-secret-999")
+    captured_kwargs: list[dict[str, object]] = []
+    real_settings = Settings
+
+    def _spy_settings(*args: object, **kwargs: object) -> Settings:
+        captured_kwargs.append(dict(kwargs))
+        return real_settings(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("ctut_rag.api.main.Settings", _spy_settings)
+
+    retriever = FakeRetriever([_sample_chunk()])
+    llm = FakeLLM()
+    pipeline = RagPipeline(retriever=retriever, llm=llm, min_score=0.80, top_k=5)
+    app = create_app(pipeline=pipeline)
+
+    assert captured_kwargs
+    assert "openai_compat_api_key" in captured_kwargs[0]
+    assert captured_kwargs[0]["openai_compat_api_key"] is None
+    assert app.state.runtime_settings.openai_compat_api_key is None

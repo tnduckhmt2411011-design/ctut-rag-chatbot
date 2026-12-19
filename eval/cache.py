@@ -2,27 +2,42 @@ import hashlib
 import json
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Any
 
 from ctut_rag.llm.base import LLMClient, LLMResponse, Message, ToolCall, ToolSpec
 
 
+def _clean_call_id(value: Any) -> str | None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped:
+            return stripped
+    return None
+
+
+def _serialize_tool_call(tc: ToolCall) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "name": tc.name,
+        "arguments": tc.arguments,
+        "thought_signature": tc.thought_signature,
+    }
+    if tc.call_id is not None:
+        data["call_id"] = tc.call_id
+    return data
+
+
 def _serialize_message(msg: Message) -> dict[str, Any]:
-    return {
+    data: dict[str, Any] = {
         "role": msg.role,
         "content": msg.content,
         "name": msg.name,
-        "tool_calls": [
-            {
-                "name": tc.name,
-                "arguments": tc.arguments,
-                "thought_signature": tc.thought_signature,
-            }
-            for tc in msg.tool_calls
-        ],
+        "tool_calls": [_serialize_tool_call(tc) for tc in msg.tool_calls],
     }
+    if msg.tool_call_id is not None:
+        data["tool_call_id"] = msg.tool_call_id
+    return data
 
 
 def _serialize_tool(spec: ToolSpec) -> dict[str, Any]:
@@ -36,14 +51,7 @@ def _serialize_tool(spec: ToolSpec) -> dict[str, Any]:
 def _serialize_response(resp: LLMResponse) -> dict[str, Any]:
     return {
         "text": resp.text,
-        "tool_calls": [
-            {
-                "name": tc.name,
-                "arguments": tc.arguments,
-                "thought_signature": tc.thought_signature,
-            }
-            for tc in resp.tool_calls
-        ],
+        "tool_calls": [_serialize_tool_call(tc) for tc in resp.tool_calls],
         "latency_s": resp.latency_s,
         "input_tokens": resp.input_tokens,
         "output_tokens": resp.output_tokens,
@@ -59,6 +67,7 @@ def _deserialize_response(data: dict[str, Any]) -> LLMResponse:
             name=str(tc["name"]),
             arguments=dict(tc.get("arguments") or {}),
             thought_signature=tc.get("thought_signature"),
+            call_id=_clean_call_id(tc.get("call_id")),
         )
         for tc in raw_calls
     ]
@@ -134,11 +143,14 @@ class CachingLLM:
         tools: list[ToolSpec] | None = None,
     ) -> str:
         """Compute deterministic SHA-256 cache key from model_id, messages, and tools."""
-        payload = {
+        payload: dict[str, Any] = {
             "model_id": self.inner.model_id,
             "messages": [_serialize_message(m) for m in messages],
             "tools": [_serialize_tool(t) for t in tools] if tools else [],
         }
+        cache_params = getattr(self.inner, "cache_params", None)
+        if isinstance(cache_params, Mapping) and cache_params:
+            payload["cache_params"] = dict(cache_params)
         canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

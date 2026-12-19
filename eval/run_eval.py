@@ -4,7 +4,6 @@ import json
 import math
 import subprocess
 import time
-from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from pathlib import Path
@@ -17,6 +16,7 @@ from ctut_rag.generation.rewrite import expand_abbreviations, load_abbreviations
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import (
     LLMClient,
+    LLMError,
     LLMResponse,
     Message,
     ToolCall,
@@ -24,6 +24,7 @@ from ctut_rag.llm.base import (
     make_client,
 )
 from ctut_rag.llm.ollama import OllamaClient
+from ctut_rag.llm.openai_compat import OpenAICompatibleClient
 from ctut_rag.retrieval._serde import chunk_to_record, record_to_chunk
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
@@ -48,6 +49,7 @@ from eval.metrics import (
 
 _VALID_SPLITS = frozenset({"dev", "test", "beta"})
 _VALID_CATEGORIES = frozenset({"policy", "procedure", "calc", "out_of_scope", "multi_turn"})
+_VALID_BACKENDS = ("gemini", "ollama", "openai_compat")
 _DEFAULT_CHUNK_MAX_TOKENS = 300
 _MAX_HYBRID_RRF_SCORE = 2.0 / 61.0
 
@@ -350,11 +352,51 @@ def _detect_backend(generator: str, explicit_backend: str | None = None) -> str:
     if isinstance(explicit_backend, str) and explicit_backend.strip():
         return explicit_backend.strip().lower()
     lower = generator.strip().lower()
+    if lower.startswith("openai_compat/"):
+        return "openai_compat"
     if lower.startswith("gemini/") or lower.startswith("gemini-"):
         return "gemini"
     if lower.startswith("ollama/") or "qwen" in lower:
         return "ollama"
     raise ValueError(f"Không xác định được backend sinh từ generator={generator!r}.")
+
+
+def _expected_model_id(backend: str, cfg: Settings) -> str:
+    if backend == "ollama":
+        return f"ollama/{cfg.ollama_model.strip()}"
+    if backend == "openai_compat":
+        model = (
+            cfg.openai_compat_model.strip()
+            if isinstance(cfg.openai_compat_model, str)
+            else ""
+        )
+        if not model:
+            raise LLMError(
+                "Thiếu OPENAI_COMPAT_MODEL trong cấu hình để xác định model OpenAI-compatible."
+            )
+        return f"openai_compat/{model}"
+    if backend == "gemini":
+        return f"gemini/{cfg.gemini_model.strip().removeprefix('models/')}"
+    raise ValueError(f"backend không hợp lệ: {backend!r}")
+
+
+def _base_model_name(model_id: str) -> str:
+    cleaned = model_id.strip().lower()
+    for prefix in _VALID_BACKENDS:
+        tag = f"{prefix}/"
+        if cleaned.startswith(tag):
+            cleaned = cleaned[len(tag) :].strip()
+            break
+    return cleaned.removeprefix("models/").strip()
+
+
+def _model_family(model_id: str) -> str | None:
+    base = _base_model_name(model_id)
+    if "qwen" in base:
+        return "qwen"
+    if "gemini" in base:
+        return "gemini"
+    return None
 
 
 class _PrecomputedRetriever:
@@ -408,12 +450,18 @@ class _LazyJudgeClient:
         self._backend = backend
         self._cfg = cfg
         self._inner: LLMClient | None = None
+        if self._backend == "openai_compat":
+            _expected_model_id(self._backend, self._cfg)
 
     @property
     def model_id(self) -> str:
-        if self._backend == "ollama":
-            return f"ollama/{self._cfg.ollama_model.strip()}"
-        return f"gemini/{self._cfg.gemini_model.strip().removeprefix('models/')}"
+        return _expected_model_id(self._backend, self._cfg)
+
+    @property
+    def cache_params(self) -> dict[str, int | float] | None:
+        if self._backend == "openai_compat":
+            return {"temperature": 0.0, "max_tokens": 64}
+        return None
 
     def _get_inner(self) -> LLMClient:
         if self._inner is None:
@@ -424,6 +472,28 @@ class _LazyJudgeClient:
                     timeout=300.0,
                     keep_alive="10m",
                     options={"num_predict": 48, "temperature": 0.0, "num_ctx": 8192},
+                )
+            elif self._backend == "openai_compat":
+                base_url = (
+                    self._cfg.openai_compat_url.strip()
+                    if isinstance(self._cfg.openai_compat_url, str)
+                    else ""
+                )
+                if not base_url:
+                    raise LLMError(
+                        "Thiếu OPENAI_COMPAT_URL trong cấu hình để khởi tạo "
+                        "OpenAICompatibleClient."
+                    )
+                model = _expected_model_id("openai_compat", self._cfg).removeprefix(
+                    "openai_compat/"
+                )
+                self._inner = OpenAICompatibleClient(
+                    base_url=base_url,
+                    model=model,
+                    api_key=self._cfg.openai_compat_api_key,
+                    timeout=self._cfg.openai_compat_timeout,
+                    temperature=0.0,
+                    max_tokens=64,
                 )
             else:
                 self._inner = make_client(self._cfg, backend="gemini")
@@ -488,7 +558,7 @@ def run_retrieve_stage(
     if selected_mode not in ("dense", "hybrid"):
         raise ValueError(f"retriever_mode không hợp lệ: {retriever_mode!r}")
     selected_rw_backend = rewrite_backend.strip().lower()
-    if selected_rw_backend not in ("gemini", "ollama"):
+    if selected_rw_backend not in _VALID_BACKENDS:
         raise ValueError(f"rewrite_backend không hợp lệ: {rewrite_backend!r}")
     top_k = _validate_positive_int(top_k, "top_k")
     validated_limit = _validate_optional_limit(limit)
@@ -804,7 +874,7 @@ def run_generate_stage(
 ) -> dict[str, Any]:
     """Run generation stage on precomputed contexts with JSONL resume & LLM cache."""
     selected_backend = backend.strip().lower()
-    if selected_backend not in ("gemini", "ollama"):
+    if selected_backend not in _VALID_BACKENDS:
         raise ValueError(f"backend không hợp lệ: {backend!r}")
     selected_category: str | None = None
     if category is not None:
@@ -904,6 +974,11 @@ def run_generate_stage(
     if out_path.is_file():
         existing_rows = _load_jsonl(out_path)
         _ensure_no_test_split(existing_rows, allow_test_split)
+        expected_model_id = (
+            (llm.model_id if llm is not None else _expected_model_id(selected_backend, cfg))
+            if existing_rows
+            else None
+        )
         out_embeds_seen: set[str] = set()
         out_rc_seen: set[int] = set()
         out_modes_seen: set[str] = set()
@@ -918,6 +993,16 @@ def run_generate_stage(
                 raise ValueError(
                     f"Không thể resume {out_path}: backend hiện có "
                     f"({row_backend!r}) khác {selected_backend!r}."
+                )
+            row_generator = row.get("generator")
+            if (
+                expected_model_id is not None
+                and isinstance(row_generator, str)
+                and row_generator.strip() != expected_model_id
+            ):
+                raise ValueError(
+                    f"Không thể resume {out_path}: generator hiện có "
+                    f"({row_generator!r}) khác {expected_model_id!r}."
                 )
             row_split = row.get("split")
             if row_split is not None and expected_splits and str(row_split) not in expected_splits:
@@ -1272,7 +1357,7 @@ def run_score_stage(
 ) -> dict[str, Any]:
     """Score generated answers using a cross-model judge without calling retrieval or generator."""
     selected_judge = judge_backend.strip().lower()
-    if selected_judge not in ("gemini", "ollama"):
+    if selected_judge not in _VALID_BACKENDS:
         raise ValueError(f"judge backend không hợp lệ: {judge_backend!r}")
     validated_limit = _validate_optional_limit(limit)
     explicit_chunk_tokens = (
@@ -1288,6 +1373,15 @@ def run_score_stage(
     if not rows:
         raise ValueError(f"Không có câu trả lời nào trong {answers_path}")
     _ensure_no_test_split(rows, allow_test_split)
+
+    cfg = settings or Settings()
+    judge_model_id = (
+        judge_llm.model_id
+        if judge_llm is not None
+        else _expected_model_id(selected_judge, cfg)
+    )
+    judge_family = _model_family(judge_model_id)
+    judge_base = _base_model_name(judge_model_id)
 
     generator_names: list[str] = []
     splits_seen: set[str] = set()
@@ -1330,15 +1424,33 @@ def run_score_stage(
         if isinstance(row_ms, (int, float)) and not isinstance(row_ms, bool):
             min_score_seen.add(round(float(row_ms), 9))
 
-        gen_name = str(row.get("generator") or "")
+        gen_name = str(row.get("generator") or "").strip()
         gen_backend = _detect_backend(gen_name, row.get("generator_backend"))
         if gen_backend == selected_judge:
             raise ValueError(
                 f"Yêu cầu chấm chéo: --judge ({selected_judge!r}) phải khác "
                 f"backend sinh ({gen_backend!r}) của generator {gen_name!r}."
             )
+        gen_family = _model_family(gen_name)
+        if gen_family is not None and gen_family == judge_family:
+            raise ValueError(
+                f"Yêu cầu chấm chéo: judge ({judge_model_id!r}) cùng họ "
+                f"{gen_family!r} với generator ({gen_name!r})."
+            )
+        gen_base = _base_model_name(gen_name)
+        if gen_base and judge_base and gen_base == judge_base:
+            raise ValueError(
+                f"Yêu cầu chấm chéo: judge ({judge_model_id!r}) trùng tên model gốc "
+                f"({gen_base!r}) với generator ({gen_name!r})."
+            )
         if gen_name:
             generator_names.append(gen_name)
+
+    unique_generators = {g for g in generator_names if g}
+    if len(unique_generators) > 1:
+        raise ValueError(
+            f"Dữ liệu {answers_path} bị trộn nhiều generator ({sorted(unique_generators)})."
+        )
 
     if len(splits_seen) > 1 or len(top_k_seen) > 1:
         raise ValueError(
@@ -1389,8 +1501,6 @@ def run_score_stage(
         if explicit_chunk_tokens is not None
         else (next(iter(chunk_tokens_seen)) if chunk_tokens_seen else _DEFAULT_CHUNK_MAX_TOKENS)
     )
-
-    cfg = settings or Settings()
 
     with ExitStack() as stack:
         base_judge: Any = judge_llm
@@ -1553,8 +1663,7 @@ def run_score_stage(
         true_refusals = sum(1 for exp, act in refusal_pairs if exp and act)
         false_refusals = sum(1 for exp, act in refusal_pairs if (not exp) and act)
         total_refusals = sum(1 for _, act in refusal_pairs if act)
-        gen_counter = Counter(generator_names)
-        generator_label = gen_counter.most_common(1)[0][0] if gen_counter else "unknown"
+        generator_label = next(iter(unique_generators)) if unique_generators else "unknown"
         summary: dict[str, Any] = {
             "total_items": len(rows),
             "top_k": top_k,
@@ -1645,8 +1754,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--contexts", type=Path, default=Path("eval/contexts.jsonl"))
     parser.add_argument("--answers", type=Path)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--backend", choices=("gemini", "ollama"), default="gemini")
-    parser.add_argument("--judge", choices=("gemini", "ollama"))
+    parser.add_argument("--backend", choices=_VALID_BACKENDS, default="gemini")
+    parser.add_argument("--judge", choices=_VALID_BACKENDS)
     parser.add_argument("--cache", type=Path)
     parser.add_argument("--max-rpm", type=int)
     parser.add_argument("--limit", type=int)
@@ -1659,7 +1768,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--rerank-candidates", type=int)
     parser.add_argument("--category", choices=sorted(_VALID_CATEGORIES))
     parser.add_argument("--enable-rewrite", action="store_true")
-    parser.add_argument("--rewrite-backend", choices=("gemini", "ollama"), default="gemini")
+    parser.add_argument("--rewrite-backend", choices=_VALID_BACKENDS, default="gemini")
     parser.add_argument("--rewrite-cache", type=Path)
     parser.add_argument("--abbreviations", type=Path)
     parser.add_argument("--enable-tools", action="store_true")

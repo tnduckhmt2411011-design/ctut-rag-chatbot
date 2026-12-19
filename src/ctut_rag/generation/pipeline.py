@@ -517,6 +517,7 @@ class RagPipeline:
                         role="tool",
                         content=result_json,
                         name=call.name,
+                        tool_call_id=call.call_id,
                     )
                 )
         # Exhausted max_tool_rounds: flatten tool outputs into plain text on a fresh final turn
