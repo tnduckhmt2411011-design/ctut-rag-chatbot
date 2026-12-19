@@ -268,3 +268,51 @@ def test_system_prompt_instructs_tool_use_and_clarification() -> None:
     assert "compute_gpa" in lower or "công cụ" in lower
     assert "hỏi lại" in lower
     assert "không" in lower and "đoán" in lower
+
+
+def test_pipeline_propagates_tool_call_id_into_tool_message() -> None:
+    llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        name="compute_gpa",
+                        arguments={
+                            "courses": [
+                                {"name": "Giải tích 1", "credits": 3, "score10": 8.6},
+                            ]
+                        },
+                        call_id="call_abc",
+                    )
+                ],
+                latency_s=0.02,
+                input_tokens=40,
+                output_tokens=15,
+                model="fake/tool-llm",
+            ),
+            LLMResponse(
+                text="GPA của bạn là 3.80 [1].",
+                tool_calls=[],
+                latency_s=0.02,
+                input_tokens=70,
+                output_tokens=12,
+                model="fake/tool-llm",
+            ),
+        ]
+    )
+    pipeline = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+
+    answer = pipeline.answer("Tính GPA cho môn Giải tích 1 điểm 8.6 (3 TC).")
+
+    assert "3.80" in answer.text
+    assert len(llm.calls) == 2
+    second_msgs, _ = llm.calls[1]
+    tool_msgs = [m for m in second_msgs if m.role == "tool"]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0].tool_call_id == "call_abc"

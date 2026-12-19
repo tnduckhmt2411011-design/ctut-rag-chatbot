@@ -1,8 +1,11 @@
+import hashlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-from ctut_rag.llm.base import LLMResponse, Message, ToolSpec
-from eval.cache import CachingLLM
+from ctut_rag.llm.base import LLMResponse, Message, ToolCall, ToolSpec
+from eval.cache import CachingLLM, _deserialize_response, _serialize_response
 
 
 class RecordingLLM:
@@ -144,3 +147,91 @@ def test_cached_llm_rejects_malformed_jsonl_and_preserves_caller_client_lifecycl
     bad_cache.write_text("{not json\n", encoding="utf-8")
     with pytest.raises(ValueError, match="JSONL"):
         CachingLLM(caller_owned, bad_cache)
+
+
+def test_cache_key_backward_compatible_and_sensitive_to_cache_params(tmp_path: Path) -> None:
+    class ParamLLM(RecordingLLM):
+        def __init__(self, model_name: str, cache_params: Any) -> None:
+            super().__init__(model_name)
+            self.cache_params = cache_params
+
+    baseline = CachingLLM(RecordingLLM("gemini/m"), tmp_path / "base.jsonl")
+    user_msg = [Message(role="user", content="Hi")]
+    expected_digest = hashlib.sha256(
+        json.dumps(
+            {
+                "model_id": "gemini/m",
+                "messages": [{"role": "user", "content": "Hi", "name": None, "tool_calls": []}],
+                "tools": [],
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    assert baseline.cache_key(user_msg) == expected_digest
+
+    # None or empty dict cache_params must preserve exact backward-compatible key
+    none_params = CachingLLM(ParamLLM("gemini/m", None), tmp_path / "none.jsonl")
+    empty_params = CachingLLM(ParamLLM("gemini/m", {}), tmp_path / "empty.jsonl")
+    assert none_params.cache_key(user_msg) == expected_digest
+    assert empty_params.cache_key(user_msg) == expected_digest
+
+    # Key changes when ToolCall.call_id or Message.tool_call_id is set
+    tc_plain = [
+        Message(role="assistant", content="", tool_calls=[ToolCall(name="f", arguments={"a": 1})])
+    ]
+    tc_with_id = [
+        Message(
+            role="assistant",
+            content="",
+            tool_calls=[ToolCall(name="f", arguments={"a": 1}, call_id="call_1")],
+        )
+    ]
+    assert baseline.cache_key(tc_plain) != baseline.cache_key(tc_with_id)
+
+    tool_plain = [Message(role="tool", content="{}", name="f")]
+    tool_with_id = [Message(role="tool", content="{}", name="f", tool_call_id="call_1")]
+    assert baseline.cache_key(tool_plain) != baseline.cache_key(tool_with_id)
+
+    # Key changes when inner.cache_params differs
+    params_a = CachingLLM(
+        ParamLLM("openai_compat/qwen", {"temperature": 0.2, "max_tokens": 1536}),
+        tmp_path / "pa.jsonl",
+    )
+    params_b = CachingLLM(
+        ParamLLM("openai_compat/qwen", {"temperature": 0.0, "max_tokens": 64}),
+        tmp_path / "pb.jsonl",
+    )
+    assert params_a.cache_key(user_msg) != params_b.cache_key(user_msg)
+
+    # Round-trip _serialize_response / _deserialize_response for call_id
+    resp_with_ws_id = LLMResponse(
+        text="",
+        tool_calls=[ToolCall(name="f", arguments={"a": 1}, call_id=" call_9 ")],
+        latency_s=0.1,
+        input_tokens=10,
+        output_tokens=5,
+        model="m",
+    )
+    ser_ws = _serialize_response(resp_with_ws_id)
+    assert ser_ws["tool_calls"][0]["call_id"] == " call_9 "
+    assert _deserialize_response(ser_ws).tool_calls[0].call_id == "call_9"
+
+    resp_no_id = LLMResponse(
+        text="",
+        tool_calls=[ToolCall(name="f", arguments={"a": 1}, call_id=None)],
+        latency_s=0.1,
+        input_tokens=10,
+        output_tokens=5,
+        model="m",
+    )
+    ser_no_id = _serialize_response(resp_no_id)
+    assert "call_id" not in ser_no_id["tool_calls"][0]
+    assert _deserialize_response(ser_no_id).tool_calls[0].call_id is None
+
+    for raw_bad in ["", "   ", 123]:
+        deser = _deserialize_response(
+            {"tool_calls": [{"name": "f", "arguments": {}, "call_id": raw_bad}]}
+        )
+        assert deser.tool_calls[0].call_id is None
