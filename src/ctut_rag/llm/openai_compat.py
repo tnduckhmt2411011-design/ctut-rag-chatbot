@@ -155,7 +155,7 @@ class OpenAICompatibleClient:
         cleaned_model = model.strip()
         if not cleaned_model:
             raise ValueError("model cho OpenAICompatibleClient không được rỗng.")
-        if isinstance(max_retries, bool) or max_retries < 0:
+        if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
             raise ValueError("max_retries phải là số nguyên >= 0.")
         if (
             isinstance(backoff_base_s, bool)
@@ -699,7 +699,15 @@ class OpenAICompatibleClient:
                         if delay is None:
                             raise self._http_error(response)
                     elif response.is_error:
-                        response.read()
+                        try:
+                            response.read()
+                        except httpx.HTTPError as exc:
+                            detail = str(exc).strip() or response.reason_phrase or "HTTP error"
+                            safe_msg = sanitize_error_detail(detail, secret=self._api_key)
+                            raise LLMError(
+                                f"Lỗi OpenAI-compatible HTTP {response.status_code}: {safe_msg}",
+                                status_code=response.status_code,
+                            ) from None
                         raise self._http_error(response)
                     else:
                         data_lines: list[str] = []

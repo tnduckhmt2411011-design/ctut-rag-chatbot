@@ -138,10 +138,16 @@ def test_colab_notebook_security_and_rag_flags_enforced() -> None:
     for needle in required_substrings:
         assert needle in code_src, f"Missing required code-cell fragment: {needle!r}"
 
-    # Verify explicit status checks for root, unauth /props, unauth chat, and auth chat
-    assert re.search(r"401.*404|404.*401", code_src)
-    assert re.search(r"/props.*401", code_src, re.DOTALL)
-    assert re.search(r"/v1/chat/completions.*401", code_src, re.DOTALL)
+    # Verify explicit status checks in Cell 9 for root, unauth /props, unauth chat, and auth chat
+    cell9_src = _cell_source(nb["cells"][8])
+    assert re.search(r"401.*404|404.*401", cell9_src)
+    assert re.search(r"/props.*401", cell9_src, re.DOTALL)
+    assert re.search(r"/v1/chat/completions.*401", cell9_src, re.DOTALL)
+    assert re.search(
+        r"/v1/chat/completions.*Authorization.*Bearer.*API_KEY.*==\s*200",
+        cell9_src,
+        re.DOTALL,
+    )
 
     # Check forbidden substrings ONLY on code cells (markdown may warn against --api-key)
     forbidden_code_substrings = [

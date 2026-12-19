@@ -908,3 +908,66 @@ def test_make_client_openai_compat_and_missing_config_fail_fast() -> None:
     )
     with pytest.raises(LLMError):
         make_client(blank_model_cfg, backend="openai_compat")
+
+
+def test_openai_compat_stream_524_body_read_error_not_retried() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+    secret = "sk-524-body-secret"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(
+            524,
+            stream=_FailingByteStream(
+                [b"partial"],
+                error=httpx.RemoteProtocolError(f"body drop {secret}", request=request),
+            ),
+        )
+
+    with OpenAICompatibleClient(
+        base_url="https://demo.trycloudflare.com",
+        api_key=secret,
+        max_retries=2,
+        sleep_fn=sleeps.append,
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            list(client.stream([Message(role="user", content="Hi")]))
+
+    assert attempts == 1
+    assert sleeps == []
+    assert exc_info.value.status_code == 524
+    assert secret not in str(exc_info.value)
+
+
+def test_openai_compat_rejects_non_int_max_retries() -> None:
+    with pytest.raises(ValueError):
+        OpenAICompatibleClient(
+            base_url="https://demo.trycloudflare.com",
+            max_retries=1.5,  # type: ignore[arg-type]
+        )
+
+
+def test_openai_compat_stream_rejects_302_redirect_without_following() -> None:
+    requested_hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested_hosts.append(request.url.host)
+        if request.url.host == "demo.trycloudflare.com":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://attacker.example/v1/chat/completions"},
+            )
+        return httpx.Response(200, content=b"data: [DONE]\n\n")
+
+    with OpenAICompatibleClient(
+        base_url="https://demo.trycloudflare.com",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        with pytest.raises(LLMError) as exc_info:
+            list(client.stream([Message(role="user", content="Hi")]))
+
+    assert exc_info.value.status_code == 302
+    assert requested_hosts == ["demo.trycloudflare.com"]
