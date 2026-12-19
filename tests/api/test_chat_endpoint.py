@@ -465,10 +465,15 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ctut_rag.retrieval.hybrid import HybridRetriever
-    from ctut_rag.retrieval.index_io import write_chunks
+    from ctut_rag.retrieval.index_io import (
+        compute_file_sha256,
+        write_chunks,
+        write_qdrant_sync,
+    )
 
     sample = _sample_chunk().chunk
     write_chunks([sample], tmp_path)
+    write_qdrant_sync(tmp_path, compute_file_sha256(tmp_path / "chunks.jsonl"))
     qdrant_dir = tmp_path / "qdrant"
     with VectorStore(str(qdrant_dir)) as store:
         store.upsert([sample], [[1.0, 0.0, 0.0]])
@@ -561,7 +566,11 @@ def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
 ) -> None:
     from ctut_rag.generation.pipeline import DenseRetriever
     from ctut_rag.retrieval.hybrid import HybridRetriever
-    from ctut_rag.retrieval.index_io import write_chunks
+    from ctut_rag.retrieval.index_io import (
+        compute_file_sha256,
+        write_chunks,
+        write_qdrant_sync,
+    )
 
     sample = _sample_chunk().chunk
 
@@ -589,6 +598,7 @@ def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
     idx_with_chunks = tmp_path / "with_chunks"
     qdrant_with = idx_with_chunks / "qdrant"
     write_chunks([sample], idx_with_chunks)
+    write_qdrant_sync(idx_with_chunks, compute_file_sha256(idx_with_chunks / "chunks.jsonl"))
     with VectorStore(str(qdrant_with)) as store:
         store.upsert([sample], [[1.0, 0.0, 0.0]])
 
