@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +12,10 @@ from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import RagPipeline
 from ctut_rag.ingest.models import Chunk, DocTier
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolSpec
+from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    DEFAULT_RERANK_TIER_ORDERING,
+)
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 
 
@@ -524,6 +528,7 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
 
     embedder_threads: list[int | None] = []
     reranker_events: list[str] = []
+    reranker_ordering: list[tuple[Mapping[str, float] | None, float]] = []
 
     class _StubEmbedder:
         def __init__(
@@ -552,8 +557,11 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
             model_name: str,
             *,
             torch_threads: int | None = None,
+            tier_ordering_weights: Mapping[str, float] | None = None,
+            superseded_ordering_weight: float = 1.0,
         ) -> None:
             reranker_events.append(f"init:{model_name}:{torch_threads}")
+            reranker_ordering.append((tier_ordering_weights, superseded_ordering_weight))
 
         def __enter__(self) -> "_StubReranker":
             return self
@@ -601,6 +609,9 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
     assert reranker_events == [
         "init:cross-encoder/mmarco-mMiniLMv2-L12-H384-v1:4",
         "closed",
+    ]
+    assert reranker_ordering == [
+        (DEFAULT_RERANK_TIER_ORDERING, DEFAULT_RERANK_SUPERSEDED_ORDERING)
     ]
 
 

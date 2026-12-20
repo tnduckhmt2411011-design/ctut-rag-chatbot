@@ -171,7 +171,7 @@ class HybridRetriever:
         tier_weights: Mapping[str, float] | None = DEFAULT_TIER_WEIGHTS,
         superseded_weight: float = DEFAULT_SUPERSEDED_WEIGHT,
         max_report_chunks: int | None = 2,
-        max_chunks_per_doc: int | None = 4,
+        max_chunks_per_doc: int | None = 6,
     ) -> None:
         if require_int(rrf_k, name="rrf_k") < 1:
             raise ValueError(f"rrf_k phải >= 1, nhận {rrf_k!r}.")

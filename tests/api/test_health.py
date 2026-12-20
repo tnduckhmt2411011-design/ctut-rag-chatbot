@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import date
 from pathlib import Path
 
@@ -121,8 +121,15 @@ def test_startup_restores_index_when_store_empty(
             return [1.0, 0.0, 0.0]
 
     class _StubReranker:
-        def __init__(self, model_name: str, *, torch_threads: int | None = None) -> None:
-            del model_name, torch_threads
+        def __init__(
+            self,
+            model_name: str,
+            *,
+            torch_threads: int | None = None,
+            tier_ordering_weights: Mapping[str, float] | None = None,
+            superseded_ordering_weight: float = 1.0,
+        ) -> None:
+            del model_name, torch_threads, tier_ordering_weights, superseded_ordering_weight
 
         def __enter__(self) -> "_StubReranker":
             return self

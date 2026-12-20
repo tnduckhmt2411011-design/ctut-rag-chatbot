@@ -333,12 +333,26 @@ def test_hybrid_retriever_min_pool_k_and_exact_report_cap() -> None:
     dense = _RecordingDense(hits)
     bm25 = _RecordingBm25(hits)
 
-    # Default candidate_multiplier=6, min_pool_k=80.
+    # Default candidate_multiplier=6, min_pool_k=80, max_chunks_per_doc=6.
     default_hybrid = HybridRetriever(dense=dense, bm25=bm25)  # type: ignore[arg-type]
+    assert default_hybrid.max_chunks_per_doc == 6
     default_hybrid.retrieve("học phí", k=5)
     default_hybrid.retrieve("học phí", k=20)
     assert dense.ks == [80, 120]
     assert bm25.ks == [80, 120]
+
+    # HybridRetriever.retrieve() forwards max_chunks_per_doc to rrf_fuse.
+    doc_hits = [_rc(f"doc-a:{i}", doc_tier="primary") for i in range(5)] + [
+        _rc("doc-b:0", doc_tier="primary")
+    ]
+    doc_cap_hybrid = HybridRetriever(
+        dense=_RecordingDense(doc_hits),  # type: ignore[arg-type]
+        bm25=_RecordingBm25(doc_hits),  # type: ignore[arg-type]
+        tier_weights=None,
+        max_chunks_per_doc=2,
+    )
+    doc_cap_res = doc_cap_hybrid.retrieve("học phí", k=3)
+    assert [item.chunk.id for item in doc_cap_res] == ["doc-a:0", "doc-a:1", "doc-b:0"]
 
     # min_pool_k=0 disables floor -> pool_k = max(k * candidate_multiplier, k).
     no_floor = HybridRetriever(dense=dense, bm25=bm25, min_pool_k=0)  # type: ignore[arg-type]

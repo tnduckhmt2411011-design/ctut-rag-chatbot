@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import date
 from pathlib import Path
 
@@ -1457,7 +1457,15 @@ def test_retrieve_stage_propagates_torch_threads_to_embedder_and_reranker(
             return [_sample_retrieved_chunk()]
 
     class _StubReranker:
-        def __init__(self, model_name: str, *, torch_threads: int | None = None) -> None:
+        def __init__(
+            self,
+            model_name: str,
+            *,
+            torch_threads: int | None = None,
+            tier_ordering_weights: Mapping[str, float] | None = None,
+            superseded_ordering_weight: float = 1.0,
+        ) -> None:
+            del tier_ordering_weights, superseded_ordering_weight
             self.model_name = model_name
             seen_threads["reranker"] = torch_threads
 
@@ -2715,7 +2723,7 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
     # CLI defaults and accepts all ranking profiles
     parser = build_arg_parser()
     default_args = parser.parse_args(["--stage", "retrieve", "--out", "out.jsonl"])
-    assert default_args.ranking_profile == "tier_l1"
+    assert default_args.ranking_profile == "tier_l1_l2"
     for profile in RANKING_PROFILES:
         parsed = parser.parse_args(
             ["--stage", "retrieve", "--out", "out.jsonl", "--ranking-profile", profile]

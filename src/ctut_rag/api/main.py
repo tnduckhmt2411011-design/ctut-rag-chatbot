@@ -34,7 +34,11 @@ from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.hybrid import HybridRetriever
 from ctut_rag.retrieval.index_io import load_chunks, restore_index
-from ctut_rag.retrieval.reranker import CrossEncoderReranker
+from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    DEFAULT_RERANK_TIER_ORDERING,
+    CrossEncoderReranker,
+)
 from ctut_rag.retrieval.store import VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
 
@@ -350,6 +354,8 @@ def create_app(
                     CrossEncoderReranker(
                         model_name=cfg.rerank_model,
                         torch_threads=cfg.torch_threads,
+                        tier_ordering_weights=DEFAULT_RERANK_TIER_ORDERING,
+                        superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
                     )
                 )
                 if cfg.rerank_model is not None
