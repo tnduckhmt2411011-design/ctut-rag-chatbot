@@ -8,6 +8,11 @@ export interface SourceItem {
   source_url: string | null;
   snippet: string;
   cited: boolean;
+  issued_date?: string | null;
+  doc_type?: string | null;
+  doc_tier?: "primary" | "handbook" | "report" | null;
+  freshness?: "current" | "handbook" | "reference" | "aging" | null;
+  superseded_by?: string | null;
 }
 
 export interface ChatMessage {

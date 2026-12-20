@@ -9,7 +9,13 @@ from ctut_rag.ingest.chunker import chunk_document, whitespace_tokens
 from ctut_rag.ingest.manifest import ManifestError, load_manifest
 from ctut_rag.ingest.models import Chunk, ParsedPage
 from ctut_rag.retrieval.embedder import Embedder
-from ctut_rag.retrieval.index_io import write_chunks, write_index_meta
+from ctut_rag.retrieval.index_io import (
+    PAYLOAD_SCHEMA_VERSION,
+    compute_file_sha256,
+    write_chunks,
+    write_index_meta,
+    write_qdrant_sync,
+)
 from ctut_rag.retrieval.store import VectorStore
 
 
@@ -175,6 +181,8 @@ def main(argv: list[str] | None = None) -> int:
                 store_count = store.count()
 
             write_chunks(all_chunks, args.index_dir)
+            chunks_sha256 = compute_file_sha256(args.index_dir / "chunks.jsonl")
+            write_qdrant_sync(args.index_dir, chunks_sha256)
             dim = len(vectors[0]) if vectors else 0
             write_index_meta(
                 {
@@ -185,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
                     "max_tokens": args.max_tokens,
                     "overlap_tokens": args.overlap_tokens,
                     "use_model_tokenizer": bool(args.use_model_tokenizer),
+                    "payload_schema_version": PAYLOAD_SCHEMA_VERSION,
+                    "chunks_sha256": chunks_sha256,
                 },
                 args.index_dir,
             )

@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 
+from ctut_rag.ingest.models import is_superseded
 from ctut_rag.llm.base import Message
 from ctut_rag.retrieval.store import RetrievedChunk
 
@@ -60,6 +61,12 @@ def format_chunk_block(item: RetrievedChunk) -> str:
     cohort_label = format_cohort_range(chunk.cohort_from, chunk.cohort_to)
     if cohort_label is not None:
         meta_parts.append(f"Áp dụng: {cohort_label}")
+    if chunk.doc_tier == "report":
+        meta_parts.append("Loại: Báo cáo tham khảo")
+    elif chunk.doc_tier == "handbook":
+        meta_parts.append("Loại: Sổ tay sinh viên")
+    if is_superseded(chunk.superseded_by):
+        meta_parts.append("Lưu ý: Văn bản tham khảo cũ (đã có bản cập nhật mới hơn)")
     return f"{' | '.join(meta_parts)}\n{chunk.text.strip()}"
 
 

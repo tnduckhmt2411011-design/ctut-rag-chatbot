@@ -2,6 +2,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ctut_rag.ingest.models import DocTier, FreshnessTag
+
 MAX_QUESTION_CHARS = 1000
 MAX_RAW_QUESTION_CHARS = 4096
 
@@ -58,6 +60,11 @@ class SourceResponse(BaseModel):
     source_url: str | None = None
     snippet: str
     cited: bool
+    issued_date: str | None = None
+    doc_type: str | None = None
+    doc_tier: DocTier = "primary"
+    freshness: FreshnessTag = "current"
+    superseded_by: str | None = None
 
 
 class ChatResponse(BaseModel):

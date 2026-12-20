@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,11 +7,15 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from ctut_rag.api.main import create_app, get_pipeline
+from ctut_rag.api.main import _to_source_responses, create_app, get_pipeline
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import RagPipeline
-from ctut_rag.ingest.models import Chunk
+from ctut_rag.ingest.models import Chunk, DocTier
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolSpec
+from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    DEFAULT_RERANK_TIER_ORDERING,
+)
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 
 
@@ -22,6 +26,10 @@ def _sample_chunk(
     article: str | None = "Điều 10",
     page: int | None = 14,
     text: str = "Điều 10: Sinh viên có GPA từ 3.60 trở lên đạt loại Xuất sắc.",
+    *,
+    doc_type: str | None = None,
+    doc_tier: DocTier = "primary",
+    superseded_by: str | None = None,
 ) -> RetrievedChunk:
     return RetrievedChunk(
         chunk=Chunk(
@@ -36,6 +44,9 @@ def _sample_chunk(
             source_url=f"https://ctuet.edu.vn/{doc_id}.pdf",
             cohort_from=2025,
             cohort_to=None,
+            doc_type=doc_type,
+            doc_tier=doc_tier,
+            superseded_by=superseded_by,
         ),
         score=0.91,
     )
@@ -93,7 +104,7 @@ class FakeLLM:
 
 def test_chat_endpoint_returns_schema() -> None:
     chunks = [
-        _sample_chunk(),
+        _sample_chunk(doc_type="quy_che"),
         _sample_chunk(
             chunk_id="hd-2025:0",
             doc_id="hd-2025",
@@ -101,6 +112,9 @@ def test_chat_endpoint_returns_schema() -> None:
             article="Điều 3",
             page=5,
             text="Điều 3: Mức khen thưởng cuối năm học.",
+            doc_type="huong_dan",
+            doc_tier="handbook",
+            superseded_by="hd-2026",
         ),
     ]
     retriever = FakeRetriever(chunks)
@@ -133,15 +147,49 @@ def test_chat_endpoint_returns_schema() -> None:
             "source_url",
             "snippet",
             "cited",
+            "issued_date",
+            "doc_type",
+            "doc_tier",
+            "freshness",
+            "superseded_by",
         }
     assert body["sources"][0]["doc_id"] == "qc-2025"
     assert body["sources"][0]["cited"] is False
+    assert body["sources"][0]["issued_date"] == "2025-04-03"
+    assert body["sources"][0]["doc_type"] == "quy_che"
+    assert body["sources"][0]["doc_tier"] == "primary"
+    assert body["sources"][0]["freshness"] == "current"
+    assert body["sources"][0]["superseded_by"] is None
     assert body["sources"][1]["doc_id"] == "hd-2025"
     assert body["sources"][1]["article"] == "Điều 3"
     assert body["sources"][1]["page"] == 5
     assert body["sources"][1]["cited"] is True
+    assert body["sources"][1]["doc_type"] == "huong_dan"
+    assert body["sources"][1]["doc_tier"] == "handbook"
+    assert body["sources"][1]["freshness"] == "aging"
+    assert body["sources"][1]["superseded_by"] == "hd-2026"
     assert retriever.calls == [("Mức khen thưởng được xét khi nào?", 5, 2025)]
     assert [m.role for m in llm.calls[0]] == ["system", "user"]
+
+
+def test_to_source_responses_legacy_object_defaults() -> None:
+    legacy = SimpleNamespace(
+        doc_id="legacy-doc",
+        title="Tài liệu cũ",
+        article="Điều 1",
+        page=2,
+        source_url="https://ctuet.edu.vn/legacy.pdf",
+        snippet="Nội dung.",
+        cited=True,
+    )
+    responses = _to_source_responses([legacy])
+    assert len(responses) == 1
+    item = responses[0]
+    assert item.issued_date is None
+    assert item.doc_type is None
+    assert item.doc_tier == "primary"
+    assert item.freshness == "current"
+    assert item.superseded_by is None
 
 
 def test_chat_endpoint_rejects_empty_question() -> None:
@@ -465,16 +513,22 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ctut_rag.retrieval.hybrid import HybridRetriever
-    from ctut_rag.retrieval.index_io import write_chunks
+    from ctut_rag.retrieval.index_io import (
+        compute_file_sha256,
+        write_chunks,
+        write_qdrant_sync,
+    )
 
     sample = _sample_chunk().chunk
     write_chunks([sample], tmp_path)
+    write_qdrant_sync(tmp_path, compute_file_sha256(tmp_path / "chunks.jsonl"))
     qdrant_dir = tmp_path / "qdrant"
     with VectorStore(str(qdrant_dir)) as store:
         store.upsert([sample], [[1.0, 0.0, 0.0]])
 
     embedder_threads: list[int | None] = []
     reranker_events: list[str] = []
+    reranker_ordering: list[tuple[Mapping[str, float] | None, float]] = []
 
     class _StubEmbedder:
         def __init__(
@@ -503,8 +557,11 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
             model_name: str,
             *,
             torch_threads: int | None = None,
+            tier_ordering_weights: Mapping[str, float] | None = None,
+            superseded_ordering_weight: float = 1.0,
         ) -> None:
             reranker_events.append(f"init:{model_name}:{torch_threads}")
+            reranker_ordering.append((tier_ordering_weights, superseded_ordering_weight))
 
         def __enter__(self) -> "_StubReranker":
             return self
@@ -553,6 +610,9 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
         "init:cross-encoder/mmarco-mMiniLMv2-L12-H384-v1:4",
         "closed",
     ]
+    assert reranker_ordering == [
+        (DEFAULT_RERANK_TIER_ORDERING, DEFAULT_RERANK_SUPERSEDED_ORDERING)
+    ]
 
 
 def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
@@ -561,7 +621,11 @@ def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
 ) -> None:
     from ctut_rag.generation.pipeline import DenseRetriever
     from ctut_rag.retrieval.hybrid import HybridRetriever
-    from ctut_rag.retrieval.index_io import write_chunks
+    from ctut_rag.retrieval.index_io import (
+        compute_file_sha256,
+        write_chunks,
+        write_qdrant_sync,
+    )
 
     sample = _sample_chunk().chunk
 
@@ -589,6 +653,7 @@ def test_lifespan_with_rerank_model_none_answers_and_guards_explicit_min_score(
     idx_with_chunks = tmp_path / "with_chunks"
     qdrant_with = idx_with_chunks / "qdrant"
     write_chunks([sample], idx_with_chunks)
+    write_qdrant_sync(idx_with_chunks, compute_file_sha256(idx_with_chunks / "chunks.jsonl"))
     with VectorStore(str(qdrant_with)) as store:
         store.upsert([sample], [[1.0, 0.0, 0.0]])
 

@@ -13,8 +13,8 @@ from ctut_rag.generation.pipeline import (
     _make_snippet,
     extract_cited_indices,
 )
-from ctut_rag.generation.prompts import build_messages, format_context
-from ctut_rag.ingest.models import Chunk
+from ctut_rag.generation.prompts import build_messages, format_chunk_block, format_context
+from ctut_rag.ingest.models import Chunk, DocTier
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolSpec
 from ctut_rag.llm.gemini import GeminiClient
 from ctut_rag.retrieval.embedder import Embedder
@@ -34,6 +34,8 @@ def _chunk(
     effective: bool = True,
     cohort_from: int | None = None,
     cohort_to: int | None = None,
+    doc_tier: DocTier = "primary",
+    superseded_by: str | None = None,
 ) -> Chunk:
     return Chunk(
         id=chunk_id,
@@ -47,6 +49,8 @@ def _chunk(
         source_url=source_url or f"https://ctuet.edu.vn/{doc_id}.pdf",
         cohort_from=cohort_from,
         cohort_to=cohort_to,
+        doc_tier=doc_tier,
+        superseded_by=superseded_by,
     )
 
 
@@ -601,3 +605,144 @@ def test_pipeline_validates_constructor_bounds() -> None:
     pipeline = RagPipeline(retriever=retriever, llm=llm)
     with pytest.raises(ValueError):
         pipeline.answer("Hỏi quy chế?", cohort=True)
+
+
+def test_format_chunk_block_metadata_tags() -> None:
+    legacy_expected = "Văn bản d1 | Điều 1 | Trang 1 | Ban hành: 2025-04-03\nNội dung chính"
+
+    primary = RetrievedChunk(
+        chunk=_chunk("d1:0", "d1", "Nội dung chính", doc_tier="primary", superseded_by=None),
+        score=0.9,
+    )
+    blank_sup = RetrievedChunk(
+        chunk=_chunk("d1:0", "d1", "Nội dung chính", doc_tier="primary", superseded_by="  "),
+        score=0.9,
+    )
+    report = RetrievedChunk(
+        chunk=_chunk("d1:0", "d1", "Nội dung chính", doc_tier="report"),
+        score=0.9,
+    )
+    handbook = RetrievedChunk(
+        chunk=_chunk("d1:0", "d1", "Nội dung chính", doc_tier="handbook"),
+        score=0.9,
+    )
+    superseded = RetrievedChunk(
+        chunk=_chunk("d1:0", "d1", "Nội dung chính", doc_tier="primary", superseded_by="new"),
+        score=0.9,
+    )
+    superseded_report = RetrievedChunk(
+        chunk=_chunk("d1:0", "d1", "Nội dung chính", doc_tier="report", superseded_by="new"),
+        score=0.9,
+    )
+
+    assert format_chunk_block(primary) == legacy_expected
+    assert format_chunk_block(blank_sup) == legacy_expected
+    assert format_chunk_block(report) == (
+        "Văn bản d1 | Điều 1 | Trang 1 | Ban hành: 2025-04-03 | Loại: Báo cáo tham khảo\n"
+        "Nội dung chính"
+    )
+    assert format_chunk_block(handbook) == (
+        "Văn bản d1 | Điều 1 | Trang 1 | Ban hành: 2025-04-03 | Loại: Sổ tay sinh viên\n"
+        "Nội dung chính"
+    )
+    assert format_chunk_block(superseded) == (
+        "Văn bản d1 | Điều 1 | Trang 1 | Ban hành: 2025-04-03 | "
+        "Lưu ý: Văn bản tham khảo cũ (đã có bản cập nhật mới hơn)\n"
+        "Nội dung chính"
+    )
+    assert format_chunk_block(superseded_report) == (
+        "Văn bản d1 | Điều 1 | Trang 1 | Ban hành: 2025-04-03 | Loại: Báo cáo tham khảo | "
+        "Lưu ý: Văn bản tham khảo cũ (đã có bản cập nhật mới hơn)\n"
+        "Nội dung chính"
+    )
+
+
+def test_chunk_to_source_populates_freshness_fields() -> None:
+    chunks = [
+        RetrievedChunk(
+            chunk=Chunk(
+                id="cur:0",
+                doc_id="qc-2025",
+                text="Quy chế hiện hành 2025.",
+                title="Quy chế đào tạo 2025",
+                article="Điều 1",
+                page=1,
+                effective=True,
+                issued_date=date(2025, 4, 3),
+                source_url="https://ctuet.edu.vn/qc-2025.pdf",
+                doc_type="quy_che",
+                doc_tier="primary",
+                superseded_by=None,
+            ),
+            score=0.95,
+        ),
+        RetrievedChunk(
+            chunk=Chunk(
+                id="old:0",
+                doc_id="qc-2021",
+                text="Quy chế cũ đã thay thế.",
+                title="Quy chế đào tạo 2021",
+                article="Điều 2",
+                page=2,
+                effective=True,
+                issued_date=date(2021, 9, 1),
+                source_url="https://ctuet.edu.vn/qc-2021.pdf",
+                doc_type="quy_che",
+                doc_tier="primary",
+                superseded_by="qc-2025",
+            ),
+            score=0.90,
+        ),
+        RetrievedChunk(
+            chunk=Chunk(
+                id="hb:0",
+                doc_id="so-tay-2024",
+                text="Sổ tay sinh viên.",
+                title="Sổ tay sinh viên 2024",
+                article=None,
+                page=5,
+                effective=True,
+                issued_date=None,
+                source_url="https://ctuet.edu.vn/so-tay.pdf",
+                doc_type="so_tay",
+                doc_tier="handbook",
+                superseded_by=None,
+            ),
+            score=0.88,
+        ),
+        RetrievedChunk(
+            chunk=Chunk(
+                id="rep:0",
+                doc_id="bc-2025",
+                text="Báo cáo tự đánh giá.",
+                title="Báo cáo tự đánh giá 2025",
+                article=None,
+                page=9,
+                effective=True,
+                issued_date=date(2025, 1, 15),
+                source_url="https://ctuet.edu.vn/bc.pdf",
+                doc_type="bao_cao",
+                doc_tier="report",
+                superseded_by=None,
+            ),
+            score=0.85,
+        ),
+    ]
+    pipeline = RagPipeline(
+        retriever=FakeRetriever(chunks),
+        llm=FakeLLM(reply="Theo quy chế [1]."),
+        min_score=0.50,
+        top_k=5,
+    )
+
+    answer = pipeline.answer("Quy chế đào tạo hiện hành?")
+
+    def _source_tuple(src: Source) -> tuple[str | None, str | None, str, str, str | None]:
+        return (src.issued_date, src.doc_type, src.doc_tier, src.freshness, src.superseded_by)
+
+    assert len(answer.sources) == 4
+    s_cur, s_old, s_hb, s_rep = answer.sources
+    assert _source_tuple(s_cur) == ("2025-04-03", "quy_che", "primary", "current", None)
+    assert _source_tuple(s_old) == ("2021-09-01", "quy_che", "primary", "aging", "qc-2025")
+    assert _source_tuple(s_hb) == (None, "so_tay", "handbook", "handbook", None)
+    assert _source_tuple(s_rep) == ("2025-01-15", "bao_cao", "report", "reference", None)

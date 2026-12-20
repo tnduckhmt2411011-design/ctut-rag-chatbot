@@ -273,3 +273,69 @@ def test_blank_required_cell_and_invalid_cohort_int_raise(tmp_path: Path) -> Non
     )
     with pytest.raises(ManifestError, match="cohort_from"):
         load_manifest(bad_cohort)
+
+
+def test_infer_doc_tier_and_is_superseded_and_compute_freshness() -> None:
+    from ctut_rag.ingest.models import compute_freshness, infer_doc_tier, is_superseded
+
+    assert infer_doc_tier("ctdt-bao-cao-tu-danh-gia-cntt") == "report"
+    assert infer_doc_tier("x", "Báo cáo thường niên 2024") == "report"
+    assert infer_doc_tier("qc-so-tay-sinh-vien-ctut-2023") == "handbook"
+    assert infer_doc_tier("x", "Sổ tay sinh viên 2026") == "handbook"
+    assert infer_doc_tier("qc-336") == "primary"
+
+    assert is_superseded(None) is False
+    assert is_superseded("   ") is False
+    assert is_superseded("doc-new") is True
+
+    assert compute_freshness("report", date(2026, 1, 1), "doc-new") == "reference"
+    assert compute_freshness("handbook", date(2023, 4, 26), "doc-2026") == "aging"
+    assert compute_freshness("handbook", date(2026, 6, 12), None) == "handbook"
+    assert compute_freshness("primary", date(2024, 12, 2), None) == "aging"
+    assert compute_freshness("primary", date(2025, 4, 3), "   ") == "current"
+
+
+def test_manifest_optional_v1_1_columns_fallback_and_validation(tmp_path: Path) -> None:
+    legacy_csv = _write_csv(
+        tmp_path / "legacy.csv",
+        (
+            "doc_id,title,doc_type,source_url,issued_date,effective,path\n"
+            "qc-so-tay-sinh-vien-ctut-2023,Sổ tay sinh viên 2023,quy_che_dao_tao,"
+            "https://example.invalid/st,2023-04-26,true,st.pdf\n"
+            "ctdt-bao-cao-tu-danh-gia-cntt,Báo cáo tự đánh giá,ctdt,"
+            "https://example.invalid/bc,2025-07-01,true,bc.pdf\n"
+        ),
+    )
+    legacy_docs = load_manifest(legacy_csv)
+    assert legacy_docs[0].doc_tier == "handbook"
+    assert legacy_docs[0].superseded_by is None
+    assert legacy_docs[0].source_note is None
+    assert legacy_docs[1].doc_tier == "report"
+    assert legacy_docs[1].superseded_by is None
+    assert legacy_docs[1].source_note is None
+
+    v11_csv = _write_csv(
+        tmp_path / "v11.csv",
+        (
+            "doc_id,title,doc_type,source_url,issued_date,effective,path,"
+            "cohort_from,cohort_to,doc_tier,superseded_by,source_note\n"
+            "qd-old,Quyết định cũ,hoc_phi,https://example.invalid/old,2024-01-01,false,old.pdf,"
+            "2024,2025, Handbook , qd-new ,\"Replaced by 2026 notice, page 2\"\n"
+        ),
+    )
+    v11_docs = load_manifest(v11_csv)
+    assert v11_docs[0].doc_tier == "handbook"
+    assert v11_docs[0].superseded_by == "qd-new"
+    assert v11_docs[0].source_note == "Replaced by 2026 notice, page 2"
+
+    bad_tier_csv = _write_csv(
+        tmp_path / "bad_tier.csv",
+        (
+            "doc_id,title,doc_type,source_url,issued_date,effective,path,"
+            "cohort_from,cohort_to,doc_tier,superseded_by,source_note\n"
+            "doc-bad,Blog post,ctdt,https://example.invalid/b,2025-01-01,true,b.pdf,"
+            ",,blog,,\n"
+        ),
+    )
+    with pytest.raises(ManifestError, match=r"Row 2.*doc_tier.*blog"):
+        load_manifest(bad_tier_csv)

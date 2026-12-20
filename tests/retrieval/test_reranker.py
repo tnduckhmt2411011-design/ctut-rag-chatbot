@@ -3,12 +3,23 @@ from datetime import date
 
 import pytest
 
-from ctut_rag.ingest.models import Chunk
-from ctut_rag.retrieval.reranker import CrossEncoderReranker
+from ctut_rag.ingest.models import Chunk, DocTier
+from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    DEFAULT_RERANK_TIER_ORDERING,
+    CrossEncoderReranker,
+)
 from ctut_rag.retrieval.store import RetrievedChunk
 
 
-def _rc(chunk_id: str, text: str, score: float = 0.0) -> RetrievedChunk:
+def _rc(
+    chunk_id: str,
+    text: str,
+    score: float = 0.0,
+    *,
+    doc_tier: DocTier = "primary",
+    superseded_by: str | None = None,
+) -> RetrievedChunk:
     return RetrievedChunk(
         chunk=Chunk(
             id=chunk_id,
@@ -17,6 +28,8 @@ def _rc(chunk_id: str, text: str, score: float = 0.0) -> RetrievedChunk:
             title="Văn bản CTUT",
             effective=True,
             issued_date=date(2025, 4, 3),
+            doc_tier=doc_tier,
+            superseded_by=superseded_by,
         ),
         score=score,
     )
@@ -202,3 +215,65 @@ def test_reranker_lifecycle_dedup_kwargs_2d_logits_and_thread_lock(
     assert ce_init_calls[0]["device"] == "cpu"
     assert ce_init_calls[0]["max_length"] == 256
     assert isinstance(ce_init_calls[0]["activation_fn"], torch.nn.Identity)
+
+
+def test_reranker_tier_ordering_preserves_raw_sigmoid_scores() -> None:
+    assert DEFAULT_RERANK_TIER_ORDERING == {"primary": 1.0, "handbook": 0.95, "report": 0.80}
+    assert DEFAULT_RERANK_SUPERSEDED_ORDERING == 0.90
+
+    sig_10 = 1.0 / (1.0 + math.exp(-1.0))
+    sig_12 = 1.0 / (1.0 + math.exp(-1.2))
+    cands = [
+        _rc("rep:0", "Báo cáo", doc_tier="report"),
+        _rc("pri:0", "Quy chế", doc_tier="primary"),
+    ]
+
+    # Default leaves raw sigmoid ordering untouched.
+    default_rr = CrossEncoderReranker(model=_FakeCrossEncoder([1.2, 1.0]))
+    default_ranked = default_rr.rerank("q", cands, top_n=2)
+    assert [item.chunk.id for item in default_ranked] == ["rep:0", "pri:0"]
+    assert default_ranked[0].score == pytest.approx(sig_12)
+    assert default_ranked[1].score == pytest.approx(sig_10)
+
+    # Tier ordering puts primary ahead of report while keeping exact raw sigmoid scores.
+    custom_weights = dict(DEFAULT_RERANK_TIER_ORDERING)
+    weighted_rr = CrossEncoderReranker(
+        model=_FakeCrossEncoder([1.2, 1.0]),
+        tier_ordering_weights=custom_weights,
+        superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    )
+    custom_weights["report"] = 1.0  # Mutating caller dict must not affect reranker state.
+    weighted_ranked = weighted_rr.rerank("q", cands, top_n=2)
+    assert [item.chunk.id for item in weighted_ranked] == ["pri:0", "rep:0"]
+    assert weighted_ranked[0].score == pytest.approx(sig_10)
+    assert weighted_ranked[1].score == pytest.approx(sig_12)
+
+    # Superseded chunk is penalized; whitespace superseded_by="   " is NOT penalized.
+    sup_cands = [
+        _rc("old:0", "Cũ", doc_tier="primary", superseded_by="new-doc"),
+        _rc("blank:0", "Không đổi", doc_tier="primary", superseded_by="   "),
+        _rc("cur:0", "Mới", doc_tier="primary"),
+    ]
+    sup_rr = CrossEncoderReranker(
+        model=_FakeCrossEncoder([1.2, 1.05, 1.0]),
+        tier_ordering_weights=DEFAULT_RERANK_TIER_ORDERING,
+        superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    )
+    sup_ranked = sup_rr.rerank("q", sup_cands, top_n=3)
+    assert [item.chunk.id for item in sup_ranked] == ["blank:0", "cur:0", "old:0"]
+    assert sup_ranked[0].score == pytest.approx(1.0 / (1.0 + math.exp(-1.05)))
+    assert sup_ranked[1].score == pytest.approx(sig_10)
+    assert sup_ranked[2].score == pytest.approx(sig_12)
+
+    # Invalid weights rejected.
+    for bad in (True, False, "0.5", float("nan"), float("inf"), 0.0, -0.1, 1.01):
+        with pytest.raises(ValueError):
+            CrossEncoderReranker(
+                model=_FakeCrossEncoder([1.0]),
+                superseded_ordering_weight=bad,  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError):
+            CrossEncoderReranker(
+                model=_FakeCrossEncoder([1.0]),
+                tier_ordering_weights={"report": bad},  # type: ignore[dict-item]
+            )

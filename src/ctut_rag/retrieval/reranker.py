@@ -2,11 +2,20 @@ import gc
 import inspect
 import math
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ctut_rag._validation import require_int
+from ctut_rag.ingest.models import Chunk, is_superseded
+from ctut_rag.retrieval.hybrid import _validate_unit_weight, _validate_unit_weight_map
 from ctut_rag.retrieval.store import RetrievedChunk
+
+DEFAULT_RERANK_TIER_ORDERING: dict[str, float] = {
+    "primary": 1.0,
+    "handbook": 0.95,
+    "report": 0.80,
+}
+DEFAULT_RERANK_SUPERSEDED_ORDERING: float = 0.90
 
 
 def _coerce_logit(value: Any) -> float:
@@ -64,6 +73,8 @@ class CrossEncoderReranker:
         max_length: int = 512,
         batch_size: int = 16,
         torch_threads: int | None = None,
+        tier_ordering_weights: Mapping[str, float] | None = None,
+        superseded_ordering_weight: float = 1.0,
     ) -> None:
         if not model_name.strip():
             raise ValueError("model_name must be non-empty")
@@ -73,11 +84,21 @@ class CrossEncoderReranker:
             raise ValueError(f"batch_size phải >= 1, nhận {batch_size!r}.")
         if torch_threads is not None and require_int(torch_threads, name="torch_threads") < 1:
             raise ValueError(f"torch_threads phải >= 1, nhận {torch_threads!r}.")
+        validated_tier_ordering = _validate_unit_weight_map(
+            tier_ordering_weights,
+            name="tier_ordering_weights",
+        )
+        validated_superseded_ordering = _validate_unit_weight(
+            superseded_ordering_weight,
+            name="superseded_ordering_weight",
+        )
 
         self.model_name = model_name.strip()
         self._max_length = max_length
         self.batch_size = batch_size
         self._torch_threads = torch_threads
+        self.tier_ordering_weights = validated_tier_ordering
+        self.superseded_ordering_weight = validated_superseded_ordering
         self._model: Any | None = model
         self._owns_model = model is None
         self._model_lock = threading.Lock()
@@ -151,16 +172,25 @@ class CrossEncoderReranker:
                 f"Reranker trả về {len(raw_logits)} điểm cho {len(deduped)} cặp ứng viên."
             )
 
-        scored = [
-            (
-                _sigmoid(_coerce_logit(logit)),
-                idx,
-                item.chunk,
+        scored: list[tuple[float, float, int, Chunk]] = []
+        for idx, (item, logit) in enumerate(zip(deduped, raw_logits, strict=True)):
+            raw_score = _sigmoid(_coerce_logit(logit))
+            chunk = item.chunk
+            tier_w = (
+                self.tier_ordering_weights.get(chunk.doc_tier, 1.0)
+                if self.tier_ordering_weights is not None
+                else 1.0
             )
-            for idx, (item, logit) in enumerate(zip(deduped, raw_logits, strict=True))
-        ]
-        scored.sort(key=lambda row: (-row[0], row[1]))
-        return [RetrievedChunk(chunk=ch, score=score) for score, _, ch in scored[:top_n]]
+            sup_w = (
+                self.superseded_ordering_weight
+                if is_superseded(chunk.superseded_by)
+                else 1.0
+            )
+            # Keep raw sigmoid score untouched for refusal gating; apply tie-breaking multiplier
+            # solely to sort order.
+            scored.append((raw_score * tier_w * sup_w, raw_score, idx, chunk))
+        scored.sort(key=lambda row: (-row[0], row[2]))
+        return [RetrievedChunk(chunk=ch, score=raw_score) for _, raw_score, _, ch in scored[:top_n]]
 
     def close(self) -> None:
         """Release underlying CrossEncoder model references to free RAM."""

@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from ctut_rag.ingest.manifest import ManifestError, load_manifest
-from ctut_rag.ingest.models import Document
+from ctut_rag.ingest.models import VALID_DOC_TIERS, Document
 
 REQUIRED_DOC_TYPES: tuple[str, ...] = (
     "quy_che_dao_tao",
@@ -79,6 +79,71 @@ def _validate_document(
             f"[{doc.doc_id}] Invalid source_url '{doc.source_url}' (expected http/https URL)."
         )
 
+    if doc.doc_tier not in VALID_DOC_TIERS:
+        allowed = ", ".join(sorted(VALID_DOC_TIERS))
+        errors.append(
+            f"[{doc.doc_id}] Invalid doc_tier '{doc.doc_tier}' (expected one of: {allowed})."
+        )
+
+    return errors
+
+
+def _validate_supersession(docs: list[Document], docs_by_id: dict[str, Document]) -> list[str]:
+    errors: list[str] = []
+    valid_edges: dict[str, str] = {}
+
+    for doc in docs:
+        target_id = doc.superseded_by
+        if target_id is None:
+            continue
+        if (
+            not isinstance(target_id, str)
+            or not target_id.strip()
+            or target_id != target_id.strip()
+        ):
+            errors.append(
+                f"[{doc.doc_id}] Invalid superseded_by {target_id!r}: "
+                "must be a non-empty trimmed doc_id."
+            )
+            continue
+        if target_id == doc.doc_id:
+            errors.append(f"[{doc.doc_id}] Document cannot supersede itself ('{target_id}').")
+            continue
+        target = docs_by_id.get(target_id)
+        if target is None:
+            errors.append(
+                f"[{doc.doc_id}] superseded_by target '{target_id}' not found in manifest."
+            )
+            continue
+        if doc.effective and not target.effective:
+            errors.append(
+                f"[{doc.doc_id}] Effective document cannot point to ineffective "
+                f"superseded_by target '{target_id}'."
+            )
+        if doc.doc_id not in valid_edges:
+            valid_edges[doc.doc_id] = target_id
+
+    # 3-color DFS (0=unvisited, 1=visiting, 2=done) detects cycles without flagging shared sinks.
+    color: dict[str, int] = {}
+    for start in valid_edges:
+        if color.get(start, 0) != 0:
+            continue
+        path: list[str] = []
+        path_index: dict[str, int] = {}
+        current: str | None = start
+        while current is not None and color.get(current, 0) == 0:
+            color[current] = 1
+            path_index[current] = len(path)
+            path.append(current)
+            nxt = valid_edges.get(current)
+            if nxt is not None and color.get(nxt, 0) == 1:
+                cycle = " -> ".join([*path[path_index[nxt] :], nxt])
+                errors.append(f"[{nxt}] Circular superseded_by chain detected: {cycle}.")
+                break
+            current = nxt
+        for node in path:
+            color[node] = 2
+
     return errors
 
 
@@ -101,9 +166,13 @@ def validate_manifest(
 
     seen_ids: set[str] = set()
     seen_paths: set[str] = set()
+    docs_by_id: dict[str, Document] = {}
     for doc in docs:
         errors.extend(_validate_document(doc, seen_ids, seen_paths, base_dir))
+        if doc.doc_id not in docs_by_id:
+            docs_by_id[doc.doc_id] = doc
 
+    errors.extend(_validate_supersession(docs, docs_by_id))
     return errors
 
 

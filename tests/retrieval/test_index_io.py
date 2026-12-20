@@ -321,3 +321,150 @@ def test_build_index_cli_derives_qdrant_path_and_refuses_empty_corpus(
     assert rc_empty == 1
     with VectorStore(str(custom_idx / "qdrant")) as store:
         assert store.count() == 1
+
+
+def test_record_to_chunk_legacy_fallback_and_roundtrip() -> None:
+    from ctut_rag.retrieval._serde import chunk_to_record, record_to_chunk
+
+    legacy_record = {
+        "id": "qc-so-tay-sinh-vien-2023:0",
+        "doc_id": "qc-so-tay-sinh-vien-2023",
+        "text": "Nội dung sổ tay",
+        "title": "Sổ tay sinh viên 2023",
+        "article": None,
+        "page": 1,
+        "effective": True,
+        "issued_date": "2023-04-26",
+        "source_url": "https://ctuet.edu.vn/st2023.pdf",
+        "cohort_from": None,
+        "cohort_to": None,
+    }
+    legacy_chunk = record_to_chunk(legacy_record)
+    assert legacy_chunk.doc_tier == "handbook"
+    assert legacy_chunk.doc_type is None
+    assert legacy_chunk.superseded_by is None
+
+    with pytest.raises(ValueError, match="doc_tier"):
+        record_to_chunk({**legacy_record, "doc_tier": "blog"})
+    with pytest.raises(ValueError, match="doc_tier"):
+        record_to_chunk({**legacy_record, "doc_tier": 123})
+
+    full_chunk = Chunk(
+        id="hp-old:0",
+        doc_id="hp-old",
+        text="Biểu phí cũ",
+        title="Quy định học phí 2024",
+        article="Điều 1",
+        page=1,
+        effective=False,
+        issued_date=date(2024, 1, 1),
+        source_url="https://ctuet.edu.vn/hp-old.pdf",
+        cohort_from=2024,
+        cohort_to=2025,
+        doc_type="hoc_phi",
+        doc_tier="report",
+        superseded_by="hp-new",
+    )
+    record = chunk_to_record(full_chunk)
+    assert record["doc_type"] == "hoc_phi"
+    assert record["doc_tier"] == "report"
+    assert record["superseded_by"] == "hp-new"
+    assert record_to_chunk(record) == full_chunk
+
+
+def test_restore_index_reupserts_on_metadata_only_change_without_reencoding(
+    tmp_path: Path,
+) -> None:
+    import dataclasses
+
+    from qdrant_client import models
+
+    from ctut_rag.retrieval.index_io import (
+        QDRANT_SYNC_FILENAME,
+        compute_file_sha256,
+        write_qdrant_sync,
+    )
+
+    chunks = _sample_chunks()
+    index_dir = tmp_path / "index"
+    qdrant_path = index_dir / "qdrant"
+    cache_dir = index_dir / "embed_cache"
+
+    with Embedder(
+        "BAAI/bge-m3",
+        cache_dir=cache_dir,
+        encode_fn=lambda texts: [[float(i + 1), 1.0, 0.5] for i, _ in enumerate(texts)],
+    ) as warm_emb:
+        vectors = warm_emb.embed([c.text for c in chunks])
+
+    write_chunks(chunks, index_dir)
+    old_sha = compute_file_sha256(index_dir / "chunks.jsonl")
+    write_qdrant_sync(index_dir, old_sha)
+    with VectorStore(str(qdrant_path)) as store:
+        store.upsert(chunks, vectors)
+
+    mutated = [dataclasses.replace(chunks[0], superseded_by="new-doc"), chunks[1]]
+    write_chunks(mutated, index_dir)
+    new_sha = compute_file_sha256(index_dir / "chunks.jsonl")
+    assert new_sha != old_sha
+
+    encode_calls = 0
+
+    def _forbid_encode(texts: list[str]) -> list[list[float]]:
+        nonlocal encode_calls
+        encode_calls += 1
+        raise AssertionError("restore_index must not re-encode on metadata-only change")
+
+    with (
+        VectorStore(str(qdrant_path)) as store,
+        Embedder("BAAI/bge-m3", cache_dir=cache_dir, encode_fn=_forbid_encode) as emb,
+    ):
+        restored = restore_index(store, index_dir, emb)
+        assert restored == len(mutated)
+        assert encode_calls == 0
+        hits = store.search([1.0, 1.0, 0.5], k=5, only_effective=False)
+        by_id = {h.chunk.id: h.chunk for h in hits}
+        assert by_id[chunks[0].id].superseded_by == "new-doc"
+
+    sync_data = json.loads((index_dir / QDRANT_SYNC_FILENAME).read_text(encoding="utf-8"))
+    assert sync_data["chunks_sha256"] == new_sha
+
+    # Legacy Qdrant point missing doc_tier key must trigger re-upsert with 0 encode calls.
+    legacy_idx = tmp_path / "legacy_index"
+    legacy_qdrant = legacy_idx / "qdrant"
+    write_chunks(chunks, legacy_idx)
+    legacy_sha = compute_file_sha256(legacy_idx / "chunks.jsonl")
+    write_qdrant_sync(legacy_idx, legacy_sha)
+    with VectorStore(str(legacy_qdrant)) as store:
+        store._client.create_collection(
+            collection_name=store.collection_name,
+            vectors_config=models.VectorParams(size=3, distance=models.Distance.COSINE),
+        )
+        store._client.upsert(
+            collection_name=store.collection_name,
+            points=[
+                models.PointStruct(
+                    id=idx + 1,
+                    vector=vec,
+                    payload={
+                        "id": chunk.id,
+                        "doc_id": chunk.doc_id,
+                        "text": chunk.text,
+                        "title": chunk.title,
+                        "effective": chunk.effective,
+                    },
+                )
+                for idx, (chunk, vec) in enumerate(zip(chunks, vectors, strict=True))
+            ],
+        )
+
+    with (
+        VectorStore(str(legacy_qdrant)) as store,
+        Embedder("BAAI/bge-m3", cache_dir=cache_dir, encode_fn=_forbid_encode) as emb,
+    ):
+        restored = restore_index(store, legacy_idx, emb)
+        assert restored == len(chunks)
+        assert encode_calls == 0
+        sample = store.sample_payload()
+        assert sample is not None
+        assert {"doc_type", "doc_tier", "superseded_by"}.issubset(sample)

@@ -681,6 +681,9 @@ def chunk_document(
             source_url=doc.source_url,
             cohort_from=doc.cohort_from,
             cohort_to=doc.cohort_to,
+            doc_type=doc.doc_type,
+            doc_tier=doc.doc_tier,
+            superseded_by=doc.superseded_by,
         )
         for idx, (article, page_num, chunk_text) in enumerate(raw_chunks)
     ]

@@ -11,7 +11,7 @@ from ctut_rag.api.main import LLM_OVERLOAD_MESSAGE, create_app
 from ctut_rag.api.session import SessionStore
 from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import PROMPT_INJECTION_REPLY, RagPipeline
-from ctut_rag.ingest.models import Chunk
+from ctut_rag.ingest.models import Chunk, DocTier
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolCall, ToolSpec
 from ctut_rag.retrieval.store import RetrievedChunk
 from ctut_rag.tools.rules import Band, GradingRules
@@ -24,6 +24,10 @@ def _sample_chunk(
     article: str | None = "Điều 9",
     page: int | None = 10,
     text: str = "Điều 9: GPA từ 3.60 trở lên xếp loại Xuất sắc.",
+    *,
+    doc_type: str | None = None,
+    doc_tier: DocTier = "primary",
+    superseded_by: str | None = None,
 ) -> RetrievedChunk:
     return RetrievedChunk(
         chunk=Chunk(
@@ -38,6 +42,9 @@ def _sample_chunk(
             source_url=f"https://ctuet.edu.vn/{doc_id}.pdf",
             cohort_from=2025,
             cohort_to=None,
+            doc_type=doc_type,
+            doc_tier=doc_tier,
+            superseded_by=superseded_by,
         ),
         score=0.92,
     )
@@ -180,7 +187,16 @@ def _parse_sse(raw_text: str) -> list[tuple[str, dict[str, object]]]:
 
 
 def test_stream_emits_token_then_sources_then_done() -> None:
-    chunks = [_sample_chunk(), _sample_chunk(chunk_id="qc-2025:1", article="Điều 10")]
+    chunks = [
+        _sample_chunk(doc_type="quy_che"),
+        _sample_chunk(
+            chunk_id="qc-2025:1",
+            article="Điều 10",
+            doc_type="bao_cao",
+            doc_tier="report",
+            superseded_by="qc-2026",
+        ),
+    ]
     retriever = _StubRetriever(chunks)
     llm = _StreamingLLM(tokens=["Theo ", "Điều 9 [1], ", "GPA >= 3.60."])
     store = SessionStore()
@@ -208,7 +224,17 @@ def test_stream_emits_token_then_sources_then_done() -> None:
     sources_payload = events[-2][1]["sources"]
     assert isinstance(sources_payload, list) and len(sources_payload) == 2
     assert sources_payload[0]["cited"] is True
+    assert sources_payload[0]["issued_date"] == "2025-04-03"
+    assert sources_payload[0]["doc_type"] == "quy_che"
+    assert sources_payload[0]["doc_tier"] == "primary"
+    assert sources_payload[0]["freshness"] == "current"
+    assert sources_payload[0]["superseded_by"] is None
     assert sources_payload[1]["cited"] is False
+    assert sources_payload[1]["issued_date"] == "2025-04-03"
+    assert sources_payload[1]["doc_type"] == "bao_cao"
+    assert sources_payload[1]["doc_tier"] == "report"
+    assert sources_payload[1]["freshness"] == "reference"
+    assert sources_payload[1]["superseded_by"] == "qc-2026"
 
     done_payload = events[-1][1]
     assert done_payload["refused"] is False

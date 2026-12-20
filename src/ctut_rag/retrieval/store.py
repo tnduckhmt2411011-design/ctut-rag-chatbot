@@ -190,9 +190,33 @@ class VectorStore:
             return 0
         return int(self._client.count(collection_name=self.collection_name, exact=True).count)
 
+    def sample_payload(self) -> dict[str, Any] | None:
+        """Return payload dict of one stored point, or None if collection is missing or empty."""
+        if not self._client.collection_exists(self.collection_name):
+            return None
+        points, _ = self._client.scroll(
+            collection_name=self.collection_name,
+            limit=1,
+            with_payload=True,
+            with_vectors=False,
+        )
+        if not points:
+            return None
+        payload = points[0].payload
+        return dict(payload) if isinstance(payload, dict) else {}
+
     def reset(self) -> None:
         """Delete the collection so stale chunks from older configs cannot persist."""
         if self._client.collection_exists(self.collection_name):
+            # qdrant-client 1.20 QdrantLocal.delete_collection omits collection.close(), leaving
+            # storage.sqlite locked on Windows so rmtree(ignore_errors=True) fails silently.
+            inner = getattr(self._client, "_client", None)
+            collections = getattr(inner, "collections", None)
+            if isinstance(collections, dict):
+                local_col = collections.get(self.collection_name)
+                close_fn = getattr(local_col, "close", None)
+                if callable(close_fn):
+                    close_fn()
             self._client.delete_collection(self.collection_name)
 
     def close(self) -> None:

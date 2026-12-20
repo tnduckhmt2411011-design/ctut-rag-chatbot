@@ -34,7 +34,11 @@ from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
 from ctut_rag.retrieval.hybrid import HybridRetriever
 from ctut_rag.retrieval.index_io import load_chunks, restore_index
-from ctut_rag.retrieval.reranker import CrossEncoderReranker
+from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    DEFAULT_RERANK_TIER_ORDERING,
+    CrossEncoderReranker,
+)
 from ctut_rag.retrieval.store import VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
 
@@ -212,6 +216,11 @@ def _to_source_responses(sources: Sequence[Any]) -> list[SourceResponse]:
             source_url=src.source_url,
             snippet=src.snippet,
             cited=src.cited,
+            issued_date=getattr(src, "issued_date", None),
+            doc_type=getattr(src, "doc_type", None),
+            doc_tier=getattr(src, "doc_tier", "primary"),
+            freshness=getattr(src, "freshness", "current"),
+            superseded_by=getattr(src, "superseded_by", None),
         )
         for src in sources
     ]
@@ -345,6 +354,8 @@ def create_app(
                     CrossEncoderReranker(
                         model_name=cfg.rerank_model,
                         torch_threads=cfg.torch_threads,
+                        tier_ordering_weights=DEFAULT_RERANK_TIER_ORDERING,
+                        superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
                     )
                 )
                 if cfg.rerank_model is not None

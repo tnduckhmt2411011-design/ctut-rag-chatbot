@@ -321,3 +321,44 @@ def test_format_attachment_title_preserves_page_context_and_word_boundaries() ->
     truncated = format_attachment_title(long_title, "", total_attachments=1)
     assert len(truncated) <= 200
     assert truncated.endswith("abcde")
+
+
+def test_write_manifest_csv_preserves_12_columns_and_commas(tmp_path: Path) -> None:
+    docs = [
+        Document(
+            doc_id="qd-731",
+            title="Quy định mức thu học phí 2024-2025",
+            doc_type="hoc_phi",
+            source_url="https://phongtckt.ctuet.edu.vn/qd-731/",
+            issued_date=date(2024, 9, 1),
+            effective=False,
+            path="data/raw/hoc_phi/qd-731.pdf",
+            cohort_from=2024,
+            cohort_to=2025,
+            doc_tier="primary",
+            superseded_by="qd-425",
+            source_note="Superseded by QD 425, Annex A, effective 2026-2027",
+        ),
+        Document(
+            doc_id="st-2026",
+            title="Sổ tay sinh viên 2026",
+            doc_type="quy_che_dao_tao",
+            source_url="https://phongctct.ctuet.edu.vn/st-2026/",
+            issued_date=date(2026, 6, 12),
+            effective=True,
+            path="data/raw/quy_che_dao_tao/st-2026.pdf",
+            doc_tier="handbook",
+            superseded_by=None,
+            source_note=None,
+        ),
+    ]
+    manifest_path = tmp_path / "manifest_12.csv"
+
+    write_manifest_csv(docs, manifest_path)
+    header = manifest_path.read_text(encoding="utf-8").splitlines()[0]
+    assert header == (
+        "doc_id,title,doc_type,source_url,issued_date,effective,path,"
+        "cohort_from,cohort_to,doc_tier,superseded_by,source_note"
+    )
+    loaded = load_manifest(manifest_path)
+    assert loaded == docs
