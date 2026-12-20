@@ -44,7 +44,7 @@
   - `eval/goldset.jsonl` intact (`160` rows: `112 dev + 48 test`).
 - [ ] **Step 2: Run test to verify RED**
   Run: `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/eval/test_goldset_v2.py -q`
-- [ ] **Step 3: Build `eval/goldset_v2_dev.jsonl`** (UTF-8 without BOM, `\n`, `ensure_ascii=False`) reading ONLY `split == "dev"` from `eval/goldset.jsonl`, applying all 16 explicit row updates (`dev-seed-05/23/38/46`, `dev-seed-01/var-01/22`, `dev-seed-25/var-15`, `dev-mt-05` PII scrub, keeping `dev-seed-02/34/10/var-07/24/32`) and adding `dev-v2-01..21` with `>= 8`-word verbatim quotes / `article` and verified math.
+- [ ] **Step 3: Build `eval/goldset_v2_dev.jsonl`** (UTF-8 without BOM, `\n`, `ensure_ascii=False`) reading ONLY `split == "dev"` from `eval/goldset.jsonl`, applying the 16 reviewed rows (10 updated: `dev-seed-05/23/38/46`, `dev-seed-01/22`, `dev-var-01`, `dev-seed-25`, `dev-var-15`, `dev-mt-05` PII scrub; 6 kept: `dev-seed-02/10/24/32/34`, `dev-var-07`) and adding `dev-v2-01..21` with `>= 8`-word verbatim quotes / `article` and verified math.
 - [ ] **Step 4: Run tests & ruff to confirm GREEN**
   Run: `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/eval/ -q; uv run --no-sync ruff check tests/eval/`
 - [ ] **Step 5: Commit**

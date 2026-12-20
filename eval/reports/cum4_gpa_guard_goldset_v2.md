@@ -42,7 +42,7 @@
   - **Quy tắc 6:** nhấn mạnh gắn `category` cho học phần không tính ĐTB, không lặp `attempt=2` khi chỉ có 1 lần học, và chỉ diễn giải đúng con số/xếp loại/khoảng điểm có trực tiếp trong kết quả công cụ hoặc ngữ cảnh.
 - **Lớp 2 (`src/ctut_rag/tools/registry.py` — `infer_excluded_category` tại ranh giới `run_tool()`):**
   - Giữ thuần túy `src/ctut_rag/tools/gpa.py` và `src/ctut_rag/api/tools_router.py` (`0` thay đổi hành vi `/tools/gpa`).
-  - Chuẩn hóa `NFC` → `đ/Đ → d` → `NFD` bỏ dấu → chữ thường; có guard phòng vệ `rules` không hợp lệ và guard phủ định chuyên ngành lý thuyết/sư phạm (`sinh ly`, `quan ly`, `kinh te`, `to chuc thi dau`, `ly luan`, `phuong phap`, `lich su`, `luat`, `tam ly hoc`, `de cuong`); khớp mẫu không mơ hồ GDQP/GDTC và trả đúng chuỗi gốc trong `rules.excluded_categories`.
+  - Chuẩn hóa `NFC` → `đ/Đ → d` → `NFD` bỏ dấu → chữ thường; có guard phòng vệ `rules` không hợp lệ và guard phủ định chuyên ngành lý thuyết/sư phạm (`sinh ly`, `quan ly`, `kinh te`, `khoa hoc`, `to chuc thi dau`, `ly luan`, `phuong phap`, `lich su`, `luat`, `tam ly`, `de cuong`); khớp mẫu không mơ hồ GDQP/GDTC (`\bqpan\d*\b`, `\bgdqp(?:an)?\d*\b`, `\bgdtc\d*\b`, ...) và trả đúng chuỗi gốc trong `rules.excluded_categories`.
   - Khi Lớp 2 thực sự can thiệp (`raw_category` là `None` hoặc `"normal"`), `run_tool()` gắn thêm khóa minh bạch `"inferred_categories"` vào dict trả về cho LLM-judge (giữ nguyên schema khi Lớp 1 đã truyền đúng; chuỗi `""` / toàn khoảng trắng vẫn trả lỗi `{"error": ...}`).
 
 ### 1.2. Hiệu quả thực nghiệm trên `gemini-3.5-flash-lite`
@@ -63,7 +63,7 @@
 - **Đóng băng `v1.0`:** `eval/goldset.jsonl` giữ nguyên `160` dòng (`112 dev + 48 test`), `git diff` = `0`.
 - **Cấu trúc `eval/goldset_v2_dev.jsonl` (`133` dòng `split="dev"`):**
   - `38 policy`, `39 procedure`, `13 multi_turn`, `16 calc`, **`27 out_of_scope` (`20.30% >= 20%`)**, `106` eligible.
-  - Rà soát `16` dòng trên `112` `dev` cũ: cập nhật `10` dòng (`dev-seed-05/23/38/46` → `procedure`; `dev-seed-25/var-15` → `out_of_scope`; `dev-seed-01/var-01/22` cập nhật ref 2026/online; `dev-mt-05` lược bỏ tên/SĐT di động cán bộ), giữ nguyên `6` dòng đã rà soát (`dev-seed-02/34/10/var-07/24/32`) + `96` dòng gốc không đổi (`10 + 6 + 96 = 112`).
+  - Rà soát `16` dòng trên `112` `dev` cũ: cập nhật `10` dòng (`dev-seed-05/23/38/46` → `procedure`; `dev-seed-25`, `dev-var-15` → `out_of_scope`; `dev-seed-01/22`, `dev-var-01` cập nhật ref 2026/online; `dev-mt-05` lược bỏ tên/SĐT di động cán bộ), giữ nguyên `6` dòng đã rà soát (`dev-seed-02/10/24/32/34`, `dev-var-07`) + `96` dòng gốc không đổi (`10 + 6 + 96 = 112`).
   - Thêm `21` câu mới `dev-v2-01..21`: tài liệu 2026, cặp học phí `2025–2026` vs `2026–2027`, `4` câu `calc` GDQP/GDTC/học bổng (`dev-v2-11..14`), `1` câu `multi_turn` 2 lượt (`dev-v2-15`), `4` câu OOS `0`-hit (`dev-v2-16..19`), `2` biến thể không dấu (`dev-v2-20` → `dev-v2-01`, `dev-v2-21` → `dev-seed-23`).
 - **Kiểm định tự động (`tests/eval/test_goldset_v2.py` — `11 passed`):**
   - `validate_goldset(items, chunks_by_doc=chunks_by_doc) == []`.

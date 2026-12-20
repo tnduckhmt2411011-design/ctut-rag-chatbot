@@ -60,9 +60,9 @@ Sau khi **Cụm 3** hoàn tất (`eval/reports/cum3_year_boost_judge.md`, `docs/
   ```
   1. **Guard phòng vệ `rules`:** nếu `not isinstance(rules, GradingRules)` hoặc `isinstance(rules.excluded_categories, (str, bytes))` hoặc `not isinstance(rules.excluded_categories, Sequence)` → trả `None` ngay (để `compute_gpa()` xử lý lỗi `rules` đúng hợp đồng cũ).
   2. **Chuẩn hóa `course_name`:** `NFC` → `đ/Đ → d` → `NFD` bỏ `Mn` → `lowercase` → thay ký tự không phải `[a-z0-9]` bằng khoảng trắng → gộp khoảng trắng thừa + `strip()`.
-  3. **Guard học phần chuyên ngành (tránh false positive):** nếu tên đã chuẩn hóa khớp tiền tố chuyên ngành lý thuyết/sư phạm `(?:^|\s)(?:sinh ly|quan ly|kinh te|to chuc thi dau|ly luan|phuong phap|lich su|luat|tam ly hoc|de cuong)\b` → trả `None`.
+  3. **Guard học phần chuyên ngành (tránh false positive):** nếu tên đã chuẩn hóa khớp tiền tố chuyên ngành lý thuyết/sư phạm `(?:^|\s)(?:sinh ly|quan ly|kinh te|khoa hoc|to chuc thi dau|ly luan|phuong phap|lich su|luat|tam ly|de cuong)\b` → trả `None`.
   4. **Khớp mẫu không mơ hồ:**
-     - **GDQP:** `\bgdqp(?:an)?\d*\b`, `\bqpan\b`, `\bgd\s*qp(?:\s*an)?\b`, `\bgiao\s+duc\s+qp(?:\s*an)?\b`, `\bgiao\s+duc\s+quoc\s+phong\b`, `\bqp\s+an\b`, `\bquoc\s+phong(?:\s+va)?\s+an\s+ninh\b` → thứ tự ưu tiên tìm trong `rules.excluded_categories`: `("gdqp", "gdqp_an", "condition")`.
+     - **GDQP:** `\bgdqp(?:an)?\d*\b`, `\bqpan\d*\b`, `\bgd\s*qp(?:\s*an)?\b`, `\bgiao\s+duc\s+qp(?:\s*an)?\b`, `\bgiao\s+duc\s+quoc\s+phong\b`, `\bqp\s+an\b`, `\bquoc\s+phong(?:\s+va)?\s+an\s+ninh\b` → thứ tự ưu tiên tìm trong `rules.excluded_categories`: `("gdqp", "gdqp_an", "condition")`.
      - **GDTC:** `\bgdtc\d*\b`, `\bgd\s+tc\b`, `\bgd\s+the\s+chat\b`, `\bgiao\s+duc\s+tc\b`, `\bgiao\s+duc\s+the\s+chat\b`, `\bthe\s+duc\s+the\s+thao\b` → thứ tự ưu tiên tìm trong `rules.excluded_categories`: `("gdtc", "condition")`.
      - *(Không khớp từ đơn mơ hồ như `"the chat"` đơn lẻ hay `"quoc phong"` không kèm bối cảnh.)*
   5. **Trả về đúng chuỗi gốc (original casing)** của phần tử khớp trong `rules.excluded_categories`, hoặc `None` nếu không khớp.
