@@ -6,9 +6,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ctut_rag._validation import require_int
-from ctut_rag.ingest.models import Chunk, is_superseded
+from ctut_rag.ingest.models import Chunk
 from ctut_rag.retrieval.hybrid import _validate_unit_weight, _validate_unit_weight_map
 from ctut_rag.retrieval.store import RetrievedChunk
+from ctut_rag.retrieval.year_boost import extract_academic_years, resolve_year_multipliers
 
 DEFAULT_RERANK_TIER_ORDERING: dict[str, float] = {
     "primary": 1.0,
@@ -16,6 +17,8 @@ DEFAULT_RERANK_TIER_ORDERING: dict[str, float] = {
     "report": 0.80,
 }
 DEFAULT_RERANK_SUPERSEDED_ORDERING: float = 0.90
+DEFAULT_RERANK_YEAR_MISMATCH_ORDERING: float = 0.85
+DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC: int = 1
 
 
 def _coerce_logit(value: Any) -> float:
@@ -75,6 +78,9 @@ class CrossEncoderReranker:
         torch_threads: int | None = None,
         tier_ordering_weights: Mapping[str, float] | None = None,
         superseded_ordering_weight: float = 1.0,
+        year_mismatch_ordering_weight: float = DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
+        enable_year_aware_ordering: bool = False,
+        max_handbook_chunks_per_doc: int | None = None,
     ) -> None:
         if not model_name.strip():
             raise ValueError("model_name must be non-empty")
@@ -92,6 +98,21 @@ class CrossEncoderReranker:
             superseded_ordering_weight,
             name="superseded_ordering_weight",
         )
+        validated_year_mismatch_ordering = _validate_unit_weight(
+            year_mismatch_ordering_weight,
+            name="year_mismatch_ordering_weight",
+        )
+        if not isinstance(enable_year_aware_ordering, bool):
+            raise ValueError(
+                f"enable_year_aware_ordering phải là bool, nhận {enable_year_aware_ordering!r}."
+            )
+        if max_handbook_chunks_per_doc is not None and require_int(
+            max_handbook_chunks_per_doc,
+            name="max_handbook_chunks_per_doc",
+        ) < 1:
+            raise ValueError(
+                f"max_handbook_chunks_per_doc phải >= 1, nhận {max_handbook_chunks_per_doc!r}."
+            )
 
         self.model_name = model_name.strip()
         self._max_length = max_length
@@ -99,6 +120,9 @@ class CrossEncoderReranker:
         self._torch_threads = torch_threads
         self.tier_ordering_weights = validated_tier_ordering
         self.superseded_ordering_weight = validated_superseded_ordering
+        self.year_mismatch_ordering_weight = validated_year_mismatch_ordering
+        self.enable_year_aware_ordering = enable_year_aware_ordering
+        self.max_handbook_chunks_per_doc = max_handbook_chunks_per_doc
         self._model: Any | None = model
         self._owns_model = model is None
         self._model_lock = threading.Lock()
@@ -172,6 +196,9 @@ class CrossEncoderReranker:
                 f"Reranker trả về {len(raw_logits)} điểm cho {len(deduped)} cặp ứng viên."
             )
 
+        q_years = (
+            extract_academic_years(cleaned) if self.enable_year_aware_ordering else frozenset()
+        )
         scored: list[tuple[float, float, int, Chunk]] = []
         for idx, (item, logit) in enumerate(zip(deduped, raw_logits, strict=True)):
             raw_score = _sigmoid(_coerce_logit(logit))
@@ -181,16 +208,40 @@ class CrossEncoderReranker:
                 if self.tier_ordering_weights is not None
                 else 1.0
             )
-            sup_w = (
-                self.superseded_ordering_weight
-                if is_superseded(chunk.superseded_by)
-                else 1.0
+            sup_w, year_w = resolve_year_multipliers(
+                chunk.title,
+                chunk.superseded_by,
+                q_years,
+                base_superseded_weight=self.superseded_ordering_weight,
+                year_mismatch_weight=self.year_mismatch_ordering_weight,
             )
             # Keep raw sigmoid score untouched for refusal gating; apply tie-breaking multiplier
             # solely to sort order.
-            scored.append((raw_score * tier_w * sup_w, raw_score, idx, chunk))
+            scored.append((raw_score * tier_w * sup_w * year_w, raw_score, idx, chunk))
         scored.sort(key=lambda row: (-row[0], row[2]))
-        return [RetrievedChunk(chunk=ch, score=raw_score) for _, raw_score, _, ch in scored[:top_n]]
+
+        if self.max_handbook_chunks_per_doc is None:
+            chosen = scored[:top_n]
+        else:
+            selected: list[tuple[float, float, int, Chunk]] = []
+            overflow: list[tuple[float, float, int, Chunk]] = []
+            handbook_counts: dict[str, int] = {}
+            for row in scored:
+                ch = row[3]
+                if ch.doc_tier == "handbook":
+                    seen_count = handbook_counts.get(ch.doc_id, 0)
+                    if seen_count >= self.max_handbook_chunks_per_doc:
+                        overflow.append(row)
+                        continue
+                    handbook_counts[ch.doc_id] = seen_count + 1
+                selected.append(row)
+                if len(selected) >= top_n:
+                    break
+            if len(selected) < top_n:
+                selected.extend(overflow[: top_n - len(selected)])
+            chosen = selected
+
+        return [RetrievedChunk(chunk=ch, score=raw_score) for _, raw_score, _, ch in chosen]
 
     def close(self) -> None:
         """Release underlying CrossEncoder model references to free RAM."""

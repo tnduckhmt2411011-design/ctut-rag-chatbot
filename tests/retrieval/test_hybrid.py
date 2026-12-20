@@ -14,6 +14,7 @@ from ctut_rag.retrieval.bm25 import Bm25Index, tokenize_vi
 from ctut_rag.retrieval.hybrid import (
     DEFAULT_SUPERSEDED_WEIGHT,
     DEFAULT_TIER_WEIGHTS,
+    DEFAULT_YEAR_MISMATCH_WEIGHT,
     HybridRetriever,
     rrf_fuse,
 )
@@ -400,3 +401,155 @@ def test_hybrid_retriever_min_pool_k_and_exact_report_cap() -> None:
         HybridRetriever(dense=dense, bm25=bm25, max_report_chunks=0)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         HybridRetriever(dense=dense, bm25=bm25, max_chunks_per_doc=True)  # type: ignore[arg-type]
+
+
+def _rc_titled(
+    chunk_id: str,
+    title: str,
+    score: float = 0.5,
+    *,
+    doc_tier: DocTier = "primary",
+    superseded_by: str | None = None,
+) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk=Chunk(
+            id=chunk_id,
+            doc_id=chunk_id.split(":", 1)[0],
+            text=f"Nội dung {chunk_id}",
+            title=title,
+            effective=True,
+            issued_date=date(2025, 4, 3),
+            doc_tier=doc_tier,
+            superseded_by=superseded_by,
+        ),
+        score=score,
+    )
+
+
+def test_rrf_fuse_year_multipliers_and_max_rrf_bound() -> None:
+    assert DEFAULT_YEAR_MISMATCH_WEIGHT == 0.75
+
+    qd731 = _rc_titled(
+        "qd731:0",
+        "Quyết định 731/QĐ-ĐHKTCN về mức thu học phí năm học 2025–2026 CTUT",
+        superseded_by="qd425",
+    )
+    qd425 = _rc_titled(
+        "qd425:0",
+        "Quyết định 425/QĐ-ĐHKTCN về mức thu học phí năm học 2026–2027 CTUT",
+    )
+    timeless = _rc_titled(
+        "qc336:0",
+        "Quy chế đào tạo trình độ đại học 03/04/2025",
+    )
+
+    fused_2526 = rrf_fuse(
+        [[qd425, qd731, timeless], [qd425, qd731, timeless]],
+        k=60,
+        tier_weights=DEFAULT_TIER_WEIGHTS,
+        superseded_weight=DEFAULT_SUPERSEDED_WEIGHT,
+        query_years=frozenset({(2025, 2026)}),
+        year_mismatch_weight=DEFAULT_YEAR_MISMATCH_WEIGHT,
+    )
+    by_id = {item.chunk.id: item.score for item in fused_2526}
+    assert by_id["qd731:0"] == pytest.approx(2.0 / 62.0)  # waived superseded
+    assert by_id["qd425:0"] == pytest.approx((2.0 / 61.0) * 0.75)  # conflicting year
+    assert by_id["qc336:0"] == pytest.approx(2.0 / 63.0)  # timeless unchanged
+    assert max(by_id.values()) <= (2.0 / 61.0) + 1e-12
+    assert [item.chunk.id for item in fused_2526] == ["qd731:0", "qc336:0", "qd425:0"]
+
+    # Query without academic year -> unchanged superseded penalty
+    fused_general = rrf_fuse(
+        [[qd425, qd731]],
+        k=60,
+        tier_weights=DEFAULT_TIER_WEIGHTS,
+        superseded_weight=DEFAULT_SUPERSEDED_WEIGHT,
+        query_years=frozenset(),
+        year_mismatch_weight=DEFAULT_YEAR_MISMATCH_WEIGHT,
+    )
+    assert [item.chunk.id for item in fused_general] == ["qd425:0", "qd731:0"]
+    assert fused_general[1].score == pytest.approx((1.0 / 62.0) * 0.75)
+
+    for bad_w in (0.0, -0.1, 1.01, True, False, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            rrf_fuse([], year_mismatch_weight=bad_w)  # type: ignore[arg-type]
+
+
+def test_hybrid_retriever_year_boost_defaults_single_flag_and_validation() -> None:
+    class _StaticDense:
+        def __init__(self, items: list[RetrievedChunk]) -> None:
+            self._items = items
+
+        def retrieve(
+            self,
+            query: str,
+            k: int = 30,
+            cohort: int | None = None,
+        ) -> list[RetrievedChunk]:
+            del query, cohort
+            return list(self._items[:k])
+
+    class _StaticBm25:
+        def __init__(self, items: list[RetrievedChunk]) -> None:
+            self._items = items
+
+        def search(
+            self,
+            query: str,
+            k: int = 30,
+            only_effective: bool = True,
+            cohort: int | None = None,
+        ) -> list[RetrievedChunk]:
+            del query, only_effective, cohort
+            return list(self._items[:k])
+
+    qd425 = _rc_titled(
+        "qd425:0",
+        "Quyết định 425 mức thu học phí năm học 2026–2027",
+    )
+    qd731 = _rc_titled(
+        "qd731:0",
+        "Quyết định 731 mức thu học phí năm học 2025–2026",
+        superseded_by="qd425",
+    )
+    hits = [qd425, qd731]
+
+    # Default off preserves existing behavior completely
+    default_h = HybridRetriever(
+        dense=_StaticDense(hits),  # type: ignore[arg-type]
+        bm25=_StaticBm25(hits),  # type: ignore[arg-type]
+    )
+    assert default_h.enable_year_boost is False
+    assert default_h.year_mismatch_weight == DEFAULT_YEAR_MISMATCH_WEIGHT
+    res_off = default_h.retrieve("Mức thu học phí năm học 2025–2026", k=2)
+    assert [r.chunk.id for r in res_off] == ["qd425:0", "qd731:0"]
+
+    # Single-flag activation: enable_year_boost=True alone activates waiver AND 0.75 penalty
+    year_h = HybridRetriever(
+        dense=_StaticDense(hits),  # type: ignore[arg-type]
+        bm25=_StaticBm25(hits),  # type: ignore[arg-type]
+        enable_year_boost=True,
+    )
+    res_on = year_h.retrieve("Mức thu học phí năm học 2025–2026", k=2)
+    assert [r.chunk.id for r in res_on] == ["qd731:0", "qd425:0"]
+    assert res_on[0].score == pytest.approx(2.0 / 62.0)
+    assert res_on[1].score == pytest.approx((2.0 / 61.0) * DEFAULT_YEAR_MISMATCH_WEIGHT)
+
+    # No academic year in query -> 100% no-op even when enabled
+    res_no_year = year_h.retrieve("Học phí hiện nay là bao nhiêu?", k=2)
+    assert [r.chunk.id for r in res_no_year] == ["qd425:0", "qd731:0"]
+
+    for bad_flag in (1, 0, "true", None):
+        with pytest.raises(ValueError):
+            HybridRetriever(
+                dense=_StaticDense(hits),  # type: ignore[arg-type]
+                bm25=_StaticBm25(hits),  # type: ignore[arg-type]
+                enable_year_boost=bad_flag,  # type: ignore[arg-type]
+            )
+    for bad_w in (0.0, -0.5, 1.5, True, float("nan")):
+        with pytest.raises(ValueError):
+            HybridRetriever(
+                dense=_StaticDense(hits),  # type: ignore[arg-type]
+                bm25=_StaticBm25(hits),  # type: ignore[arg-type]
+                year_mismatch_weight=bad_w,  # type: ignore[arg-type]
+            )

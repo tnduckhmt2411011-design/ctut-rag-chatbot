@@ -1,11 +1,16 @@
 import math
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING
 
 from ctut_rag._validation import require_int
-from ctut_rag.ingest.models import is_superseded
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.store import RetrievedChunk
+from ctut_rag.retrieval.year_boost import (
+    AcademicYear,
+    extract_academic_years,
+    resolve_year_multipliers,
+)
 
 if TYPE_CHECKING:
     from ctut_rag.generation.pipeline import Retriever
@@ -16,6 +21,7 @@ DEFAULT_TIER_WEIGHTS: dict[str, float] = {
     "report": 0.35,
 }
 DEFAULT_SUPERSEDED_WEIGHT: float = 0.75
+DEFAULT_YEAR_MISMATCH_WEIGHT: float = 0.75
 
 
 def _validate_unit_weight(value: object, *, name: str) -> float:
@@ -49,6 +55,8 @@ def rrf_fuse(
     *,
     tier_weights: Mapping[str, float] | None = None,
     superseded_weight: float = 1.0,
+    query_years: AbstractSet[AcademicYear] | None = None,
+    year_mismatch_weight: float = 1.0,
     max_report_chunks: int | None = None,
     max_chunks_per_doc: int | None = None,
 ) -> list[RetrievedChunk]:
@@ -61,6 +69,10 @@ def rrf_fuse(
     validated_superseded_weight = _validate_unit_weight(
         superseded_weight,
         name="superseded_weight",
+    )
+    validated_year_mismatch_weight = _validate_unit_weight(
+        year_mismatch_weight,
+        name="year_mismatch_weight",
     )
     if max_report_chunks is not None and require_int(
         max_report_chunks,
@@ -98,6 +110,7 @@ def rrf_fuse(
                 first_seen[cid] = seen_counter
                 seen_counter += 1
 
+    active_query_years: AbstractSet[AcademicYear] = query_years or frozenset()
     weighted_scores: dict[str, float] = {}
     for cid, base_score in fused_scores.items():
         chunk = chunks_by_id[cid].chunk
@@ -106,12 +119,14 @@ def rrf_fuse(
             if validated_tier_weights is not None
             else 1.0
         )
-        sup_w = (
-            validated_superseded_weight
-            if is_superseded(chunk.superseded_by)
-            else 1.0
+        sup_w, year_w = resolve_year_multipliers(
+            chunk.title,
+            chunk.superseded_by,
+            active_query_years,
+            base_superseded_weight=validated_superseded_weight,
+            year_mismatch_weight=validated_year_mismatch_weight,
         )
-        weighted_scores[cid] = base_score * tier_w * sup_w
+        weighted_scores[cid] = base_score * tier_w * sup_w * year_w
 
     ordered_ids = sorted(
         weighted_scores.keys(),
@@ -170,6 +185,8 @@ class HybridRetriever:
         min_pool_k: int = 80,
         tier_weights: Mapping[str, float] | None = DEFAULT_TIER_WEIGHTS,
         superseded_weight: float = DEFAULT_SUPERSEDED_WEIGHT,
+        year_mismatch_weight: float = DEFAULT_YEAR_MISMATCH_WEIGHT,
+        enable_year_boost: bool = False,
         max_report_chunks: int | None = 2,
         max_chunks_per_doc: int | None = 6,
     ) -> None:
@@ -184,6 +201,14 @@ class HybridRetriever:
             superseded_weight,
             name="superseded_weight",
         )
+        validated_year_mismatch_weight = _validate_unit_weight(
+            year_mismatch_weight,
+            name="year_mismatch_weight",
+        )
+        if not isinstance(enable_year_boost, bool):
+            raise ValueError(
+                f"enable_year_boost phải là bool, nhận {enable_year_boost!r}."
+            )
         if max_report_chunks is not None and require_int(
             max_report_chunks,
             name="max_report_chunks",
@@ -203,6 +228,8 @@ class HybridRetriever:
         self.min_pool_k = min_pool_k
         self.tier_weights = validated_tier_weights
         self.superseded_weight = validated_superseded_weight
+        self.year_mismatch_weight = validated_year_mismatch_weight
+        self.enable_year_boost = enable_year_boost
         self.max_report_chunks = max_report_chunks
         self.max_chunks_per_doc = max_chunks_per_doc
 
@@ -229,12 +256,15 @@ class HybridRetriever:
             only_effective=self.only_effective,
             cohort=cohort,
         )
+        q_years = extract_academic_years(cleaned) if self.enable_year_boost else frozenset()
         return rrf_fuse(
             [dense_hits, bm25_hits],
             k=self.rrf_k,
             top_n=k,
             tier_weights=self.tier_weights,
             superseded_weight=self.superseded_weight,
+            query_years=q_years,
+            year_mismatch_weight=self.year_mismatch_weight,
             max_report_chunks=self.max_report_chunks,
             max_chunks_per_doc=self.max_chunks_per_doc,
         )
