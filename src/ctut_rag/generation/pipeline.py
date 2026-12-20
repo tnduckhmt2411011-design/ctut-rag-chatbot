@@ -3,7 +3,7 @@ import logging
 import math
 import re
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
 from ctut_rag._redaction import redact_for_log
@@ -123,12 +123,22 @@ class Source:
 
 
 @dataclass(slots=True)
+class ToolExecution:
+    """Deterministic Python tool invocation and its structured result."""
+
+    name: str
+    arguments: dict[str, Any]
+    output: dict[str, Any]
+
+
+@dataclass(slots=True)
 class Answer:
     """Structured RAG pipeline output."""
 
     text: str
     sources: list[Source]
     refused: bool
+    tool_outputs: list[ToolExecution] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -445,13 +455,18 @@ class RagPipeline:
         if prep.early_answer is not None:
             return prep.early_answer
 
-        response = self._generate_with_tools(prep.messages)
+        response, tool_executions = self._generate_with_tools(prep.messages)
         answer_text = response.text.strip()
         if not answer_text:
             raise LLMError("LLM trả về phản hồi rỗng.")
 
         sources = _build_sources(answer_text, prep.prompt_chunks)
-        return Answer(text=answer_text, sources=sources, refused=False)
+        return Answer(
+            text=answer_text,
+            sources=sources,
+            refused=False,
+            tool_outputs=tool_executions,
+        )
 
     def stream_answer(
         self,
@@ -468,14 +483,22 @@ class RagPipeline:
             return
 
         if self.rules is not None and (prep.intent == "calc" or not self.enable_guardrails):
-            response = self._generate_with_tools(prep.messages)
+            response, tool_executions = self._generate_with_tools(prep.messages)
             answer_text = response.text.strip()
             if not answer_text:
                 raise LLMError("LLM trả về phản hồi rỗng.")
             sources = _build_sources(answer_text, prep.prompt_chunks)
             yield ("token", answer_text)
             yield ("sources", sources)
-            yield ("done", Answer(text=answer_text, sources=sources, refused=False))
+            yield (
+                "done",
+                Answer(
+                    text=answer_text,
+                    sources=sources,
+                    refused=False,
+                    tool_outputs=tool_executions,
+                ),
+            )
             return
 
         parts: list[str] = []
@@ -501,16 +524,20 @@ class RagPipeline:
         yield ("sources", sources)
         yield ("done", Answer(text=answer_text, sources=sources, refused=False))
 
-    def _generate_with_tools(self, messages: list[Message]) -> LLMResponse:
+    def _generate_with_tools(
+        self,
+        messages: list[Message],
+    ) -> tuple[LLMResponse, list[ToolExecution]]:
         if self.rules is None:
-            return self.llm.generate(messages)
+            return self.llm.generate(messages), []
 
         conversation = list(messages)
         tool_summaries: list[str] = []
+        tool_executions: list[ToolExecution] = []
         for _ in range(self.max_tool_rounds):
             response = self.llm.generate(conversation, tools=TOOL_SPECS)
             if not response.tool_calls:
-                return response
+                return response, tool_executions
             conversation.append(
                 Message(
                     role="assistant",
@@ -522,6 +549,16 @@ class RagPipeline:
                 tool_result = run_tool(call, self.rules)
                 result_json = json.dumps(tool_result, ensure_ascii=False)
                 tool_summaries.append(f"- {call.name}: {result_json}")
+                safe_args = (
+                    dict(call.arguments) if isinstance(call.arguments, Mapping) else {}
+                )
+                tool_executions.append(
+                    ToolExecution(
+                        name=call.name,
+                        arguments=safe_args,
+                        output=dict(tool_result),
+                    )
+                )
                 conversation.append(
                     Message(
                         role="tool",
@@ -546,4 +583,4 @@ class RagPipeline:
             )
         else:
             final_messages.append(Message(role="user", content=synthesis_note))
-        return self.llm.generate(final_messages, tools=None)
+        return self.llm.generate(final_messages, tools=None), tool_executions

@@ -14,6 +14,7 @@ from ctut_rag.generation.pipeline import (
     Reranker,
     Retriever,
     Source,
+    ToolExecution,
     extract_cited_indices,
 )
 from ctut_rag.generation.prompts import (
@@ -41,6 +42,7 @@ __all__ = [
     "Retriever",
     "SYSTEM_PROMPT",
     "Source",
+    "ToolExecution",
     "build_messages",
     "classify_intent",
     "expand_abbreviations",
