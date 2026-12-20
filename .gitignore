@@ -23,6 +23,10 @@ data/feedback.jsonl
 eval/cache*.jsonl
 eval/contexts*.jsonl
 eval/answers_*.jsonl
+eval/scored_*.jsonl
+eval/summary_*.json
+eval/audit_*
+eval/score_raw_*.md
 
 # Frontend
 web/node_modules/
