@@ -2301,14 +2301,17 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ctut_rag.config import Settings
+    from ctut_rag.retrieval.hybrid import DEFAULT_YEAR_MISMATCH_WEIGHT
     from ctut_rag.retrieval.index_io import compute_file_sha256, write_chunks
     from ctut_rag.retrieval.reranker import (
+        DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
         DEFAULT_RERANK_SUPERSEDED_ORDERING,
         DEFAULT_RERANK_TIER_ORDERING,
+        DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
     )
     from eval.run_eval import RANKING_PROFILES, build_arg_parser
 
-    assert RANKING_PROFILES == ("raw_rrf", "tier_l1", "tier_l1_l2")
+    assert RANKING_PROFILES == ("raw_rrf", "tier_l1", "tier_l1_l2", "tier_l1_l2_year")
 
     call_log: list[str] = []
     captured_hybrid_kwargs: list[dict[str, object]] = []
@@ -2543,6 +2546,42 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
         captured_reranker_kwargs[-1]["superseded_ordering_weight"]
         == DEFAULT_RERANK_SUPERSEDED_ORDERING
     )
+    assert "enable_year_aware_ordering" not in captured_reranker_kwargs[-1]
+    assert "max_handbook_chunks_per_doc" not in captured_reranker_kwargs[-1]
+    assert captured_hybrid_kwargs[-1] == {}
+
+    # tier_l1_l2_year: forwards BOTH L1 year boost AND existing + new L2 kwargs
+    ctx_l1_l2_year = tmp_path / "ctx_l1_l2_year.jsonl"
+    run_retrieve_stage(
+        goldset,
+        ctx_l1_l2_year,
+        split="dev",
+        limit=1,
+        top_k=5,
+        retriever_mode="hybrid",
+        ranking_profile="tier_l1_l2_year",
+        index_dir=index_dir,
+        rerank_model="cross-encoder/test",
+        settings=cfg,
+    )
+    assert captured_hybrid_kwargs[-1] == {
+        "enable_year_boost": True,
+        "year_mismatch_weight": DEFAULT_YEAR_MISMATCH_WEIGHT,
+    }
+    assert captured_reranker_kwargs[-1]["tier_ordering_weights"] == DEFAULT_RERANK_TIER_ORDERING
+    assert (
+        captured_reranker_kwargs[-1]["superseded_ordering_weight"]
+        == DEFAULT_RERANK_SUPERSEDED_ORDERING
+    )
+    assert captured_reranker_kwargs[-1]["enable_year_aware_ordering"] is True
+    assert (
+        captured_reranker_kwargs[-1]["year_mismatch_ordering_weight"]
+        == DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
+    )
+    assert (
+        captured_reranker_kwargs[-1]["max_handbook_chunks_per_doc"]
+        == DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC
+    )
 
     # dense ignores tier_l1_l2 (still calls restore_index, omits ordering kwargs, persists "none")
     call_log.clear()
@@ -2719,6 +2758,24 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
             judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
             settings=cfg,
         )
+
+    # Score stage persists ranking_profile and index_chunks_sha256 in header & Markdown report
+    score_report_path = tmp_path / "rep_header.md"
+    score_summary_path = tmp_path / "sum_header.json"
+    run_score_stage(
+        ans_path,
+        score_report_path,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg,
+        summary_out=score_summary_path,
+    )
+    score_payload = json.loads(score_summary_path.read_text(encoding="utf-8"))
+    assert score_payload["header"]["ranking_profile"] == "tier_l1"
+    assert score_payload["header"]["index_chunks_sha256"] == expected_sha
+    score_md = score_report_path.read_text(encoding="utf-8")
+    assert "ranking_profile" in score_md and "tier_l1" in score_md
+    assert "index_chunks_sha256" in score_md and expected_sha in score_md
 
     # CLI defaults and accepts all ranking profiles
     parser = build_arg_parser()

@@ -29,7 +29,7 @@ from ctut_rag.llm.openai_compat import OpenAICompatibleClient
 from ctut_rag.retrieval._serde import chunk_to_record, record_to_chunk
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
-from ctut_rag.retrieval.hybrid import HybridRetriever
+from ctut_rag.retrieval.hybrid import DEFAULT_YEAR_MISMATCH_WEIGHT, HybridRetriever
 from ctut_rag.retrieval.index_io import (
     compute_file_sha256,
     load_chunks,
@@ -37,8 +37,10 @@ from ctut_rag.retrieval.index_io import (
     restore_index,
 )
 from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
     DEFAULT_RERANK_SUPERSEDED_ORDERING,
     DEFAULT_RERANK_TIER_ORDERING,
+    DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
     CrossEncoderReranker,
 )
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
@@ -60,7 +62,7 @@ from eval.metrics import (
 _VALID_SPLITS = frozenset({"dev", "test", "beta"})
 _VALID_CATEGORIES = frozenset({"policy", "procedure", "calc", "out_of_scope", "multi_turn"})
 _VALID_BACKENDS = ("gemini", "ollama", "openai_compat")
-RANKING_PROFILES = ("raw_rrf", "tier_l1", "tier_l1_l2")
+RANKING_PROFILES = ("raw_rrf", "tier_l1", "tier_l1_l2", "tier_l1_l2_year")
 _DEFAULT_CHUNK_MAX_TOKENS = 300
 _MAX_HYBRID_RRF_SCORE = 2.0 / 61.0
 
@@ -774,6 +776,13 @@ def run_retrieve_stage(
                             max_report_chunks=None,
                             max_chunks_per_doc=None,
                         )
+                    elif selected_ranking_profile == "tier_l1_l2_year":
+                        active_retriever = HybridRetriever(
+                            dense=dense,
+                            bm25=bm25,
+                            enable_year_boost=True,
+                            year_mismatch_weight=DEFAULT_YEAR_MISMATCH_WEIGHT,
+                        )
                     else:
                         active_retriever = HybridRetriever(dense=dense, bm25=bm25)
                 else:
@@ -785,11 +794,22 @@ def run_retrieve_stage(
                     "model_name": cleaned_rerank,
                     "torch_threads": cfg.torch_threads,
                 }
-                if selected_mode == "hybrid" and selected_ranking_profile == "tier_l1_l2":
+                if selected_mode == "hybrid" and selected_ranking_profile in (
+                    "tier_l1_l2",
+                    "tier_l1_l2_year",
+                ):
                     reranker_kwargs["tier_ordering_weights"] = DEFAULT_RERANK_TIER_ORDERING
                     reranker_kwargs["superseded_ordering_weight"] = (
                         DEFAULT_RERANK_SUPERSEDED_ORDERING
                     )
+                    if selected_ranking_profile == "tier_l1_l2_year":
+                        reranker_kwargs["enable_year_aware_ordering"] = True
+                        reranker_kwargs["year_mismatch_ordering_weight"] = (
+                            DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
+                        )
+                        reranker_kwargs["max_handbook_chunks_per_doc"] = (
+                            DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC
+                        )
                 active_reranker = stack.enter_context(CrossEncoderReranker(**reranker_kwargs))
 
             active_rewrite_llm: LLMClient | None = None
@@ -1406,6 +1426,12 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         f"- **git_sha:** `{header['git_sha']}`",
         f"- **split:** `{header['split']}`",
         f"- **retriever_mode:** `{header.get('retriever_mode', 'dense')}`",
+    ]
+    if "ranking_profile" in header:
+        lines.append(f"- **ranking_profile:** `{header['ranking_profile']}`")
+    if "index_chunks_sha256" in header:
+        lines.append(f"- **index_chunks_sha256:** `{header['index_chunks_sha256']}`")
+    lines.extend([
         f"- **rewrite_enabled:** `{header.get('rewrite_enabled', False)}`",
         f"- **tools_enabled:** `{header.get('tools_enabled', False)}`",
         f"- **embed_model:** `{header['embed_model']}`",
@@ -1436,7 +1462,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         "",
         "| Nhóm | Số câu | Recall@k | MRR | Từ chối thực tế | Faithfulness |",
         "|---|---:|---:|---:|---:|---:|",
-    ]
+    ])
     for cat, stats in sorted(summary["by_category"].items()):
         rec_s = f"{stats['recall'] * 100:.1f}%" if stats["recall"] is not None else "–"
         mrr_s = f"{stats['mrr']:.3f}" if stats["mrr"] is not None else "–"
@@ -1848,6 +1874,10 @@ def run_score_stage(
             ),
             "min_score": _resolve_row_float(first_row, "min_score", cfg.min_score),
         }
+        if ranking_profile_seen:
+            header["ranking_profile"] = next(iter(ranking_profile_seen))
+        if index_sha_seen:
+            header["index_chunks_sha256"] = next(iter(index_sha_seen))
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("w", encoding="utf-8", newline="\n") as handle:
