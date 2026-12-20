@@ -47,7 +47,7 @@ from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
 from eval._io import load_jsonl as _load_jsonl
 from eval.cache import CachingLLM
-from eval.judge import judge_faithfulness
+from eval.judge import judge_answer_row
 from eval.metrics import (
     evaluate_retrieval,
     is_retrieval_eligible,
@@ -1202,6 +1202,11 @@ def run_generate_stage(
                     f"Không thể resume {out_path}: tools_enabled hiện có "
                     f"({row_tools!r}) khác {bool(enable_tools)!r}."
                 )
+            if enable_tools and row.get("tool_calls") and "tool_outputs" not in row:
+                raise ValueError(
+                    f"Không thể resume {out_path}: dòng cũ {row.get('id')!r} có tool_calls "
+                    "nhưng thiếu trường tool_outputs."
+                )
             if selected_category is not None:
                 row_cat = row.get("category")
                 if row_cat is not None and str(row_cat) != selected_category:
@@ -1353,6 +1358,10 @@ def run_generate_stage(
                     ),
                     "tool_calls": [
                         {"name": tc.name, "arguments": tc.arguments} for tc in all_tool_calls
+                    ],
+                    "tool_outputs": [
+                        {"name": te.name, "arguments": te.arguments, "output": te.output}
+                        for te in ans.tool_outputs
                     ],
                 }
                 if "ranking_profile" in row:
@@ -1752,13 +1761,8 @@ def run_score_stage(
 
             item_faithful: bool | None = None
             if not did_refuse:
-                contexts = [str(c) for c in (row.get("contexts") or [])]
                 try:
-                    item_faithful = judge_faithfulness(
-                        str(row.get("answer", "")),
-                        contexts,
-                        active_judge,
-                    )
+                    item_faithful = judge_answer_row(row, active_judge)
                     faithful_flags.append(item_faithful)
                     cat_bucket["faithful"].append(item_faithful)
                 except ValueError:
@@ -1781,9 +1785,14 @@ def run_score_stage(
                     else:
                         thinking_tokens += val
 
+            has_citation = any(
+                isinstance(src, Mapping) and bool(src.get("cited"))
+                for src in (row.get("sources") or [])
+            )
             scored_rows.append(
                 {
                     "id": row["id"],
+                    "split": row.get("split"),
                     "category": cat,
                     "should_refuse": should_refuse,
                     "refused": did_refuse,
@@ -1792,9 +1801,12 @@ def run_score_stage(
                     ),
                     "mrr": reciprocal_rank(retrieved_chunks, gold_refs) if eligible else None,
                     "faithful": item_faithful,
+                    "has_citation": has_citation,
                     "question": row.get("question", ""),
+                    "history": row.get("history") or [],
                     "answer": row.get("answer", ""),
                     "contexts": row.get("contexts") or [],
+                    "tool_outputs": row.get("tool_outputs") or [],
                     "gold_refs": gold_refs,
                 }
             )
