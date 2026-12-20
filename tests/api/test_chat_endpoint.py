@@ -12,9 +12,12 @@ from ctut_rag.config import Settings
 from ctut_rag.generation.pipeline import RagPipeline
 from ctut_rag.ingest.models import Chunk, DocTier
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolSpec
+from ctut_rag.retrieval.hybrid import DEFAULT_YEAR_MISMATCH_WEIGHT
 from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
     DEFAULT_RERANK_SUPERSEDED_ORDERING,
     DEFAULT_RERANK_TIER_ORDERING,
+    DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
 )
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 
@@ -528,7 +531,7 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
 
     embedder_threads: list[int | None] = []
     reranker_events: list[str] = []
-    reranker_ordering: list[tuple[Mapping[str, float] | None, float]] = []
+    reranker_ordering: list[dict[str, object]] = []
 
     class _StubEmbedder:
         def __init__(
@@ -559,9 +562,20 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
             torch_threads: int | None = None,
             tier_ordering_weights: Mapping[str, float] | None = None,
             superseded_ordering_weight: float = 1.0,
+            year_mismatch_ordering_weight: float = DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
+            enable_year_aware_ordering: bool = False,
+            max_handbook_chunks_per_doc: int | None = None,
         ) -> None:
             reranker_events.append(f"init:{model_name}:{torch_threads}")
-            reranker_ordering.append((tier_ordering_weights, superseded_ordering_weight))
+            reranker_ordering.append(
+                {
+                    "tier_ordering_weights": tier_ordering_weights,
+                    "superseded_ordering_weight": superseded_ordering_weight,
+                    "year_mismatch_ordering_weight": year_mismatch_ordering_weight,
+                    "enable_year_aware_ordering": enable_year_aware_ordering,
+                    "max_handbook_chunks_per_doc": max_handbook_chunks_per_doc,
+                }
+            )
 
         def __enter__(self) -> "_StubReranker":
             return self
@@ -596,6 +610,10 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
 
     with TestClient(app) as client:
         assert isinstance(app.state.pipeline.retriever, HybridRetriever)
+        assert app.state.pipeline.retriever.enable_year_boost is True
+        assert (
+            app.state.pipeline.retriever.year_mismatch_weight == DEFAULT_YEAR_MISMATCH_WEIGHT
+        )
         assert app.state.pipeline.reranker is not None
         assert app.state.pipeline.abbreviations.get("ĐKHP") == "đăng ký học phần"
         assert (tmp_path / "bm25_tokens.json").is_file()
@@ -611,7 +629,13 @@ def test_lifespan_wires_hybrid_and_reranker_and_closes_reranker_on_shutdown(
         "closed",
     ]
     assert reranker_ordering == [
-        (DEFAULT_RERANK_TIER_ORDERING, DEFAULT_RERANK_SUPERSEDED_ORDERING)
+        {
+            "tier_ordering_weights": DEFAULT_RERANK_TIER_ORDERING,
+            "superseded_ordering_weight": DEFAULT_RERANK_SUPERSEDED_ORDERING,
+            "year_mismatch_ordering_weight": DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
+            "enable_year_aware_ordering": True,
+            "max_handbook_chunks_per_doc": DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
+        }
     ]
 
 

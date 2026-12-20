@@ -32,11 +32,13 @@ from ctut_rag.generation.rewrite import load_abbreviations
 from ctut_rag.llm.base import LLMError, Message, make_client, sanitize_error_detail
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
-from ctut_rag.retrieval.hybrid import HybridRetriever
+from ctut_rag.retrieval.hybrid import DEFAULT_YEAR_MISMATCH_WEIGHT, HybridRetriever
 from ctut_rag.retrieval.index_io import load_chunks, restore_index
 from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
     DEFAULT_RERANK_SUPERSEDED_ORDERING,
     DEFAULT_RERANK_TIER_ORDERING,
+    DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
     CrossEncoderReranker,
 )
 from ctut_rag.retrieval.store import VectorStore
@@ -347,7 +349,14 @@ def create_app(
             else:
                 bm25 = Bm25Index()
             retriever: Retriever = (
-                HybridRetriever(dense=dense, bm25=bm25) if bm25.size > 0 else dense
+                HybridRetriever(
+                    dense=dense,
+                    bm25=bm25,
+                    enable_year_boost=True,
+                    year_mismatch_weight=DEFAULT_YEAR_MISMATCH_WEIGHT,
+                )
+                if bm25.size > 0
+                else dense
             )
             reranker = (
                 stack.enter_context(
@@ -356,6 +365,9 @@ def create_app(
                         torch_threads=cfg.torch_threads,
                         tier_ordering_weights=DEFAULT_RERANK_TIER_ORDERING,
                         superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
+                        year_mismatch_ordering_weight=DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
+                        enable_year_aware_ordering=True,
+                        max_handbook_chunks_per_doc=DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
                     )
                 )
                 if cfg.rerank_model is not None

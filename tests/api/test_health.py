@@ -128,8 +128,19 @@ def test_startup_restores_index_when_store_empty(
             torch_threads: int | None = None,
             tier_ordering_weights: Mapping[str, float] | None = None,
             superseded_ordering_weight: float = 1.0,
+            year_mismatch_ordering_weight: float = 0.85,
+            enable_year_aware_ordering: bool = False,
+            max_handbook_chunks_per_doc: int | None = None,
         ) -> None:
-            del model_name, torch_threads, tier_ordering_weights, superseded_ordering_weight
+            del (
+                model_name,
+                torch_threads,
+                tier_ordering_weights,
+                superseded_ordering_weight,
+                year_mismatch_ordering_weight,
+                enable_year_aware_ordering,
+                max_handbook_chunks_per_doc,
+            )
 
         def __enter__(self) -> "_StubReranker":
             return self

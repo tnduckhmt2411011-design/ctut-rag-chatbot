@@ -1464,8 +1464,17 @@ def test_retrieve_stage_propagates_torch_threads_to_embedder_and_reranker(
             torch_threads: int | None = None,
             tier_ordering_weights: Mapping[str, float] | None = None,
             superseded_ordering_weight: float = 1.0,
+            year_mismatch_ordering_weight: float = 0.85,
+            enable_year_aware_ordering: bool = False,
+            max_handbook_chunks_per_doc: int | None = None,
         ) -> None:
-            del tier_ordering_weights, superseded_ordering_weight
+            del (
+                tier_ordering_weights,
+                superseded_ordering_weight,
+                year_mismatch_ordering_weight,
+                enable_year_aware_ordering,
+                max_handbook_chunks_per_doc,
+            )
             self.model_name = model_name
             seen_threads["reranker"] = torch_threads
 
@@ -2780,7 +2789,7 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
     # CLI defaults and accepts all ranking profiles
     parser = build_arg_parser()
     default_args = parser.parse_args(["--stage", "retrieve", "--out", "out.jsonl"])
-    assert default_args.ranking_profile == "tier_l1_l2"
+    assert default_args.ranking_profile == "tier_l1_l2_year"
     for profile in RANKING_PROFILES:
         parsed = parser.parse_args(
             ["--stage", "retrieve", "--out", "out.jsonl", "--ranking-profile", profile]

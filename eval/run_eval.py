@@ -556,7 +556,7 @@ def run_retrieve_stage(
     allow_test_split: bool = False,
     category: str | None = None,
     retriever_mode: str = "dense",
-    ranking_profile: str = "tier_l1_l2",
+    ranking_profile: str = "tier_l1_l2_year",
     index_dir: Path | None = None,
     rerank_model: str | None = None,
     rerank_candidates: int | None = None,
@@ -1993,7 +1993,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-score", type=float)
     parser.add_argument("--chunk-max-tokens", type=int, default=None)
     parser.add_argument("--retriever-mode", choices=("dense", "hybrid"), default="dense")
-    parser.add_argument("--ranking-profile", choices=RANKING_PROFILES, default="tier_l1_l2")
+    parser.add_argument("--ranking-profile", choices=RANKING_PROFILES, default="tier_l1_l2_year")
     parser.add_argument("--index-dir", type=Path)
     parser.add_argument("--rerank-model", default="none")
     parser.add_argument("--rerank-candidates", type=int)
