@@ -116,7 +116,7 @@ Trong 9 câu chỉ trỏ tài liệu cũ: 3 câu đã HIT strict (`dev-seed-01`,
 | `dev-seed-25` | `1/1/1/0` | `tt-thong-bao-cap-giay-xac-nhan-online-ctut-2026` (#1 `0.8655`, #2, #3) | **Hợp lệ** (thay thế trực tiếp) |
 | `dev-var-01` | `1/1/1/0` | `tt-thong-bao-cap-giay-xac-nhan-online-ctut-2026` (#3 `0.0209`, #5) + `TB 777` (#1 `0.2601`) | **Hợp lệ** (thay thế trực tiếp) |
 | `dev-var-15` | `0/0/0/0` | `tt-thong-bao-cap-giay-xac-nhan-online-ctut-2026` (#2 `0.3373`, #4, #5) + `TB 777` (#1 `0.4866`) | **Hợp lệ** (thay thế trực tiếp) |
-| `dev-seed-32` | `0/0/0/0` | `hp-thong-bao-1375-tb-dhktcn-mien-giam-hoc-phi-hk2-2026` (#1 `0.9721`) | **Không tính content-verified:** `TB 1375` chỉ nhắc `"hỗ trợ chỉ phí học tập"` ở phần căn cứ NĐ 238/2025, nội dung chính chỉ nêu miễn/giảm học phí (không liệt kê `Điều 18`) |
+| `dev-seed-32` | `0/0/0/0` | `hp-thong-bao-1375-tb-dhktcn-mien-giam-hoc-phi-hk2-2026` (#1 `0.9721`) | **Không tính content-verified:** `TB 1375` chỉ nhắc `"hỗ trợ chỉ phí học tập"` [sic] ở phần căn cứ NĐ 238/2025, nội dung chính chỉ nêu miễn/giảm học phí (không liệt kê `Điều 18`) |
 | `dev-seed-24` | `0/0/0/0` | `qc-so-tay-sinh-vien-ctut-2026` (#4 `0.0023`) | **Loại (false match):** chunk nói về NCKH/ngoại trú; `Sổ tay 2026` có `0` lần nhắc `"đồng phục"` |
 
 Công bố minh bạch cả **3 định nghĩa** song song với strict frozen:
@@ -154,6 +154,8 @@ Công bố minh bạch cả **3 định nghĩa** song song với strict frozen:
 | 7 | Học phí CTUT năm học 2026–2027 | #1 `QĐ 425` (`1.0000`, `current`, `None`); #2–#3 `TB 614` (`1.0000`/`0.9999`, `current`); **`QĐ 731`/`QĐ 46` vắng mặt top-10** | **PASS** |
 | 8 | Mức thu học phí CTUT năm học 2025–2026 | #1–#3, #7 `QĐ 425` (`0.9999`–`0.9879`, `current`); #4–#5 `TB 614`; #6, #8, #10 `TB 358`; #9 `Sổ tay 2026` (`handbook`); **`QĐ 731`/`QĐ 46` vắng mặt top-10** | **Ghi nhận** *(xem 6.1)* |
 | 9 | *(OCR watch)* Tra cứu mã số BHYT trên VssID nhập EDU | #1 `hp-huong-dan-tra-cuu-ma-so-bhyt-2026` (`0.9999`, `primary`, `2026-08-11`, `current`, `None`); #2 `QĐ 422` (`0.0102`) | **PASS** |
+
+*Ghi chú bảng:* Hàng `5b` (`task-1821`) chỉ lưu thứ hạng và điểm số từ lượt kiểm tra độc lập nên không điền lặp `tier/freshness/superseded_by`; các hàng `#1`, `#7`, `#8` viết gọn các trường lặp của tài liệu `primary` hiện hành (`tier=primary`, `superseded_by=None`, `freshness=current` — riêng `Sổ tay 2026` ở `#8` mang `tier=handbook`, xem thêm `6.1`).
 
 ### 6.1. Kiểm chứng đối chứng học phí 3 truy vấn (`task-1825`)
 Trên trọng số production `(superseded_weight=0.75, superseded_ordering_weight=0.90)`:
