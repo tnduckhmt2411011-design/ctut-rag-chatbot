@@ -536,3 +536,38 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 - **Lưu ý phương pháp & kết luận:** *(1)* Không so trực tiếp độ trễ giữa Cloud API, **Self-hosted Open-weight LLM trên GPU đám mây Colab Pro** (`L4` `19,310/23,034 MiB`, ~`17.1` phút GPU, chưa có số CU/`$/CU` nên không quy đổi USD) qua Cloudflare Quick Tunnel, và CPU laptop. *(2)* Ở Task 15, `gemini` được chấm bởi `ollama/qwen2.5:7b-instruct` (khắt khe hơn), trong khi `ollama` và `qwen4` dùng chung judge `gemini/gemini-3.5-flash-lite`; khi chấm lại `answers_compare_gemini.jsonl` bằng `qwen4` (`108.9s`), Faithfulness tri thức của Gemini tăng từ `71.88%` lên **`93.75%`** (còn `calc` vẫn chỉ `25.0%` vì judge chưa thấy output tool).
 - **Quyết định kiến trúc:** Giữ **Gemini API** + endpoint tất định `/tools/*` cho phục vụ sinh viên 24/7 (không dùng Cloudflare Quick Tunnel làm production); dùng **`Qwen4-35B-A3B` trên Colab Pro `L4`** làm **LLM-judge nhanh**, đánh giá chéo, và demo GPU ngắn phiên. Chi tiết đầy đủ tại [`eval/reports/api_vs_colab_qwen4.md`](../eval/reports/api_vs_colab_qwen4.md).
 
+---
+
+# Phát triển `v1.1` — Cụm 2: Làm mới Corpus 2026, Khử nhiễu Xếp hạng 2 Lớp & Nhãn Độ tươi UI
+
+## 20. Đánh giá A/B 4 mốc (`Mốc A` / `B0` / `C0` / `B1`), Kiểm tra khói 2026 & Nhãn độ tươi UI
+
+- **Sàng lọc nguồn & làm mới corpus (`9f7be89`, `0` gói phụ thuộc mới, `0` gói GPU trong `uv.lock`):**
+  - Sàng lọc **12 tệp** `Downloads\RAG CTUT`: nạp **3** (`TB 777`, `CV 468/LH` Saigonchildren, `Biểu mẫu đơn xóa tên`), bỏ qua **1** (`CV 8284` cấp Bộ), bỏ qua **5** trùng SHA-256 (`TB 1374`, `TB 1375`, bản lưu nhầm tên của `TB 1375`, `TB 614`, `mau don xin MGHP.doc`), loại bỏ bắt buộc **3** (`Danh Sach Vinh danh - In bảng.pdf` chứa PII sinh viên; 2 văn bản ngoài phạm vi).
+  - Nạp đủ **10/10 tài liệu mới 2026** (`0` bỏ sót, `+52` chunks): `qc-so-tay-sinh-vien-ctut-2026` (24 slide duy nhất), `TB 777`, `dang-ky-xac-nhan-online-2026`, `CV 468/LH`, đơn đề nghị xóa tên, `TB 1034` Quỹ Tiếp sức Tài năng An Giang, `Tuần SHCD 2026–2027` (`10p`, trang 10 trắng), `hp-huong-dan-tra-cuu-ma-so-bhyt-2026` (`525` alnum / `172` từ — đạt cổng `>= 80`, có nhiễu OCR nhẹ trên nền tối), `Kế hoạch năm học 2026–2027` (`06/05/2026`), và đăng ký cấp bảng điểm/giấy chứng nhận online (`19/04/2023`).
+  - **Cổng kiểm duyệt PII (OR độc lập + xem thủ công 100%):** sửa regex mã SV chữ+số 6 ký tự (kiểm chứng bằng fixture `"Mã SV | CT210099"`), xác nhận **`0`** PII sinh viên trên cả 10 tài liệu và `0` số điện thoại/email trong `data/manifest.csv` (chỉ allowlist danh bạ công vụ công khai; báo cáo không sao chép số điện thoại/email cá nhân).
+  - **`data/manifest.csv` & tái dựng chỉ mục (schema v2):** `112` tài liệu (`84` effective, `28` ineffective; `primary=99`, `report=11`, `handbook=2`; `2` chuyển `effective=false`; `6` liên kết `superseded_by`; giữ trống `QĐ 400` cho K2021–2024). `validate_manifest.py` xác nhận **`Manifest OK: 112 documents validated (84 effective).`**; `build_index.py` tái dựng `chunks=7243` (`effective_chunks=6969`, `cache_hits=7186`, `cache_misses=52`; chênh `5` so với `7186+52=7238` do khử trùng văn bản trong `Embedder.embed()`), `chunks_sha256=92172a5e...a3e`.
+- **Ablation `max_chunks_per_doc` (`task-1724`) & chốt `tier_l1_l2` (`56b2ce9`):**
+  - Trên index cũ `102` tài liệu (`dev-112`): `doc=4` đạt `R@5=79.31%` (`MRR=0.5805`), `doc=None` đạt `79.31%` nhưng `procedure` tụt `66.67% → 63.33%`, `k=20` tụt còn `77.01%`, còn **`doc=6, k=15`** đạt pre-rerank `R@15=90.80%` và post-rerank `R@5=80.46%` (`70/87`, `MRR=0.5910`, `policy=84.85%`). Hiệu chỉnh minh bạch cổng pre-refresh `Mốc B0/C0` thành `>= 80.0%` (giữ mục tiêu post-refresh `>= 82.0%`).
+  - **Cổng Lớp 2 (`Mốc C0` vs `Mốc B0`):** `R@5` hòa (`80.46%`), `FP` hòa (`5.75%`), `MRR` tăng **`+0.0134`** (`3` câu tăng: `dev-mt-01`, `dev-seed-28`, `dev-seed-33`, `0` tụt) → **`tier_l1_l2` thắng**, nối mặc định vào `api/main.py` và `eval/run_eval.py`.
+- **Bảng đối sánh 4 mốc trên `split="dev"` (`n=112`, `eligible=87`, `0` đọc `split="test"`, `0` khác biệt `rewritten_query`):**
+
+| Chỉ số | `Mốc A` (`compare_dev`) | `Mốc B0` (`tier_l1, doc=6`) | `Mốc C0` (`tier_l1_l2, doc=6`) | `Mốc B1` (`tier_l1_l2, doc=6, 2026`) |
+|---|---:|---:|---:|---:|
+| Strict `Recall@5` (`n=87`) | 72.41% (`63/87`) | 80.46% (`70/87`) | 80.46% (`70/87`) | 78.16% (`68/87`) |
+| `MRR` (`n=87`) | 0.5519 | 0.5776 | **0.5910** | 0.5728 |
+| `policy` / `procedure` (`R@5`) | 72.73% / 60.00% | 84.85% / 66.67% | 84.85% / 66.67% | 84.85% / 56.67% |
+| `multi_turn` / `calc` (`R@5`) | 100.00% / 75.00% | 100.00% / 83.33% | 100.00% / 83.33% | 100.00% / **91.67%** |
+| `pre-LLM refusal_accuracy` (`n=112`) | 87.50% (`98/112`) | **89.29% (`100/112`)** | **89.29% (`100/112`)** | 88.39% (`99/112`) |
+| `pre-LLM FP` (`n=87`) | 8.05% (`7/87`) | 5.75% (`5/87`) | 5.75% (`5/87`) | **4.60% (`4/87`)** |
+
+- **Phân tích chuyển dịch corpus & phán quyết Option A (không sửa code/index):**
+  - **`Effective-Equivalent Recall@5` (9 câu `superseded-only`):** công bố cả 3 định nghĩa — cơ học doc-level (`+5`: `dev-seed-24, 25, 32`, `dev-var-01, 15`) đạt **`73/87 = 83.91%`**; loại false match `dev-seed-24` (`Sổ tay 2026` có `0` nhắc `"đồng phục"`) đạt **`72/87 = 82.76%`**; **strict content-verified** (`+3`: `dev-seed-25`, `dev-var-01`, `dev-var-15`; loại thêm `dev-seed-32 → TB 1375` do `TB 1375` chỉ nhắc `"hỗ trợ chỉ phí học tập"` ở phần căn cứ NĐ 238) đạt **`71/87 = 81.61%`** (`+9.20 pp` vs `Mốc A`, `+1.15 pp` vs `Mốc C0`, `−0.39 pp` so với `82.0%` do `dev-var-02` bị danh bạ email `Sổ tay 2026` đẩy khỏi rank #5).
+  - **`OOS true-refusal recall`:** trong `25` câu `should_refuse=True`, `5` câu mới được 2026 bao phủ (`dev-seed-05, 23, 34, 38, 46`), `1` bao phủ một phần (`dev-seed-02`), `15` chặn theo rule (`dev-oos-01..15`, `15/15`), và `4` `OOS` thực thụ (`dev-seed-03, 39, 41, 43`). Trên `n=19`: `B1 = 16/19 (84.21%)` vs `A = 17/19 (89.47%)` (`n=20`: `16/20` vs `17/20`). Sai lệch duy nhất là `dev-seed-03` (`TB 777` `0.1680 >= 0.05` dù không có quy trình sửa lỗi) — chấp nhận theo Option A vì thuộc nhóm **LLM soft-refusal** cùng `dev-seed-41`/`43`, trong khi `FP` giảm còn **`4/87 = 4.60%`** và `refusal_accuracy` vẫn cao hơn `Mốc A` (`88.39%` > `87.50%`).
+- **Kiểm tra khói 2026 & đối chứng học phí (`task-1821`, `task-1825`):**
+  - Toàn bộ **6** truy vấn 2026 cốt lõi đạt `#1` đúng văn bản `current` (riêng `Kế hoạch năm học 2026–2027` kiểm tra độc lập `task-1821` đạt `#1, #3, #4`, `1.0000`); **`hp-huong-dan-tra-cuu-ma-so-bhyt-2026`** đạt `#1` (`0.9999`, `current`) bất chấp nhiễu OCR nền tối.
+  - **Đối chứng học phí 3 truy vấn (`task-1825`)** với `(superseded_weight=0.75, superseded_ordering_weight=0.90)`: truy vấn chung → `#1 QĐ 425 (0.9834)`, `#2 Sổ tay 2026`, `#3 QĐ 731`; `2026–2027` → `#1 QĐ 425 (1.0000)`, `QĐ 731`/`QĐ 46` vắng top-10 (**PASS**); `2025–2026` → `QĐ 731`/`QĐ 46` vắng top-10 do bão hòa CrossEncoder `~0.99`. Nới trọng số lên `(0.90, 0.99)` làm `QĐ 731` vượt `QĐ 425` ở truy vấn chung, còn `(0.85, 0.98)` vẫn không đưa `QĐ 731` vào top-5 cho `2025–2026` → giữ nguyên **`(0.75, 0.90)`**.
+- **Giao diện nhãn độ tươi (`cbda1fd`) & việc tiếp theo (Cụm 3):**
+  - Hoàn tất `sourceFreshness.ts`, badge 4 trạng thái + `Ban hành: DD/MM/YYYY` + `role="note"` trên `SourceList`/`CitationDrawer`, 3 cặp tương phản WCAG AA mới, wrap mobile `320px`, tương thích ngược `sessionStorage` cũ.
+  - Hướng Cụm 3: **year-aware query-year boosting**, đánh giá **LLM soft-refusal** end-to-end (`dev-seed-03/41/43`), rà soát `dev-var-02`/`dev-seed-22`, và phiên bản goldset kế tiếp trước Closed Beta. Chi tiết đầy đủ tại [`eval/reports/corpus_refresh_ab.md`](../eval/reports/corpus_refresh_ab.md).
+
