@@ -7,6 +7,7 @@ import pytest
 
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolSpec
+from ctut_rag.retrieval.reranker import DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
 from ctut_rag.retrieval.store import RetrievedChunk
 from eval.judge import judge_faithfulness, parse_faithfulness_json
 from eval.run_eval import (
@@ -810,8 +811,17 @@ def test_judge_honest_refusal_prompt_and_long_contexts_and_cached_gemini_score(
     )
     cache_path = tmp_path / "judge_cache.jsonl"
     pre_judge = FakeLLM("gemini/gemini-3.5-flash-lite", replies=['{"faithful": true}'])
+    from eval.judge import judge_answer_row
+
     with CachingLLM(pre_judge, cache_path) as pre_cached:
-        judge_faithfulness("Trả lời [1].", ["Ngữ cảnh A."], pre_cached)
+        judge_answer_row(
+            {
+                "question": "Q?",
+                "answer": "Trả lời [1].",
+                "contexts": ["Ngữ cảnh A."],
+            },
+            pre_cached,
+        )
 
     from ctut_rag.config import Settings as RealSettings
 
@@ -1464,8 +1474,17 @@ def test_retrieve_stage_propagates_torch_threads_to_embedder_and_reranker(
             torch_threads: int | None = None,
             tier_ordering_weights: Mapping[str, float] | None = None,
             superseded_ordering_weight: float = 1.0,
+            year_mismatch_ordering_weight: float = DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
+            enable_year_aware_ordering: bool = False,
+            max_handbook_chunks_per_doc: int | None = None,
         ) -> None:
-            del tier_ordering_weights, superseded_ordering_weight
+            del (
+                tier_ordering_weights,
+                superseded_ordering_weight,
+                year_mismatch_ordering_weight,
+                enable_year_aware_ordering,
+                max_handbook_chunks_per_doc,
+            )
             self.model_name = model_name
             seen_threads["reranker"] = torch_threads
 
@@ -2238,6 +2257,8 @@ def test_eval_openai_compat_cross_family_guard_resume_and_lazy_judge_cache_parit
             },
         )
     )
+    from eval.judge import judge_answer_row
+
     with OpenAICompatibleClient(
         base_url="http://localhost:8080",
         model="qwen4-35b-a3b-ud-iq4_xs",
@@ -2247,9 +2268,8 @@ def test_eval_openai_compat_cross_family_guard_resume_and_lazy_judge_cache_parit
     ) as pre_judge:
         with CachingLLM(pre_judge, cache_path) as pre_cached:
             assert (
-                judge_faithfulness(
-                    "Điểm A+ là 4.0 [1].",
-                    ["Điều 8: Sinh viên đạt điểm chữ A+ quy đổi 4.0."],
+                judge_answer_row(
+                    _answer_row("q1", "gemini/gemini-3.5-flash-lite", "gemini"),
                     pre_cached,
                 )
                 is True
@@ -2301,14 +2321,17 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ctut_rag.config import Settings
+    from ctut_rag.retrieval.hybrid import DEFAULT_YEAR_MISMATCH_WEIGHT
     from ctut_rag.retrieval.index_io import compute_file_sha256, write_chunks
     from ctut_rag.retrieval.reranker import (
+        DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
         DEFAULT_RERANK_SUPERSEDED_ORDERING,
         DEFAULT_RERANK_TIER_ORDERING,
+        DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
     )
     from eval.run_eval import RANKING_PROFILES, build_arg_parser
 
-    assert RANKING_PROFILES == ("raw_rrf", "tier_l1", "tier_l1_l2")
+    assert RANKING_PROFILES == ("raw_rrf", "tier_l1", "tier_l1_l2", "tier_l1_l2_year")
 
     call_log: list[str] = []
     captured_hybrid_kwargs: list[dict[str, object]] = []
@@ -2543,6 +2566,42 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
         captured_reranker_kwargs[-1]["superseded_ordering_weight"]
         == DEFAULT_RERANK_SUPERSEDED_ORDERING
     )
+    assert "enable_year_aware_ordering" not in captured_reranker_kwargs[-1]
+    assert "max_handbook_chunks_per_doc" not in captured_reranker_kwargs[-1]
+    assert captured_hybrid_kwargs[-1] == {}
+
+    # tier_l1_l2_year: forwards BOTH L1 year boost AND existing + new L2 kwargs
+    ctx_l1_l2_year = tmp_path / "ctx_l1_l2_year.jsonl"
+    run_retrieve_stage(
+        goldset,
+        ctx_l1_l2_year,
+        split="dev",
+        limit=1,
+        top_k=5,
+        retriever_mode="hybrid",
+        ranking_profile="tier_l1_l2_year",
+        index_dir=index_dir,
+        rerank_model="cross-encoder/test",
+        settings=cfg,
+    )
+    assert captured_hybrid_kwargs[-1] == {
+        "enable_year_boost": True,
+        "year_mismatch_weight": DEFAULT_YEAR_MISMATCH_WEIGHT,
+    }
+    assert captured_reranker_kwargs[-1]["tier_ordering_weights"] == DEFAULT_RERANK_TIER_ORDERING
+    assert (
+        captured_reranker_kwargs[-1]["superseded_ordering_weight"]
+        == DEFAULT_RERANK_SUPERSEDED_ORDERING
+    )
+    assert captured_reranker_kwargs[-1]["enable_year_aware_ordering"] is True
+    assert (
+        captured_reranker_kwargs[-1]["year_mismatch_ordering_weight"]
+        == DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
+    )
+    assert (
+        captured_reranker_kwargs[-1]["max_handbook_chunks_per_doc"]
+        == DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC
+    )
 
     # dense ignores tier_l1_l2 (still calls restore_index, omits ordering kwargs, persists "none")
     call_log.clear()
@@ -2720,10 +2779,28 @@ def test_run_retrieve_stage_ranking_profiles_and_resume_guard(
             settings=cfg,
         )
 
+    # Score stage persists ranking_profile and index_chunks_sha256 in header & Markdown report
+    score_report_path = tmp_path / "rep_header.md"
+    score_summary_path = tmp_path / "sum_header.json"
+    run_score_stage(
+        ans_path,
+        score_report_path,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        settings=cfg,
+        summary_out=score_summary_path,
+    )
+    score_payload = json.loads(score_summary_path.read_text(encoding="utf-8"))
+    assert score_payload["header"]["ranking_profile"] == "tier_l1"
+    assert score_payload["header"]["index_chunks_sha256"] == expected_sha
+    score_md = score_report_path.read_text(encoding="utf-8")
+    assert "ranking_profile" in score_md and "tier_l1" in score_md
+    assert "index_chunks_sha256" in score_md and expected_sha in score_md
+
     # CLI defaults and accepts all ranking profiles
     parser = build_arg_parser()
     default_args = parser.parse_args(["--stage", "retrieve", "--out", "out.jsonl"])
-    assert default_args.ranking_profile == "tier_l1_l2"
+    assert default_args.ranking_profile == "tier_l1_l2_year"
     for profile in RANKING_PROFILES:
         parsed = parser.parse_args(
             ["--stage", "retrieve", "--out", "out.jsonl", "--ranking-profile", profile]
@@ -2831,3 +2908,434 @@ def test_evaluate_pre_llm_refusal_mirrors_pipeline_prepare_turn() -> None:
         "oos_recall": 0.0,
         "fp_rate": 0.0,
     }
+
+
+def test_judge_faithfulness_tool_outputs_history_budget_and_determinism() -> None:
+    from eval.judge import FAITHFULNESS_SYSTEM_PROMPT, judge_answer_row
+
+    # System prompt explicitly governs tool outputs, self-corrected errors, and soft-refusal
+    assert "công cụ" in FAITHFULNESS_SYSTEM_PROMPT.lower()
+    assert "error" in FAITHFULNESS_SYSTEM_PROMPT.lower()
+    assert (
+        "tự sửa" in FAITHFULNESS_SYSTEM_PROMPT.lower()
+        or "kế tiếp" in FAITHFULNESS_SYSTEM_PROMPT.lower()
+    )
+    assert "chưa có đủ thông tin" in FAITHFULNESS_SYSTEM_PROMPT.lower()
+
+    # 1. Single-turn without question/history/tool_outputs omits optional sections
+    plain_judge = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    assert judge_faithfulness("Đáp [1].", ["Đoạn A."], plain_judge) is True
+    plain_user = plain_judge.calls[0][1].content
+    assert "Câu hỏi của sinh viên" not in plain_user
+    assert "Lịch sử hội thoại trước đó" not in plain_user
+    assert "Kết quả công cụ hệ thống" not in plain_user
+
+    # 2. Deterministic sorted-key JSON across nested dicts
+    j_a = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    j_b = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    t_a = [
+        {
+            "name": "compute_gpa",
+            "output": {"b": 2, "a": {"y": 1, "x": 0}},
+            "arguments": {"z": 1, "a": 2},
+        }
+    ]
+    t_b = [
+        {
+            "arguments": {"a": 2, "z": 1},
+            "output": {"a": {"x": 0, "y": 1}, "b": 2},
+            "name": "compute_gpa",
+        }
+    ]
+    hist = [
+        {"role": "user", "content": "Học bổng KKHT cần ĐRL bao nhiêu?"},
+        {"role": "assistant", "content": "Tối thiểu 65."},
+    ]
+    judge_faithfulness(
+        "GPA 3.09 [1].",
+        ["QĐ 336"],
+        j_a,
+        question="  Tính GPA?  ",
+        history=hist,
+        tool_outputs=t_a,
+    )
+    judge_faithfulness(
+        "GPA 3.09 [1].",
+        ["QĐ 336"],
+        j_b,
+        question="Tính GPA?",
+        history=hist,
+        tool_outputs=t_b,
+    )
+    assert j_a.calls[0][1].content == j_b.calls[0][1].content
+    prompt_text = j_a.calls[0][1].content
+    assert "Câu hỏi của sinh viên:" in prompt_text
+    assert "Lịch sử hội thoại trước đó:" in prompt_text
+    assert "Kết quả công cụ hệ thống:" in prompt_text
+
+    # 3. Validation rejects bool/<=0 limits, str/bytes, and non-Mapping entries
+    for bad_lim in (0, -1, True, False):
+        with pytest.raises(ValueError):
+            judge_faithfulness(
+                "a", ["c"], plain_judge, max_tool_chars=bad_lim  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError):
+            judge_faithfulness(
+                "a", ["c"], plain_judge, max_history_chars=bad_lim  # type: ignore[arg-type]
+            )
+    for bad_seq in ("bad", b"bad"):
+        with pytest.raises(ValueError):
+            judge_faithfulness(
+                "a", ["c"], plain_judge, tool_outputs=bad_seq  # type: ignore[arg-type]
+            )
+        with pytest.raises(ValueError):
+            judge_faithfulness(
+                "a", ["c"], plain_judge, history=bad_seq  # type: ignore[arg-type]
+            )
+    with pytest.raises(ValueError):
+        judge_faithfulness(
+            "a", ["c"], plain_judge, tool_outputs=["not-a-dict"]  # type: ignore[list-item]
+        )
+    with pytest.raises(ValueError):
+        judge_faithfulness(
+            "a", ["c"], plain_judge, history=["not-a-dict"]  # type: ignore[list-item]
+        )
+
+    # 4. Safe truncation fits <= max_tool_chars and is never empty even for tiny limits
+    j_trunc = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    big_tool = [{"name": "compute_gpa", "arguments": {}, "output": {"blob": "x" * 200}}]
+    judge_faithfulness("a", ["ctx"], j_trunc, tool_outputs=big_tool, max_tool_chars=50)
+    t_user = j_trunc.calls[0][1].content
+    t_section = t_user.split("Kết quả công cụ hệ thống:\n", 1)[1].split("\n\n", 1)[0]
+    assert "...[truncated]" in t_section
+    assert len(t_section) <= 50
+
+    j_tiny = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    judge_faithfulness("a", ["ctx"], j_tiny, tool_outputs=big_tool, max_tool_chars=5)
+    tiny_section = (
+        j_tiny.calls[0][1].content.split("Kết quả công cụ hệ thống:\n", 1)[1].split("\n\n", 1)[0]
+    )
+    assert 0 < len(tiny_section) <= 5
+
+    # 5. Combined budget: context + tool + history <= max_context_chars
+    j_bud = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    judge_faithfulness(
+        "ans",
+        ["A" * 500, "B" * 500],
+        j_bud,
+        history=[{"role": "user", "content": "H" * 100}],
+        tool_outputs=[{"name": "compute_gpa", "arguments": {}, "output": {"r": "T" * 100}}],
+        max_context_chars=400,
+        max_tool_chars=300,
+        max_history_chars=200,
+    )
+    bud_user = j_bud.calls[0][1].content
+    ctx_body = bud_user.split("Ngữ cảnh được cung cấp:\n", 1)[1].split("\n\n", 1)[0]
+    tool_body = bud_user.split("Kết quả công cụ hệ thống:\n", 1)[1].split("\n\n", 1)[0]
+    hist_body = bud_user.split("Lịch sử hội thoại trước đó:\n", 1)[1].split("\n\n", 1)[0]
+    assert len(ctx_body) + len(tool_body) + len(hist_body) <= 400
+
+    # 6. judge_answer_row handles legacy row lacking tool_outputs & history identically
+    j_legacy = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    j_explicit = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    judge_answer_row({"question": "  Q? ", "answer": "A.", "contexts": ["C."]}, j_legacy)
+    judge_faithfulness("A.", ["C."], j_explicit, question="Q?")
+    assert j_legacy.calls[0][1].content == j_explicit.calls[0][1].content
+
+
+def test_generate_and_score_propagate_tool_outputs_history_citation_and_resume_guard(
+    tmp_path: Path,
+) -> None:
+    from ctut_rag.config import Settings
+    from ctut_rag.llm.base import ToolCall
+    from ctut_rag.tools.rules import load_rules
+
+    cfg = Settings(_env_file=None, gemini_api_key=None)
+    ctx_path = tmp_path / "ctx_calc.jsonl"
+    rc = _sample_retrieved_chunk("doc-1", "Điều 8")
+    _write_jsonl(
+        ctx_path,
+        [
+            {
+                "id": "calc-1",
+                "split": "dev",
+                "category": "calc",
+                "question": "Tính GPA Giải tích 1 (3 TC, 8.6 điểm).",
+                "history": [{"role": "user", "content": "Hỏi trước."}],
+                "gold_answer": "3.80",
+                "gold_refs": [{"doc_id": "doc-1", "article": "Điều 8"}],
+                "should_refuse": False,
+                "expected_tool": "compute_gpa",
+                "expected_value": 3.8,
+                "variant_of": None,
+                "retrieved_chunks": [
+                    {
+                        "id": rc.chunk.id,
+                        "doc_id": rc.chunk.doc_id,
+                        "text": rc.chunk.text,
+                        "title": rc.chunk.title,
+                        "article": rc.chunk.article,
+                        "page": rc.chunk.page,
+                        "effective": True,
+                        "score": 0.90,
+                    }
+                ],
+                "retriever_mode": "hybrid",
+                "rerank_model": "cross-encoder/test",
+                "top_k": 5,
+            }
+        ],
+    )
+
+    class _ToolGenLLM:
+        model_id = "gemini/fake-tool-gen"
+
+        def generate(
+            self,
+            messages: list[Message],
+            tools: list[ToolSpec] | None = None,
+        ) -> LLMResponse:
+            del tools
+            if any(m.role == "tool" for m in messages):
+                return LLMResponse(
+                    text="GPA là 3.80 [1].",
+                    tool_calls=[],
+                    latency_s=0.01,
+                    input_tokens=10,
+                    output_tokens=5,
+                    model=self.model_id,
+                )
+            return LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        name="compute_gpa",
+                        arguments={
+                            "courses": [{"name": "Giải tích 1", "credits": 3, "score10": 8.6}]
+                        },
+                    )
+                ],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=5,
+                model=self.model_id,
+            )
+
+        def stream(self, messages: list[Message]) -> Iterator[str]:
+            del messages
+            yield "ok"
+
+    ans_path = tmp_path / "ans_calc.jsonl"
+    run_generate_stage(
+        ctx_path,
+        ans_path,
+        backend="gemini",
+        top_k=5,
+        min_score=0.05,
+        enable_tools=True,
+        rules=load_rules(),
+        llm=_ToolGenLLM(),
+        settings=cfg,
+    )
+    ans_row = json.loads(ans_path.read_text(encoding="utf-8").splitlines()[0])
+    assert len(ans_row["tool_outputs"]) == 1
+    assert ans_row["tool_outputs"][0]["name"] == "compute_gpa"
+    assert ans_row["tool_outputs"][0]["output"]["gpa4"] == pytest.approx(3.80)
+
+    # Resume guard: reject enable_tools=True onto legacy row with tool_calls lacking tool_outputs
+    legacy_ans = tmp_path / "ans_legacy_tools.jsonl"
+    legacy_row = dict(ans_row)
+    legacy_row.pop("tool_outputs")
+    _write_jsonl(legacy_ans, [legacy_row])
+    with pytest.raises(ValueError, match="tool_outputs"):
+        run_generate_stage(
+            ctx_path,
+            legacy_ans,
+            backend="gemini",
+            top_k=5,
+            min_score=0.05,
+            enable_tools=True,
+            rules=load_rules(),
+            llm=_ToolGenLLM(),
+            settings=cfg,
+        )
+
+    # Score stage forwards question/history/tool_outputs and writes new scored_items fields
+    judge = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    scored_path = tmp_path / "scored.jsonl"
+    res = run_score_stage(
+        ans_path,
+        tmp_path / "rep.md",
+        judge_backend="ollama",
+        judge_llm=judge,
+        scored_items_out=scored_path,
+        settings=cfg,
+    )
+    assert res["faithfulness"] == pytest.approx(1.0)
+    j_user = judge.calls[0][1].content
+    assert "Câu hỏi của sinh viên:" in j_user
+    assert "Lịch sử hội thoại trước đó:" in j_user
+    assert "Kết quả công cụ hệ thống:" in j_user
+    assert "3.8" in j_user
+
+    scored_row = json.loads(scored_path.read_text(encoding="utf-8").splitlines()[0])
+    assert scored_row["split"] == "dev"
+    assert scored_row["history"] == [{"role": "user", "content": "Hỏi trước."}]
+    assert len(scored_row["tool_outputs"]) == 1
+    assert scored_row["has_citation"] is True
+
+    # Score stage still scores legacy row lacking tool_outputs/history cleanly
+    judge_leg = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    res_leg = run_score_stage(
+        legacy_ans,
+        tmp_path / "rep_leg.md",
+        judge_backend="ollama",
+        judge_llm=judge_leg,
+        settings=cfg,
+    )
+    assert res_leg["faithfulness"] == pytest.approx(1.0)
+
+
+def test_review_fixes_resume_empty_tool_outputs_budget_and_null_sha(tmp_path: Path) -> None:
+    from ctut_rag.config import Settings
+
+    cfg = Settings(gemini_api_key="k", ollama_url="http://localhost:11434")
+    ctx_path = tmp_path / "ctx.jsonl"
+    _write_jsonl(
+        ctx_path,
+        [
+            {
+                "id": "dev-calc-r",
+                "split": "dev",
+                "category": "calc",
+                "question": "Tính GPA?",
+                "history": [],
+                "gold_refs": [],
+                "should_refuse": False,
+                "expected_tool": "compute_gpa",
+                "expected_value": 3.8,
+                "embed_model": cfg.embed_model,
+                "retriever_mode": "hybrid",
+                "rerank_model": "cross-encoder/test",
+                "rerank_candidates": cfg.rerank_candidates,
+                "top_k": 5,
+                "retrieved_chunks": [
+                    {
+                        "score": 0.9,
+                        "chunk_id": "d:0",
+                        "doc_id": "d",
+                        "title": "Quy chế",
+                        "article": "Điều 9",
+                        "page": 1,
+                        "text": "A+ = 4.0",
+                        "effective": True,
+                        "issued_date": "2025-04-03",
+                        "source_url": "https://ctuet.edu.vn/qc.pdf",
+                    }
+                ],
+            }
+        ],
+    )
+    for bad_val in (None, []):
+        bad_ans = tmp_path / f"bad_{'none' if bad_val is None else 'empty'}.jsonl"
+        _write_jsonl(
+            bad_ans,
+            [
+                {
+                    "id": "dev-calc-r",
+                    "split": "dev",
+                    "category": "calc",
+                    "question": "Tính GPA?",
+                    "answer": "3.8",
+                    "refused": False,
+                    "generator": "gemini/test",
+                    "generator_backend": "gemini",
+                    "tools_enabled": True,
+                    "tool_calls": [{"name": "compute_gpa", "arguments": {"courses": []}}],
+                    "tool_outputs": bad_val,
+                    "top_k": 5,
+                    "min_score": 0.05,
+                    "embed_model": cfg.embed_model,
+                    "retriever_mode": "hybrid",
+                    "rerank_model": "cross-encoder/test",
+                    "rerank_candidates": cfg.rerank_candidates,
+                    "retrieved_chunks": [],
+                    "contexts": [],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="tool_outputs"):
+            run_generate_stage(
+                ctx_path,
+                bad_ans,
+                backend="gemini",
+                top_k=5,
+                min_score=0.05,
+                enable_tools=True,
+                llm=FakeLLM("gemini/test", replies=["ok"]),
+                settings=cfg,
+            )
+
+    # Explicit index_chunks_sha256: None must not emit literal `None` in header/report
+    null_sha_ans = tmp_path / "null_sha.jsonl"
+    _write_jsonl(
+        null_sha_ans,
+        [
+            {
+                "id": "dev-p-1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q?",
+                "answer": "A [1].",
+                "refused": False,
+                "generator": "gemini/test",
+                "generator_backend": "gemini",
+                "index_chunks_sha256": None,
+                "top_k": 5,
+                "min_score": 0.05,
+                "embed_model": cfg.embed_model,
+                "retriever_mode": "hybrid",
+                "rerank_model": "cross-encoder/test",
+                "rerank_candidates": cfg.rerank_candidates,
+                "retrieved_chunks": [],
+                "contexts": ["Ctx"],
+            }
+        ],
+    )
+    rep_md = tmp_path / "null_sha.md"
+    sum_json = tmp_path / "null_sha.json"
+    run_score_stage(
+        null_sha_ans,
+        rep_md,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        summary_out=sum_json,
+        settings=cfg,
+    )
+    assert "index_chunks_sha256" not in json.loads(sum_json.read_text(encoding="utf-8"))["header"]
+    assert "index_chunks_sha256" not in rep_md.read_text(encoding="utf-8")
+
+    # Small custom budget must keep context + tool + history <= max_context_chars
+    j_small = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    judge_faithfulness(
+        "Ans",
+        ["X" * 300],
+        j_small,
+        history=[{"role": "user", "content": "H" * 200}],
+        tool_outputs=[{"name": "compute_gpa", "output": {"note": "T" * 200}}],
+        max_context_chars=220,
+        max_tool_chars=200,
+        max_history_chars=200,
+    )
+    user_msg = j_small.calls[0][1].content
+    parts = dict(
+        section.split(":\n", 1)
+        for section in user_msg.split("\n\n")
+        if ":\n" in section
+    )
+    total_budgeted = (
+        len(parts["Lịch sử hội thoại trước đó"])
+        + len(parts["Ngữ cảnh được cung cấp"])
+        + len(parts["Kết quả công cụ hệ thống"])
+    )
+    assert total_budgeted <= 220

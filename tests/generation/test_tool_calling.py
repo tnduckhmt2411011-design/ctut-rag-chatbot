@@ -316,3 +316,232 @@ def test_pipeline_propagates_tool_call_id_into_tool_message() -> None:
     tool_msgs = [m for m in second_msgs if m.role == "tool"]
     assert len(tool_msgs) == 1
     assert tool_msgs[0].tool_call_id == "call_abc"
+
+
+def test_pipeline_captures_tool_outputs_across_single_multi_exhausted_and_stream() -> None:
+    import ctut_rag.generation as gen_pkg
+    from ctut_rag.generation.pipeline import ToolExecution
+
+    assert gen_pkg.ToolExecution is ToolExecution
+
+    # 1. Single-round tool call with defensive copy check
+    raw_args = {
+        "courses": [
+            {"name": "Giải tích 1", "credits": 3, "score10": 8.6},
+        ]
+    }
+    single_llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                text="",
+                tool_calls=[ToolCall(name="compute_gpa", arguments=raw_args)],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+            LLMResponse(
+                text="GPA là 3.80 [1].",
+                tool_calls=[],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+        ]
+    )
+    pipe_single = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=single_llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+    ans_single = pipe_single.answer("Tính GPA môn Giải tích 1 điểm 8.6 (3 TC).")
+    assert len(ans_single.tool_outputs) == 1
+    exec0 = ans_single.tool_outputs[0]
+    assert isinstance(exec0, ToolExecution)
+    assert exec0.name == "compute_gpa"
+    assert exec0.arguments == raw_args
+    assert exec0.output["gpa4"] == pytest.approx(3.80)
+    # Defensive copy: mutating recorded arguments must not mutate original caller dict
+    exec0.arguments["extra"] = "mutated"
+    assert "extra" not in raw_args
+
+    # 2. Multi-round: round 1 errors, round 2 self-corrects with valid call
+    multi_llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                text="",
+                tool_calls=[ToolCall(name="check_scholarship", arguments={"gpa4": 9.9})],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+            LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        name="check_scholarship",
+                        arguments={"gpa4": 3.5, "conduct_score": 85, "semester_credits": 15},
+                    )
+                ],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+            LLMResponse(
+                text="Đủ điều kiện học bổng loại Giỏi [1].",
+                tool_calls=[],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+        ]
+    )
+    pipe_multi = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=multi_llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+    ans_multi = pipe_multi.answer("Xét học bổng GPA 3.5 ĐRL 85 15 TC.")
+    assert len(ans_multi.tool_outputs) == 2
+    assert "error" in ans_multi.tool_outputs[0].output
+    assert ans_multi.tool_outputs[1].output["tier"] == "Giỏi"
+
+    # 3. Exhausted max_tool_rounds fallback still preserves all recorded tool_outputs
+    loop_resp = LLMResponse(
+        text="",
+        tool_calls=[
+            ToolCall(
+                name="check_scholarship",
+                arguments={"gpa4": 3.5, "conduct_score": 85, "semester_credits": 15},
+            )
+        ],
+        latency_s=0.01,
+        input_tokens=10,
+        output_tokens=10,
+        model="fake/tool-llm",
+    )
+    exhaust_llm = _ScriptedLLM(
+        [
+            loop_resp,
+            loop_resp,
+            loop_resp,
+            LLMResponse(
+                text="Kết quả cuối: Giỏi [1].",
+                tool_calls=[],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+        ]
+    )
+    pipe_exhaust = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=exhaust_llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+    ans_exhaust = pipe_exhaust.answer("Xét học bổng giúp em.")
+    assert len(ans_exhaust.tool_outputs) == 3
+    assert all(t.output["tier"] == "Giỏi" for t in ans_exhaust.tool_outputs)
+
+    # 4. stream_answer() populates tool_outputs on calc turns and [] on non-tool turns
+    stream_llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                text="",
+                tool_calls=[
+                    ToolCall(
+                        name="check_scholarship",
+                        arguments={"gpa4": 3.5, "conduct_score": 85, "semester_credits": 15},
+                    )
+                ],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+            LLMResponse(
+                text="Đủ điều kiện loại Giỏi [1].",
+                tool_calls=[],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+        ]
+    )
+    pipe_stream = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=stream_llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+    events = list(
+        pipe_stream.stream_answer("Tính học bổng với GPA 3.5, ĐRL 85, 15 tín chỉ.")
+    )
+    done_calc = dict(events)["done"]
+    assert len(done_calc.tool_outputs) == 1
+    assert done_calc.tool_outputs[0].name == "check_scholarship"
+
+    no_tool_llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                text="Quy định tại Điều 9 [1].",
+                tool_calls=[],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            )
+        ]
+    )
+    pipe_no_tool = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=no_tool_llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+    assert pipe_no_tool.answer("Quy chế quy đổi điểm?").tool_outputs == []
+
+
+def test_tool_execution_deep_copies_nested_arguments_and_output() -> None:
+    nested_courses = [{"name": "Giải tích", "credits": 3, "score10": 8.6}]
+    call = ToolCall(name="compute_gpa", arguments={"courses": nested_courses})
+    llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                text="",
+                tool_calls=[call],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+            LLMResponse(
+                text="GPA 3.80 [1].",
+                tool_calls=[],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+        ]
+    )
+    pipe = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+    ans = pipe.answer("Tính GPA môn Giải tích 3 TC 8.6")
+    ans.tool_outputs[0].arguments["courses"][0]["credits"] = 99
+    ans.tool_outputs[0].output["breakdown"][0]["letter"] = "Z"
+    assert call.arguments["courses"][0]["credits"] == 3
+    assert nested_courses[0]["credits"] == 3

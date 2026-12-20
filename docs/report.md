@@ -571,3 +571,36 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - Hoàn tất `sourceFreshness.ts`, badge 4 trạng thái + `Ban hành: DD/MM/YYYY` + `role="note"` trên `SourceList`/`CitationDrawer`, 3 cặp tương phản WCAG AA mới, wrap mobile `320px`, tương thích ngược `sessionStorage` cũ.
   - Hướng Cụm 3: **year-aware query-year boosting**, đánh giá **LLM soft-refusal** end-to-end (`dev-seed-03/41/43`), rà soát `dev-var-02`/`dev-seed-22`, và phiên bản goldset kế tiếp trước Closed Beta. Chi tiết đầy đủ tại [`eval/reports/corpus_refresh_ab.md`](../eval/reports/corpus_refresh_ab.md).
 
+---
+
+# Phát triển `v1.1` — Cụm 3: Year-Aware Ranking 2 Lớp, Handbook Cap & Tool-Aware LLM-Judge
+
+## 21. Đánh giá `Mốc B2` (`tier_l1_l2_year`), Sinh & Chấm chéo `dev-112` (Colab `Qwen4-35B-A3B`) và Kiểm toán mù `n=40`
+
+- **Triển khai mã nguồn (`0` rebuild chỉ mục, `0` bump schema v2, `0` gói phụ thuộc mới, `0` gói GPU trong `uv.lock`):**
+  - **Phần B (`13c025b`, `7fc3708`, `48ad3b6`, `2574c09`):** bổ sung `src/ctut_rag/retrieval/year_boost.py` (tách năm học chuẩn & `"niên khóa"`, lọc số hiệu văn bản/khóa tuyển sinh/ngày tháng), xếp hạng theo năm 2 lớp (`HybridRetriever`: `year_mismatch_weight=0.75`, miễn phạt `superseded` khi khớp năm; `CrossEncoderReranker`: `year_mismatch_ordering_weight=0.85`, giữ nguyên điểm sigmoid thô), giới hạn đa dạng `max_handbook_chunks_per_doc=1` có overflow backfill, và nối mặc định `tier_l1_l2_year` vào `api/main.py` & `eval/run_eval.py`.
+  - **Phần A (`e9204c4`, `d1d66a5`, `c095239`):** thêm `ToolExecution` & `Answer.tool_outputs` (bản sao phòng vệ `dict(...)`) trên cả 3 nhánh `_generate_with_tools()`; nâng cấp `eval/judge.py` (`question`, `history`, `tool_outputs`, ngân sách gộp, JSON tất định, `judge_answer_row()` dùng chung với `scripts/ci_eval_smoke.py`); chặn resume trộn `tool_calls` cũ thiếu `tool_outputs`; thêm công cụ kiểm toán mù `eval/judge_audit.py` (`--export`/`--score`).
+- **Kết quả Cổng B — Truy xuất (`Mốc B2` vs `Mốc B1`, `dev-112`, `0` chạm `split="test"`, `0` khác biệt `rewritten_query`):**
+  - Strict `Recall@5`: `78.16% (68/87)` → **`79.31% (69/87)`** (`+1.15 pp`; `procedure`: `56.67% → 60.00%`); `Effective-Equivalent Recall@5` (content-verified `+3`): `81.61%` → **`82.76% (72/87)`** (`≥ 82.0%` **PASS**); `MRR`: `0.5728 →` **`0.5751`**; `pre-LLM refusal_accuracy`: `88.39% (99/112)`, `FP`: **`4.60% (4/87)`**; `0` hồi quy `Sổ tay 2023`.
+  - **`dev-var-02`** quay lại **`#5` (`raw=0.3009`)** nhờ cap `Sổ tay 2026` ở `#4` (`0.4653`); `dev-seed-22` vẫn ngoài top-5 (`top1=0.0757`) nhưng từ chối mềm trung thực.
+  - **3 truy vấn học phí (`EXPANDED` production & `RAW`):** **`3/3` PASS** (`2025–2026`: `EXPANDED` `#1–#3 QĐ 46, #4–#5 QĐ 731`; `2026–2027`: `EXPANDED` `#1 TB 776, #2 TB 358, #3–#4 TB 614, #5 KH 2026–2027`; chung: `EXPANDED` `#1 TB 358, #2,#4 TB 614, #3 TB 776, #5 QĐ 46`, giữ `superseded_by`).
+- **Kết quả Cổng A — Sinh (`gemini/gemini-3.5-flash-lite`) & Chấm chéo (`openai_compat/qwen4-35b-a3b-ud-iq4_xs`, Colab Pro `L4` `12.2` phút, `CTX_SIZE=16384`, `362.34s`):**
+
+| Chỉ số (`dev-112`, `git_sha=c095239`) | Kết quả | Trạng thái |
+|---|---:|---|
+| `judge_errors` | **`0`** | **PASS** |
+| `Faithfulness` tổng (`n=92`) | **`92.39%` (`85/92`)** | – |
+| `Faithfulness` tri thức (`n=71`) / Trích dẫn `[n]` | **`94.37%` (`67/71`)** / **`97.18%` (`69/71`)** *(100% loại 2 từ chối mềm)* | **PASS** |
+| **`Faithfulness` `calc` (`n=12`, có `tool_outputs`)** | **`83.33%` (`10/12`)** *(tăng `+58.33 pp` vs `25.0%` Cụm 1)* | **PASS** |
+| `Tool Call Correct` (`calc`, `n=12`) | `91.67%` (`11/12` — lỗi thật ở `dev-calc-04`) | **CHƯA ĐẠT** |
+| Soft-refusal `dev-seed-03, 41, 43` / `OOS_19` kết hợp | **`3/3` trung thực** / **`19/19 (100.00%)`** | **PASS** |
+| Câu mới 2026 (`dev-seed-05, 23, 34, 38, 46`) | **`5/5`** có căn cứ (`4/5` trả lời đủ, `dev-seed-34` đúng quyền + mềm thủ tục) | **PASS** |
+| `refusal_accuracy` (đóng băng / điều chỉnh 2026) | `88.39% (99/112)` / **`92.86% (104/112)`** *(`93.75%` nếu tính `dev-seed-02`)* | – |
+| **Kiểm toán mù `judge_agreement` (`n=40`)** | **`87.50%` (`35/40`)**, `κ=0.2188` (`TP=34, FP=2, FN=3, TN=1`) | **PASS** |
+
+- **Ghi nhận lỗi thật & độ tin cậy kiểm toán:**
+  - `dev-calc-04` là lỗi tham số LLM thật (thiếu `category="gdqp"` cho *GDQP-AN 8 TC* và gửi lặp *Xác suất thống kê* → tool trả `18 TC / 2.72 / Khá` thay vì `1.85 / Yếu`), được **cả** judge `qwen4` lẫn 2 kiểm toán viên mù bắt đúng (`TN=1`). Ngoài ra `qwen4` bắt đúng lỗi cận trên *Khá* (`3,5` thay vì `3,2`) ở `dev-calc-01`.
+  - Hai kiểm toán viên `Model="pro"` chấm mù hoàn toàn độc lập đồng thuận **`39/40 (97.50%)`**; chủ dự án phân xử chặt ca duy nhất lệch (`dev-calc-05 = false` do gộp `'Điều 10'` lên Điều 9 QĐ 2025) trước khi mở mù. Nghịch lý `κ=0.2188` phát sinh do độ phổ cao (`manual=92.50%`, `auto=90.00%`, `p_e=0.8400`).
+  - Dọn dẹp Colab: Cell 12 dừng sạch `cloudflared`/`llama-server`, Cell 4 giữ mã sạch gốc, token tạm đã xóa, không tự quy đổi USD do chưa có đơn giá `$/CU`. Chi tiết đầy đủ tại [`eval/reports/cum3_year_boost_judge.md`](../eval/reports/cum3_year_boost_judge.md).
+  - Hướng Cụm 4: siết mô tả/guard `category="gdqp"`/`"gdtc"` cho `compute_gpa` để đưa `Tool Call Correct` về `100%`, cập nhật goldset v2, và triển khai HTTPS công khai + Closed Beta `≥ 20` sinh viên (`split="beta"`).
+

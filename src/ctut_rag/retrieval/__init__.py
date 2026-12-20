@@ -10,6 +10,7 @@ from ctut_rag.retrieval.index_io import (
 )
 from ctut_rag.retrieval.reranker import CrossEncoderReranker, Reranker
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
+from ctut_rag.retrieval.year_boost import extract_academic_years, resolve_year_multipliers
 
 __all__ = [
     "Bm25Index",
@@ -19,8 +20,10 @@ __all__ = [
     "Reranker",
     "RetrievedChunk",
     "VectorStore",
+    "extract_academic_years",
     "load_chunks",
     "load_index_meta",
+    "resolve_year_multipliers",
     "restore_index",
     "rrf_fuse",
     "strip_vietnamese_accents",

@@ -178,7 +178,7 @@ def prepare_mini_eval(
     from ctut_rag.tools.rules import load_rules
     from eval._io import load_jsonl
     from eval.cache import CachingLLM
-    from eval.judge import judge_faithfulness
+    from eval.judge import judge_answer_row
     from eval.run_eval import run_generate_stage, run_retrieve_stage
 
     work_dir = Path(work_dir)
@@ -228,11 +228,7 @@ def prepare_mini_eval(
     with CachingLLM(_MiniJudgeLLM(judge_model_id), cache_judge_path) as cached_judge:
         for row in answer_rows:
             if not row.get("refused"):
-                judge_faithfulness(
-                    str(row.get("answer", "")),
-                    [str(c) for c in (row.get("contexts") or [])],
-                    cached_judge,
-                )
+                judge_answer_row(row, cached_judge)
 
     return {
         "goldset": goldset_path,

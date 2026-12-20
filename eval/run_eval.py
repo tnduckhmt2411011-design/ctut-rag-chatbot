@@ -29,7 +29,7 @@ from ctut_rag.llm.openai_compat import OpenAICompatibleClient
 from ctut_rag.retrieval._serde import chunk_to_record, record_to_chunk
 from ctut_rag.retrieval.bm25 import Bm25Index
 from ctut_rag.retrieval.embedder import Embedder
-from ctut_rag.retrieval.hybrid import HybridRetriever
+from ctut_rag.retrieval.hybrid import DEFAULT_YEAR_MISMATCH_WEIGHT, HybridRetriever
 from ctut_rag.retrieval.index_io import (
     compute_file_sha256,
     load_chunks,
@@ -37,15 +37,17 @@ from ctut_rag.retrieval.index_io import (
     restore_index,
 )
 from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
     DEFAULT_RERANK_SUPERSEDED_ORDERING,
     DEFAULT_RERANK_TIER_ORDERING,
+    DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
     CrossEncoderReranker,
 )
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 from ctut_rag.tools.rules import GradingRules, load_rules
 from eval._io import load_jsonl as _load_jsonl
 from eval.cache import CachingLLM
-from eval.judge import judge_faithfulness
+from eval.judge import judge_answer_row
 from eval.metrics import (
     evaluate_retrieval,
     is_retrieval_eligible,
@@ -60,7 +62,7 @@ from eval.metrics import (
 _VALID_SPLITS = frozenset({"dev", "test", "beta"})
 _VALID_CATEGORIES = frozenset({"policy", "procedure", "calc", "out_of_scope", "multi_turn"})
 _VALID_BACKENDS = ("gemini", "ollama", "openai_compat")
-RANKING_PROFILES = ("raw_rrf", "tier_l1", "tier_l1_l2")
+RANKING_PROFILES = ("raw_rrf", "tier_l1", "tier_l1_l2", "tier_l1_l2_year")
 _DEFAULT_CHUNK_MAX_TOKENS = 300
 _MAX_HYBRID_RRF_SCORE = 2.0 / 61.0
 
@@ -554,7 +556,7 @@ def run_retrieve_stage(
     allow_test_split: bool = False,
     category: str | None = None,
     retriever_mode: str = "dense",
-    ranking_profile: str = "tier_l1_l2",
+    ranking_profile: str = "tier_l1_l2_year",
     index_dir: Path | None = None,
     rerank_model: str | None = None,
     rerank_candidates: int | None = None,
@@ -774,6 +776,13 @@ def run_retrieve_stage(
                             max_report_chunks=None,
                             max_chunks_per_doc=None,
                         )
+                    elif selected_ranking_profile == "tier_l1_l2_year":
+                        active_retriever = HybridRetriever(
+                            dense=dense,
+                            bm25=bm25,
+                            enable_year_boost=True,
+                            year_mismatch_weight=DEFAULT_YEAR_MISMATCH_WEIGHT,
+                        )
                     else:
                         active_retriever = HybridRetriever(dense=dense, bm25=bm25)
                 else:
@@ -785,11 +794,22 @@ def run_retrieve_stage(
                     "model_name": cleaned_rerank,
                     "torch_threads": cfg.torch_threads,
                 }
-                if selected_mode == "hybrid" and selected_ranking_profile == "tier_l1_l2":
+                if selected_mode == "hybrid" and selected_ranking_profile in (
+                    "tier_l1_l2",
+                    "tier_l1_l2_year",
+                ):
                     reranker_kwargs["tier_ordering_weights"] = DEFAULT_RERANK_TIER_ORDERING
                     reranker_kwargs["superseded_ordering_weight"] = (
                         DEFAULT_RERANK_SUPERSEDED_ORDERING
                     )
+                    if selected_ranking_profile == "tier_l1_l2_year":
+                        reranker_kwargs["enable_year_aware_ordering"] = True
+                        reranker_kwargs["year_mismatch_ordering_weight"] = (
+                            DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
+                        )
+                        reranker_kwargs["max_handbook_chunks_per_doc"] = (
+                            DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC
+                        )
                 active_reranker = stack.enter_context(CrossEncoderReranker(**reranker_kwargs))
 
             active_rewrite_llm: LLMClient | None = None
@@ -1182,6 +1202,15 @@ def run_generate_stage(
                     f"Không thể resume {out_path}: tools_enabled hiện có "
                     f"({row_tools!r}) khác {bool(enable_tools)!r}."
                 )
+            if (
+                enable_tools
+                and row.get("tool_calls")
+                and (not isinstance(row.get("tool_outputs"), list) or not row["tool_outputs"])
+            ):
+                raise ValueError(
+                    f"Không thể resume {out_path}: dòng cũ {row.get('id')!r} có tool_calls "
+                    "nhưng thiếu hoặc rỗng trường tool_outputs."
+                )
             if selected_category is not None:
                 row_cat = row.get("category")
                 if row_cat is not None and str(row_cat) != selected_category:
@@ -1334,6 +1363,10 @@ def run_generate_stage(
                     "tool_calls": [
                         {"name": tc.name, "arguments": tc.arguments} for tc in all_tool_calls
                     ],
+                    "tool_outputs": [
+                        {"name": te.name, "arguments": te.arguments, "output": te.output}
+                        for te in ans.tool_outputs
+                    ],
                 }
                 if "ranking_profile" in row:
                     out_row["ranking_profile"] = _resolve_required_row_str(row, "ranking_profile")
@@ -1406,6 +1439,12 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         f"- **git_sha:** `{header['git_sha']}`",
         f"- **split:** `{header['split']}`",
         f"- **retriever_mode:** `{header.get('retriever_mode', 'dense')}`",
+    ]
+    if "ranking_profile" in header:
+        lines.append(f"- **ranking_profile:** `{header['ranking_profile']}`")
+    if header.get("index_chunks_sha256") is not None:
+        lines.append(f"- **index_chunks_sha256:** `{header['index_chunks_sha256']}`")
+    lines.extend([
         f"- **rewrite_enabled:** `{header.get('rewrite_enabled', False)}`",
         f"- **tools_enabled:** `{header.get('tools_enabled', False)}`",
         f"- **embed_model:** `{header['embed_model']}`",
@@ -1436,7 +1475,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
         "",
         "| Nhóm | Số câu | Recall@k | MRR | Từ chối thực tế | Faithfulness |",
         "|---|---:|---:|---:|---:|---:|",
-    ]
+    ])
     for cat, stats in sorted(summary["by_category"].items()):
         rec_s = f"{stats['recall'] * 100:.1f}%" if stats["recall"] is not None else "–"
         mrr_s = f"{stats['mrr']:.3f}" if stats["mrr"] is not None else "–"
@@ -1726,13 +1765,8 @@ def run_score_stage(
 
             item_faithful: bool | None = None
             if not did_refuse:
-                contexts = [str(c) for c in (row.get("contexts") or [])]
                 try:
-                    item_faithful = judge_faithfulness(
-                        str(row.get("answer", "")),
-                        contexts,
-                        active_judge,
-                    )
+                    item_faithful = judge_answer_row(row, active_judge)
                     faithful_flags.append(item_faithful)
                     cat_bucket["faithful"].append(item_faithful)
                 except ValueError:
@@ -1755,9 +1789,14 @@ def run_score_stage(
                     else:
                         thinking_tokens += val
 
+            has_citation = any(
+                isinstance(src, Mapping) and bool(src.get("cited"))
+                for src in (row.get("sources") or [])
+            )
             scored_rows.append(
                 {
                     "id": row["id"],
+                    "split": row.get("split"),
                     "category": cat,
                     "should_refuse": should_refuse,
                     "refused": did_refuse,
@@ -1766,9 +1805,12 @@ def run_score_stage(
                     ),
                     "mrr": reciprocal_rank(retrieved_chunks, gold_refs) if eligible else None,
                     "faithful": item_faithful,
+                    "has_citation": has_citation,
                     "question": row.get("question", ""),
+                    "history": row.get("history") or [],
                     "answer": row.get("answer", ""),
                     "contexts": row.get("contexts") or [],
+                    "tool_outputs": row.get("tool_outputs") or [],
                     "gold_refs": gold_refs,
                 }
             )
@@ -1848,6 +1890,10 @@ def run_score_stage(
             ),
             "min_score": _resolve_row_float(first_row, "min_score", cfg.min_score),
         }
+        if ranking_profile_seen:
+            header["ranking_profile"] = next(iter(ranking_profile_seen))
+        if len(index_sha_seen) == 1 and None not in index_sha_seen:
+            header["index_chunks_sha256"] = next(iter(index_sha_seen))
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
         with out_path.open("w", encoding="utf-8", newline="\n") as handle:
@@ -1963,7 +2009,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-score", type=float)
     parser.add_argument("--chunk-max-tokens", type=int, default=None)
     parser.add_argument("--retriever-mode", choices=("dense", "hybrid"), default="dense")
-    parser.add_argument("--ranking-profile", choices=RANKING_PROFILES, default="tier_l1_l2")
+    parser.add_argument("--ranking-profile", choices=RANKING_PROFILES, default="tier_l1_l2_year")
     parser.add_argument("--index-dir", type=Path)
     parser.add_argument("--rerank-model", default="none")
     parser.add_argument("--rerank-candidates", type=int)

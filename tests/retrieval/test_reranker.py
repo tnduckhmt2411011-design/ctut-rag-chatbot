@@ -5,8 +5,10 @@ import pytest
 
 from ctut_rag.ingest.models import Chunk, DocTier
 from ctut_rag.retrieval.reranker import (
+    DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC,
     DEFAULT_RERANK_SUPERSEDED_ORDERING,
     DEFAULT_RERANK_TIER_ORDERING,
+    DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
     CrossEncoderReranker,
 )
 from ctut_rag.retrieval.store import RetrievedChunk
@@ -276,4 +278,154 @@ def test_reranker_tier_ordering_preserves_raw_sigmoid_scores() -> None:
             CrossEncoderReranker(
                 model=_FakeCrossEncoder([1.0]),
                 tier_ordering_weights={"report": bad},  # type: ignore[dict-item]
+            )
+
+
+def _rc_titled(
+    chunk_id: str,
+    title: str,
+    *,
+    doc_tier: DocTier = "primary",
+    superseded_by: str | None = None,
+) -> RetrievedChunk:
+    return RetrievedChunk(
+        chunk=Chunk(
+            id=chunk_id,
+            doc_id=chunk_id.split(":", 1)[0],
+            text=f"Nội dung {chunk_id}",
+            title=title,
+            effective=True,
+            issued_date=date(2025, 4, 3),
+            doc_tier=doc_tier,
+            superseded_by=superseded_by,
+        ),
+        score=0.0,
+    )
+
+
+def _logit(prob: float) -> float:
+    return math.log(prob / (1.0 - prob))
+
+
+def test_reranker_year_aware_ordering_preserves_raw_sigmoid_scores() -> None:
+    assert DEFAULT_RERANK_YEAR_MISMATCH_ORDERING == 0.85
+    assert DEFAULT_RERANK_MAX_HANDBOOK_CHUNKS_PER_DOC == 1
+
+    qd425 = _rc_titled(
+        "qd425:0",
+        "Quyết định 425/QĐ-ĐHKTCN về mức thu học phí năm học 2026–2027 CTUT",
+    )
+    qd731 = _rc_titled(
+        "qd731:0",
+        "Quyết định 731/QĐ-ĐHKTCN về mức thu học phí năm học 2025–2026 CTUT",
+        superseded_by="qd425",
+    )
+    qd46 = _rc_titled(
+        "qd46:0",
+        "Quyết định 46/QĐ-ĐHKTCN về mức thu học phí năm học 2025–2026 ngành KHDL",
+        superseded_by="qd425",
+    )
+    probs = [0.99989, 0.99900, 0.99998]
+    logits = [_logit(p) for p in probs]
+
+    # Default off preserves Cụm 2 behavior
+    default_rr = CrossEncoderReranker(
+        model=_FakeCrossEncoder(logits),
+        tier_ordering_weights=DEFAULT_RERANK_TIER_ORDERING,
+        superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
+    )
+    assert default_rr.enable_year_aware_ordering is False
+    assert default_rr.year_mismatch_ordering_weight == DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
+    assert default_rr.max_handbook_chunks_per_doc is None
+    off_ranked = default_rr.rerank(
+        "Mức thu học phí CTUT năm học 2025–2026",
+        [qd425, qd731, qd46],
+        top_n=3,
+    )
+    assert [r.chunk.id for r in off_ranked] == ["qd425:0", "qd46:0", "qd731:0"]
+
+    # Single-flag activation waives superseded penalty & dampens conflicting 2026-2027
+    year_rr = CrossEncoderReranker(
+        model=_FakeCrossEncoder(logits),
+        tier_ordering_weights=DEFAULT_RERANK_TIER_ORDERING,
+        superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
+        enable_year_aware_ordering=True,
+    )
+    on_ranked = year_rr.rerank(
+        "Mức thu học phí CTUT năm học 2025–2026",
+        [qd425, qd731, qd46],
+        top_n=3,
+    )
+    assert [r.chunk.id for r in on_ranked] == ["qd46:0", "qd731:0", "qd425:0"]
+    # Raw sigmoid scores remain untouched!
+    assert on_ranked[0].score == pytest.approx(probs[2])
+    assert on_ranked[1].score == pytest.approx(probs[1])
+    assert on_ranked[2].score == pytest.approx(probs[0])
+
+    # General query without academic year keeps QĐ 425 ahead
+    gen_ranked = year_rr.rerank(
+        "Học phí CTUT hiện nay là bao nhiêu?",
+        [qd425, qd731, qd46],
+        top_n=3,
+    )
+    assert gen_ranked[0].chunk.id == "qd425:0"
+
+
+def test_reranker_handbook_cap_backfill_and_validation() -> None:
+    # Mimics dev-var-02: 3 primaries + 3 consecutive Sổ tay 2026 chunks + target primary at #7
+    p1 = _rc_titled("p1:0", "Quy chế CTSV")
+    p2 = _rc_titled("p2:0", "Thông báo 614")
+    p3 = _rc_titled("p3:0", "CTĐT QLCN")
+    hb1 = _rc_titled("st26:0", "Sổ tay sinh viên 2026", doc_tier="handbook")
+    hb2 = _rc_titled("st26:1", "Sổ tay sinh viên 2026", doc_tier="handbook")
+    hb3 = _rc_titled("st26:2", "Sổ tay sinh viên 2026", doc_tier="handbook")
+    target = _rc_titled("email:0", "Đăng ký lấy lại mật khẩu email SV")
+    cands = [p1, p2, p3, hb1, hb2, hb3, target]
+    probs = [0.875, 0.851, 0.597, 0.465, 0.456, 0.392, 0.301]
+    logits = [_logit(p) for p in probs]
+
+    capped = CrossEncoderReranker(
+        model=_FakeCrossEncoder(logits),
+        tier_ordering_weights=DEFAULT_RERANK_TIER_ORDERING,
+        superseded_ordering_weight=DEFAULT_RERANK_SUPERSEDED_ORDERING,
+        max_handbook_chunks_per_doc=1,
+    )
+    ranked = capped.rerank("quen mat khau email sinh vien", cands, top_n=5)
+    assert [r.chunk.id for r in ranked] == ["p1:0", "p2:0", "p3:0", "st26:0", "email:0"]
+    assert ranked[4].score == pytest.approx(0.301)
+
+    # Distinct handbook docs each get 1 slot
+    hb23 = _rc_titled("st23:0", "Sổ tay sinh viên 2023", doc_tier="handbook")
+    distinct_rr = CrossEncoderReranker(
+        model=_FakeCrossEncoder([_logit(0.9), _logit(0.8), _logit(0.7)]),
+        max_handbook_chunks_per_doc=1,
+    )
+    distinct_res = distinct_rr.rerank("q", [hb1, hb2, hb23], top_n=2)
+    assert [r.chunk.id for r in distinct_res] == ["st26:0", "st23:0"]
+
+    # Backfill fills top_n from overflow when pool is exclusively handbook chunks
+    only_hb = CrossEncoderReranker(
+        model=_FakeCrossEncoder([_logit(0.9), _logit(0.8), _logit(0.7)]),
+        max_handbook_chunks_per_doc=1,
+    )
+    backfilled = only_hb.rerank("q", [hb1, hb2, hb3], top_n=3)
+    assert [r.chunk.id for r in backfilled] == ["st26:0", "st26:1", "st26:2"]
+
+    for bad_flag in (1, 0, "true", None):
+        with pytest.raises(ValueError):
+            CrossEncoderReranker(
+                model=_FakeCrossEncoder([1.0]),
+                enable_year_aware_ordering=bad_flag,  # type: ignore[arg-type]
+            )
+    for bad_w in (0.0, -0.1, 1.01, True, float("nan")):
+        with pytest.raises(ValueError):
+            CrossEncoderReranker(
+                model=_FakeCrossEncoder([1.0]),
+                year_mismatch_ordering_weight=bad_w,  # type: ignore[arg-type]
+            )
+    for bad_cap in (0, -1, True, False, "1"):
+        with pytest.raises(ValueError):
+            CrossEncoderReranker(
+                model=_FakeCrossEncoder([1.0]),
+                max_handbook_chunks_per_doc=bad_cap,  # type: ignore[arg-type]
             )
