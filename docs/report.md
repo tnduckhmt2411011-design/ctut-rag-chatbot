@@ -604,3 +604,30 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - Dọn dẹp Colab: Cell 12 dừng sạch `cloudflared`/`llama-server`, Cell 4 giữ mã sạch gốc, token tạm đã xóa, không tự quy đổi USD do chưa có đơn giá `$/CU`. Chi tiết đầy đủ tại [`eval/reports/cum3_year_boost_judge.md`](../eval/reports/cum3_year_boost_judge.md).
   - Hướng Cụm 4: siết mô tả/guard `category="gdqp"`/`"gdtc"` cho `compute_gpa` để đưa `Tool Call Correct` về `100%`, cập nhật goldset v2, và triển khai HTTPS công khai + Closed Beta `≥ 20` sinh viên (`split="beta"`).
 
+---
+
+# Phát triển `v1.1` — Cụm 4: Siết 2 Lớp `compute_gpa` & Bộ Goldset v2 (`133` câu `dev`)
+
+## 22. Đánh giá Guard 2 Lớp `compute_gpa`, `eval/goldset_v2_dev.jsonl` (`133` câu), Chấm chéo Colab `Qwen4-35B-A3B` & Hậu kiểm mù (`n=27`)
+
+- **Triển khai mã nguồn (`d50d644`, `893db8a`, `dc3dc3a`, `0ad8bc6`; `0` rebuild chỉ mục, `0` gói phụ thuộc mới, `0` gói GPU trong `uv.lock`, `0` diff trên `eval/goldset.jsonl`/`pyproject.toml`/`uv.lock`/`web/`):**
+  - **Guard 2 lớp `compute_gpa` (`893db8a`):** thêm `"enum"` 7 giá trị & siết mô tả `category`/`attempt` trong `TOOL_SPECS[0]` (`src/ctut_rag/tools/registry.py`), siết Quy tắc 3 & 6 trong `SYSTEM_PROMPT` (`src/ctut_rag/generation/prompts.py`), và thêm hàm thuần `infer_excluded_category()` tại ranh giới `run_tool()` kèm cờ minh bạch `"inferred_categories"` (chỉ gắn khi Lớp 2 can thiệp; giữ nguyên `gpa.py` & `tools_router.py`).
+  - **Bộ `eval/goldset_v2_dev.jsonl` (`133` dòng `split="dev"`, `dc3dc3a`, `0ad8bc6`):** giữ nguyên `eval/goldset.jsonl` (`v1.0`, `160` dòng) đóng băng và `0` chạm `split="test"`; rà soát `16` dòng `dev` cũ (cập nhật `10` dòng theo corpus 2026 / lược PII `dev-mt-05`, chuyển `dev-seed-05/23/38/46` → `procedure`, `dev-seed-25`, `dev-var-15` → `out_of_scope`; giữ nguyên `6` dòng `dev-seed-02/10/24/32/34`, `dev-var-07`) và thêm `21` câu `dev-v2-01..21` (`38 policy`, `39 procedure`, `13 multi_turn`, `16 calc`, **`27 out_of_scope = 20.30%`**). Kiểm thử `tests/eval/test_goldset_v2.py` (`11 passed`) xác nhận `validate_goldset == []`, `effective=True`, `0` PII cá nhân, `0` trùng `split="test"`, và khớp toán `compute_gpa` đủ `11/11` câu (`dev-calc-01..08`, `dev-v2-11..13`).
+- **Truy xuất offline (`tier_l1_l2_year`, `k=5`, `min_score=0.05`):**
+  - **`v1` parity (`dev-112`, `eligible=87`):** **`Recall@5 = 79.31% (69/87)`**, **`MRR = 0.5751`**, `FP = 4.60% (4/87)` — khớp tuyệt đối `Mốc B2` Cụm 3.
+  - **`v2-dev` (`n=133`, `eligible=106`):** **`Recall@5 = 81.13% (86/106)`**, **`MRR = 0.5890`**, `pre-LLM refusal_accuracy = 88.72% (118/133)`, **`FP = 3.77% (4/106)`** (`multi_turn 100.00%`, `policy 81.58%`, `procedure 76.92%`, `calc 75.00%`). Ghi nhận minh bạch `dev-seed-22` vẫn ngoài top-5 (`top1=0.0757 >= 0.05`, từ chối mềm trung thực; không chép SĐT cán bộ).
+- **Sinh (`gemini/gemini-3.5-flash-lite`, `p50=1.7052s`, `p95=4.4798s`, `493,221 in / 27,741 out`) & chấm chéo (`openai_compat/qwen4-35b-a3b-ud-iq4_xs`, Colab Pro `L4` `11.5` phút `22:10:08–22:21:40`, `CTX_SIZE=16384`, `365.53s`):**
+
+| Chỉ số (`eval/goldset_v2_dev.jsonl`, `n=133`, `git_sha=0ad8bc6`) | Kết quả | Trạng thái |
+|---|---:|---|
+| `judge_errors` | **`0`** | **PASS** |
+| **`calc` `ToolExecution.output`** (`n=16`) | **`16/16 (100.00%)`** *(Lớp 1: `16/16`, Lớp 2: `0/16`, lặp: `0`)* | **PASS** |
+| `calc Faithfulness` (`qwen4` / **hậu kiểm mù `Model="pro"`**) | **`16/16 (100.00%)`** / **`12/16 (75.00%)`** | **PASS (tự động) / Cảnh báo → Cụm 5** |
+| Tri thức `Faithfulness` (`n=86`) / Trích dẫn nhóm `[n]` | **`95.35% (82/86)`** / **`98.84% (85/86)`** *(`100%` loại `dev-var-12`)* | **PASS** |
+| `OOS` kết hợp (`n=27`: `16` cứng + `10/11` mềm chấm mù) | **`26/27 (96.30%)`** *(bỏ sót `"nợ chuẩn đầu ra"` ở `dev-seed-02`)* | **PASS** |
+| Hậu kiểm mù `judge_agreement` (`n=27`: `16 calc + 11 OOS`) | **`81.48% (22/27)`**, `κ=-0.0630` (`TP=22, FP=4, FN=1, TN=0`) | **Đã ghi nhận** |
+
+- **Phát hiện kiểm toán mù & quyết định Cụm 4 → Cụm 5:**
+  - `dev-calc-04` đã được khắc phục triệt để (`10 TC / 1.85 / Yếu`), `dev-calc-01` & `dev-calc-05` đã sạch lỗi, toàn bộ `30/30` câu mới/làm mới 2026 đạt `qwen4_faithful=True` (kể cả `dev-v2-02 → QĐ 731`, `dev-v2-03 → QĐ 46`, `dev-v2-16..19` từ chối mềm trung thực).
+  - Trong `4` ca `FP` của hậu kiểm mù, **`3/4` ca** (`dev-calc-09, 10`, `dev-v2-14`) đến từ việc `check_scholarship` chưa trả nhãn xếp loại ĐRL tất định theo QĐ 342/2025 Điều 9 khoản 2 nên LLM tự suy diễn (và ghi sai `85 → Khá` thay vì *Tốt* ở `dev-calc-09`); ca còn lại (`dev-calc-08`) gán nhầm `"Điều 9"` lên QĐ 336/2025. Chủ dự án chốt Cụm 4 theo đúng phạm vi spec (đã dọn sạch Colab Cell 12/Cell 4/token tạm, không tự quy đổi USD) và xếp bản vá `conduct_classification` tất định vào đầu **Cụm 5** cùng triển khai HTTPS công khai + Closed Beta (`≥ 20` sinh viên, `split="beta"`). Chi tiết đầy đủ tại [`eval/reports/cum4_gpa_guard_goldset_v2.md`](../eval/reports/cum4_gpa_guard_goldset_v2.md).
+

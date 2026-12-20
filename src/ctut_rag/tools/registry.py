@@ -1,4 +1,6 @@
 import math
+import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from typing import Any
@@ -47,18 +49,30 @@ TOOL_SPECS: list[ToolSpec] = [
                             },
                             "category": {
                                 "type": "string",
+                                "enum": [
+                                    "normal",
+                                    "condition",
+                                    "gdtc",
+                                    "gdqp",
+                                    "gdqp_an",
+                                    "pass_only",
+                                    "exempt",
+                                ],
                                 "description": (
-                                    "Loại học phần: 'normal' (mặc định), hoặc "
-                                    "'condition'/'gdtc'/'gdqp' cho Giáo dục thể chất, "
-                                    "Giáo dục Quốc phòng - An ninh."
+                                    "Loại học phần: BẮT BUỘC đặt 'gdqp' (hoặc 'gdqp_an') cho "
+                                    "Giáo dục Quốc phòng - An ninh (GDQP-AN), 'gdtc' cho "
+                                    "Giáo dục thể chất (GDTC), hoặc 'condition'/'pass_only'/"
+                                    "'exempt' cho học phần điều kiện/chỉ đạt (P)/miễn (R); "
+                                    "chỉ dùng 'normal' cho học phần tính GPA."
                                 ),
                             },
                             "attempt": {
                                 "type": "integer",
                                 "minimum": 1,
                                 "description": (
-                                    "Lần học (mặc định 1; truyền lần 1 và lần 2 nếu môn có "
-                                    "học lại hoặc học cải thiện)."
+                                    "Lần học (mặc định 1). Chỉ truyền nhiều bản ghi cùng tên "
+                                    "môn với attempt=1, 2... khi đề bài nêu rõ học lại hoặc "
+                                    "học cải thiện; không tự nhân đôi cùng một lần học."
                                 ),
                             },
                         },
@@ -170,13 +184,74 @@ def _coerce_tool_float(value: object, *, error_message: str) -> float:
     return float(value)
 
 
-def _parse_courses(raw_courses: object) -> list[Course]:
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_MAJOR_MODIFIER_RE = re.compile(
+    r"(?:^|\s)(?:sinh ly|quan ly|kinh te|khoa hoc|to chuc thi dau|ly luan|phuong phap|"
+    r"lich su|luat|tam ly|de cuong)\b"
+)
+_GDQP_RE = re.compile(
+    r"\bgdqp(?:an)?\d*\b|\bqpan\d*\b|\bgd\s*qp(?:\s*an)?\b|"
+    r"\bgiao\s+duc\s+qp(?:\s*an)?\b|\bgiao\s+duc\s+quoc\s+phong\b|"
+    r"\bqp\s+an\b|\bquoc\s+phong(?:\s+va)?\s+an\s+ninh\b"
+)
+_GDTC_RE = re.compile(
+    r"\bgdtc\d*\b|\bgd\s+tc\b|\bgd\s+the\s+chat\b|\bgiao\s+duc\s+tc\b|"
+    r"\bgiao\s+duc\s+the\s+chat\b|\bthe\s+duc\s+the\s+thao\b"
+)
+
+
+def _normalize_course_label(text: str) -> str:
+    nfc = unicodedata.normalize("NFC", text).replace("đ", "d").replace("Đ", "D")
+    stripped = "".join(
+        ch for ch in unicodedata.normalize("NFD", nfc) if unicodedata.category(ch) != "Mn"
+    )
+    return _NON_ALNUM_RE.sub(" ", stripped.lower()).strip()
+
+
+def infer_excluded_category(course_name: str, rules: GradingRules) -> str | None:
+    """Infer an excluded GDQP/GDTC category from an unambiguous CTUT course name."""
+    if not isinstance(rules, GradingRules):
+        return None
+    raw_excluded = rules.excluded_categories
+    if isinstance(raw_excluded, (str, bytes)) or not isinstance(raw_excluded, Sequence):
+        return None
+    excluded_lookup: dict[str, str] = {}
+    for item in raw_excluded:
+        if isinstance(item, str) and item.strip():
+            key = item.strip().casefold()
+            if key not in excluded_lookup:
+                excluded_lookup[key] = item
+    if not excluded_lookup:
+        return None
+
+    normalized = _normalize_course_label(course_name)
+    if not normalized or _MAJOR_MODIFIER_RE.search(normalized):
+        return None
+
+    if _GDQP_RE.search(normalized):
+        candidates = ("gdqp", "gdqp_an", "condition")
+    elif _GDTC_RE.search(normalized):
+        candidates = ("gdtc", "condition")
+    else:
+        return None
+
+    for candidate in candidates:
+        if candidate in excluded_lookup:
+            return excluded_lookup[candidate]
+    return None
+
+
+def _parse_courses(
+    raw_courses: object,
+    rules: GradingRules,
+) -> tuple[list[Course], dict[str, str]]:
     if isinstance(raw_courses, (str, bytes)) or not isinstance(raw_courses, Sequence):
         raise InvalidInputError("Tham số 'courses' phải là danh sách các học phần.")
     if not raw_courses:
         raise InvalidInputError("Danh sách học phần không được rỗng.")
 
     parsed: list[Course] = []
+    inferred_map: dict[str, str] = {}
     for idx, item in enumerate(raw_courses, start=1):
         if not isinstance(item, Mapping):
             raise InvalidInputError(f"Mục học phần thứ {idx} phải là đối tượng JSON.")
@@ -201,9 +276,22 @@ def _parse_courses(raw_courses: object) -> list[Course]:
         )
         raw_category = item.get("category")
         if raw_category is None:
-            category = "normal"
+            inferred = infer_excluded_category(clean_name, rules)
+            if inferred is not None:
+                category = inferred
+                inferred_map[clean_name] = inferred
+            else:
+                category = "normal"
         elif isinstance(raw_category, str):
-            category = raw_category
+            if raw_category.strip().casefold() == "normal":
+                inferred = infer_excluded_category(clean_name, rules)
+                if inferred is not None:
+                    category = inferred
+                    inferred_map[clean_name] = inferred
+                else:
+                    category = raw_category
+            else:
+                category = raw_category
         else:
             raise InvalidInputError(
                 f"Loại học phần (category) của môn '{clean_name}' phải là chuỗi."
@@ -225,7 +313,7 @@ def _parse_courses(raw_courses: object) -> list[Course]:
                 attempt=attempt,
             )
         )
-    return parsed
+    return parsed, inferred_map
 
 
 def run_tool(call: ToolCall, rules: GradingRules) -> dict[str, Any]:
@@ -247,8 +335,11 @@ def run_tool(call: ToolCall, rules: GradingRules) -> dict[str, Any]:
                 _ALLOWED_COMPUTE_GPA_KEYS,
                 error_message="Tham số của công cụ compute_gpa chứa trường không được hỗ trợ.",
             )
-            courses = _parse_courses(call.arguments.get("courses"))
-            return asdict(compute_gpa(courses, rules))
+            courses, inferred_map = _parse_courses(call.arguments.get("courses"), rules)
+            payload = asdict(compute_gpa(courses, rules))
+            if inferred_map:
+                payload["inferred_categories"] = inferred_map
+            return payload
 
         _reject_extra_keys(
             call.arguments,

@@ -268,6 +268,9 @@ def test_system_prompt_instructs_tool_use_and_clarification() -> None:
     assert "compute_gpa" in lower or "công cụ" in lower
     assert "hỏi lại" in lower
     assert "không" in lower and "đoán" in lower
+    assert "gdqp" in lower and "gdtc" in lower
+    assert "condition" in lower and "pass_only" in lower and "exempt" in lower
+    assert "tách bạch" in lower and "điều" in lower
 
 
 def test_pipeline_propagates_tool_call_id_into_tool_message() -> None:
