@@ -15,7 +15,7 @@ from eval.metrics import normalize_text
 from eval.run_eval import validate_goldset
 
 _PHONE_RE = re.compile(
-    r"(?<!\d)(?:\+84|\(\s*0\d{2,3}\s*\)|0)(?:[\s.\-]?\d){8,10}(?!\d)"
+    r"(?<!\d)(?:\+84(?:[\s.\-]?\d){8,10}|\(\s*0\d{2,4}\s*\)(?:[\s.\-]?\d){6,8}|0(?:[\s.\-]?\d){8,10})(?!\d)"
 )
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w\-ø]+(?:\.[\w-]+)+", re.IGNORECASE)
 _OCR_EMAIL_RE = re.compile(r"@ømail\b", re.IGNORECASE)
@@ -175,6 +175,25 @@ def test_goldset_v2_new_calc_expected_values_match_official_rules() -> None:
     assert by_id["dev-v2-13"]["expected_value"] == pytest.approx(r13.gpa4)
     assert by_id["dev-v2-14"]["expected_tool"] == "check_scholarship"
     assert by_id["dev-v2-14"]["expected_value"] is None
+
+
+def test_goldset_v2_pii_regex_catches_common_vn_formats() -> None:
+    bad_phones = [
+        "(0292) 389 1234",
+        "(0292) 3891 457",
+        "(02923) 898 167",
+        "(028) 3812 345",
+        "+84 912 345 678",
+        "0912.345.678",
+    ]
+    for sample in bad_phones:
+        assert _PHONE_RE.findall(sample), f"Expected _PHONE_RE to catch {sample!r}"
+    assert _EMAIL_RE.findall("user@gmail.com")
+    assert _OCR_EMAIL_RE.search("user@ømail.com")
+    for allowed in ("02923 898 167", "02923 891 457"):
+        digits = [re.sub(r"\D", "", m) for m in _PHONE_RE.findall(allowed)]
+        assert all(d in _ALLOWED_SWITCHBOARDS for d in digits)
+    assert "hotro@ctuet.edu.vn".lower().endswith(_ALLOWED_EMAIL_DOMAINS)
 
 
 @pytest.mark.parametrize(

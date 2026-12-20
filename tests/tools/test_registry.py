@@ -454,3 +454,55 @@ def test_run_tool_dev_calc_04_two_layer_guard_and_backward_compat() -> None:
     )
     assert "error" not in same_score_retake
     assert same_score_retake["total_credits"] == 7
+
+
+def test_infer_excluded_category_extended_guards_fallbacks_and_immutability() -> None:
+    from copy import deepcopy
+
+    from ctut_rag.tools.registry import infer_excluded_category
+    from ctut_rag.tools.rules import load_rules
+
+    official = load_rules()
+    assert infer_excluded_category("QPAN1", official) == "gdqp"
+    assert infer_excluded_category("QPAN2", official) == "gdqp"
+    assert infer_excluded_category("Khoa học thể dục thể thao", official) is None
+    assert infer_excluded_category("Tâm lý thể dục thể thao", official) is None
+
+    # Candidate-priority fallbacks when "gdqp" is absent
+    base = _synthetic_rules()
+    gdqp_an_only = GradingRules(
+        source_doc_id=base.source_doc_id,
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=base.bands,
+        classification=base.classification,
+        excluded_categories=["gdqp_an", "condition"],
+        retake_policy="highest",
+    )
+    condition_only = GradingRules(
+        source_doc_id=base.source_doc_id,
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=base.bands,
+        classification=base.classification,
+        excluded_categories=["CONDITION"],
+        retake_policy="highest",
+    )
+    assert infer_excluded_category("GDQP-AN", gdqp_an_only) == "gdqp_an"
+    assert infer_excluded_category("GDQP-AN", condition_only) == "CONDITION"
+    assert infer_excluded_category("GDTC 1", condition_only) == "CONDITION"
+
+    # Whitespace/case " NORMAL " triggers Layer-2 inference without mutating caller dicts
+    caller_args = {
+        "courses": [
+            {"name": "Cơ sở dữ liệu", "credits": 4, "score10": 8.0},
+            {"name": "QPAN1", "credits": 8, "score10": 8.5, "category": " NORMAL "},
+        ]
+    }
+    snapshot = deepcopy(caller_args)
+    out = run_tool(ToolCall(name="compute_gpa", arguments=caller_args), official)
+    assert caller_args == snapshot
+    assert out["total_credits"] == 4
+    assert out["inferred_categories"] == {"QPAN1": "gdqp"}

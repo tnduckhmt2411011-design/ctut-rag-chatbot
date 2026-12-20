@@ -186,11 +186,11 @@ def _coerce_tool_float(value: object, *, error_message: str) -> float:
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _MAJOR_MODIFIER_RE = re.compile(
-    r"(?:^|\s)(?:sinh ly|quan ly|kinh te|to chuc thi dau|ly luan|phuong phap|"
-    r"lich su|luat|tam ly hoc|de cuong)\b"
+    r"(?:^|\s)(?:sinh ly|quan ly|kinh te|khoa hoc|to chuc thi dau|ly luan|phuong phap|"
+    r"lich su|luat|tam ly|de cuong)\b"
 )
 _GDQP_RE = re.compile(
-    r"\bgdqp(?:an)?\d*\b|\bqpan\b|\bgd\s*qp(?:\s*an)?\b|"
+    r"\bgdqp(?:an)?\d*\b|\bqpan\d*\b|\bgd\s*qp(?:\s*an)?\b|"
     r"\bgiao\s+duc\s+qp(?:\s*an)?\b|\bgiao\s+duc\s+quoc\s+phong\b|"
     r"\bqp\s+an\b|\bquoc\s+phong(?:\s+va)?\s+an\s+ninh\b"
 )

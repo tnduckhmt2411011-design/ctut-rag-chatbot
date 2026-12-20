@@ -49,7 +49,7 @@
 - **Smoke-test nested `enum`:** `gemini/gemini-3.5-flash-lite` chấp nhận trọn vẹn schema `enum` mới, **`0`** lỗi schema/tool-call.
 - **Phân rã Lớp 1 vs Lớp 2 trên `16/16` câu `calc`:**
   - **Lớp 1 tự gọi đúng tường minh:** **`16/16` (`100.00%`)** — kể cả `dev-calc-04` (`gdqp`), `dev-calc-02` (`gdtc`), `dev-v2-11` (`gdqp_an` + `gdtc`), `dev-v2-12` (`gdqp` + `gdtc`), `dev-v2-13` (`gdqp`).
-  - **Lớp 2 fallback (`inferred_categories`):** **`0/16` (`0.00%`)** — vẫn giữ nguyên làm lưới an toàn tất định và đã được phủ unit test đầy đủ (`tests/tools/test_registry.py`, `123 passed` ở nhóm `tools`/`generation`/`api`).
+  - **Lớp 2 fallback (`inferred_categories`):** **`0/16` (`0.00%`)** — vẫn giữ nguyên làm lưới an toàn tất định và đã được phủ unit test đầy đủ (`tests/tools/test_registry.py`, `124 passed` ở nhóm `tools`/`generation`/`api`).
   - **Lặp `attempt=2` cùng điểm:** **`0/16`**.
 - **So sánh `dev-calc-04` trước vs sau:**
   - Cụm 3 (trước): thiếu `category="gdqp"` và lặp *Xác suất thống kê* → `18 TC / 2.72 / Khá` (**SAI**).
@@ -63,9 +63,9 @@
 - **Đóng băng `v1.0`:** `eval/goldset.jsonl` giữ nguyên `160` dòng (`112 dev + 48 test`), `git diff` = `0`.
 - **Cấu trúc `eval/goldset_v2_dev.jsonl` (`133` dòng `split="dev"`):**
   - `38 policy`, `39 procedure`, `13 multi_turn`, `16 calc`, **`27 out_of_scope` (`20.30% >= 20%`)**, `106` eligible.
-  - Làm mới `16` dòng trên `112` `dev` cũ (`dev-seed-05/23/38/46` → `procedure`; `dev-seed-25/var-15` → `out_of_scope`; `dev-seed-01/var-01/22` cập nhật ref 2026/online; `dev-mt-05` lược bỏ tên/SĐT di động cán bộ; giữ nguyên `dev-seed-02/34/10/var-07/24/32`) + giữ `96` dòng gốc.
+  - Rà soát `16` dòng trên `112` `dev` cũ: cập nhật `10` dòng (`dev-seed-05/23/38/46` → `procedure`; `dev-seed-25/var-15` → `out_of_scope`; `dev-seed-01/var-01/22` cập nhật ref 2026/online; `dev-mt-05` lược bỏ tên/SĐT di động cán bộ), giữ nguyên `6` dòng đã rà soát (`dev-seed-02/34/10/var-07/24/32`) + `96` dòng gốc không đổi (`10 + 6 + 96 = 112`).
   - Thêm `21` câu mới `dev-v2-01..21`: tài liệu 2026, cặp học phí `2025–2026` vs `2026–2027`, `4` câu `calc` GDQP/GDTC/học bổng (`dev-v2-11..14`), `1` câu `multi_turn` 2 lượt (`dev-v2-15`), `4` câu OOS `0`-hit (`dev-v2-16..19`), `2` biến thể không dấu (`dev-v2-20` → `dev-v2-01`, `dev-v2-21` → `dev-seed-23`).
-- **Kiểm định tự động (`tests/eval/test_goldset_v2.py` — `10 passed`):**
+- **Kiểm định tự động (`tests/eval/test_goldset_v2.py` — `11 passed`):**
   - `validate_goldset(items, chunks_by_doc=chunks_by_doc) == []`.
   - `100%` `gold_refs[].doc_id` tồn tại và có `effective=True` trong `data/manifest.csv`.
   - **`0`** câu trùng lặp chuẩn hóa với `split="test"` (thông báo lỗi chỉ in số đếm, không in nội dung test).
@@ -84,7 +84,7 @@
 - **Khớp tuyệt đối parity `v1`:** đúng bằng `Mốc B2` Cụm 3 (`79.31%`, `MRR=0.5751`), xác nhận thay đổi Cụm 4 không gây hồi quy truy xuất.
 - **4 ca `pre-LLM FP` (giữ nguyên từ `Mốc B1/B2`, `0` phát sinh mới trên `dev-v2-01..21`):** `dev-seed-24` (`0.0035`), `dev-var-13` (`0.0371`), `dev-var-14` (`0.0471`), `dev-var-16` (`0.0079`).
 - **Ghi chú minh bạch `dev-seed-22`:** `tt-dang-ky-cap-bang-diem-giay-chung-nhan-online-ctut` tiếp tục nằm ngoài top-5 (`top1_doc_id = qc-quy-dinh-thuc-hien-do-an-khoa-luan-tot-nghiep-th`, `top1_score = 0.0757 >= 0.05` → từ chối mềm trung thực, `qwen4_faithful=True`). Ở script chẩn đoán độc lập Cụm 3 trên query gốc mở rộng viết tắt, tài liệu đứng `DENSE#01 (0.8609)`, trượt BM25 top-20, `L1#08`, `L2#05 (0.0135)` *(không chép SĐT cán bộ trong chunk `:0`)*.
-- **Ghi chú strict match `dev-v2-01` / `dev-v2-20`:** doc-level cả hai đều trúng **`QĐ 425`** ở `#1` (`dev-v2-01`) / `#4` (`dev-v2-20`) và đều trả lời đúng (`qwen4_faithful=True`), nhưng `strict_rank=None` do chunk đứng top chưa chứa nguyên văn chuỗi `quote` neo trong `gold_refs` (cùng hiện tượng `dev-v2-11`/`13` nơi `compute_gpa` không phụ thuộc chặt vào rank ngữ cảnh).
+- **Ghi chú strict match `dev-v2-01` / `dev-v2-20` và `dev-v2-11` / `dev-v2-13`:** với `dev-v2-01` và `dev-v2-20`, tài liệu **`QĐ 425`** **có** nằm trong top-5 ở mức doc-level (`#1` và `#4`) và câu trả lời đều đúng (`qwen4_faithful=True`), nhưng `strict_rank=None` do chunk đứng top chưa chứa nguyên văn chuỗi `quote` neo trong `gold_refs`. Khác với cặp trên, `dev-v2-11` và `dev-v2-13` vắng mặt hoàn toàn `QĐ 336/2025` trong top-5 (bị nhóm `ctdt-*` chiếm chỗ; riêng `dev-v2-12` có `QĐ 336` ở `#5` nhưng chưa khớp chunk chứa `quote`), song không ảnh hưởng độ chính xác tính toán vì `compute_gpa` chạy tất định.
 
 ---
 

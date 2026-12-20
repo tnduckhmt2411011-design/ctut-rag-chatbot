@@ -83,7 +83,7 @@ Sau khi **Cụm 3** hoàn tất (`eval/reports/cum3_year_boost_judge.md`, `docs/
 - `eval/goldset.jsonl`: **giữ nguyên `100%` (`160` dòng: `112 dev + 48 test`)**, `0` diff.
 - `eval/goldset_v2_dev.jsonl`: tạo mới hoàn toàn, **`100%` `split == "dev"` (`133` dòng)**, đạt `validate_goldset(items, chunks_by_doc=chunks_by_doc) == []`. Mọi `gold_refs[]` có `article=None` bắt buộc dùng `quote >= 8` từ nguyên văn trong `data/index/chunks.jsonl`.
 
-### 4.2. Thay đổi tường minh trên `112` câu `dev` gốc từ `v1.0` (`16` câu chỉnh + `96` câu giữ nguyên = `112`)
+### 4.2. Thay đổi tường minh trên `112` câu `dev` gốc từ `v1.0` (rà soát `16` dòng: cập nhật `10` dòng, giữ nguyên `6` dòng + `96` câu không đổi = `112`)
 
 | ID | Thay đổi `v1.0` → `v2-dev` | Lý do, `answer` & `gold_refs` (`>= 8` từ / `article`) |
 |---|---|---|
