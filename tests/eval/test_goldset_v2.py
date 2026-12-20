@@ -175,3 +175,88 @@ def test_goldset_v2_new_calc_expected_values_match_official_rules() -> None:
     assert by_id["dev-v2-13"]["expected_value"] == pytest.approx(r13.gpa4)
     assert by_id["dev-v2-14"]["expected_tool"] == "check_scholarship"
     assert by_id["dev-v2-14"]["expected_value"] is None
+
+
+@pytest.mark.parametrize(
+    ("item_id", "courses"),
+    [
+        (
+            "dev-calc-01",
+            [
+                Course("Giải tích 1", 3, 8.6),
+                Course("Nhập môn lập trình", 4, 7.5),
+                Course("Triết học", 3, 6.8),
+            ],
+        ),
+        (
+            "dev-calc-02",
+            [
+                Course("Cấu trúc dữ liệu", 3, 9.6),
+                Course("Hệ điều hành", 3, 8.2),
+                Course("Mạng máy tính", 3, 5.8),
+                Course("Giáo dục thể chất 1", 1, 7.0, category="gdtc"),
+            ],
+        ),
+        (
+            "dev-calc-03",
+            [
+                Course("Môn A", 3, 4.5),
+                Course("Môn B", 4, 6.5),
+                Course("Môn C", 2, 8.5),
+            ],
+        ),
+        (
+            "dev-calc-04",
+            [
+                Course("Xác suất thống kê", 3, 3.5),
+                Course("Cơ sở dữ liệu", 4, 8.0),
+                Course("Tiếng Anh 1", 3, 5.2),
+                Course("Giáo dục Quốc phòng - An ninh", 8, 8.5, category="gdqp"),
+            ],
+        ),
+        (
+            "dev-calc-05",
+            [
+                Course("Toán rời rạc", 3, 9.0),
+                Course("Kiến trúc máy tính", 3, 7.2),
+                Course("Công nghệ phần mềm", 4, 6.0),
+                Course("Kinh tế chính trị", 2, 4.0),
+            ],
+        ),
+        (
+            "dev-calc-06",
+            [
+                Course("Môn 1", 4, 9.5),
+                Course("Môn 2", 4, 8.5),
+                Course("Môn 3", 4, 7.0),
+            ],
+        ),
+        (
+            "dev-calc-07",
+            [
+                Course("Giải tích 2", 3, 3.0, attempt=1),
+                Course("Giải tích 2", 3, 7.4, attempt=2),
+                Course("Lập trình OOP", 4, 8.4),
+                Course("Kỹ năng mềm", 2, 6.6),
+            ],
+        ),
+        (
+            "dev-calc-08",
+            [
+                Course("Pháp luật đại cương", 2, 4.5, attempt=1),
+                Course("Pháp luật đại cương", 2, 8.6, attempt=2),
+                Course("Vật lý đại cương", 3, 5.5),
+                Course("Hóa đại cương", 3, 6.9),
+            ],
+        ),
+    ],
+)
+def test_goldset_v2_existing_calc_expected_values_match_official_rules(
+    item_id: str,
+    courses: list[Course],
+) -> None:
+    v2_path = Path("eval/goldset_v2_dev.jsonl")
+    by_id = {r["id"]: r for r in _load_jsonl(v2_path)}
+    result = compute_gpa(courses, load_rules())
+    assert by_id[item_id]["expected_tool"] == "compute_gpa"
+    assert by_id[item_id]["expected_value"] == pytest.approx(result.gpa4)
