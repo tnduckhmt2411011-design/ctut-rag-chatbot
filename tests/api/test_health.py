@@ -11,6 +11,7 @@ from ctut_rag.generation.pipeline import RagPipeline
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import LLMResponse, Message, ToolSpec
 from ctut_rag.retrieval.index_io import write_chunks, write_index_meta
+from ctut_rag.retrieval.reranker import DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
 from ctut_rag.retrieval.store import RetrievedChunk, VectorStore
 
 
@@ -128,7 +129,7 @@ def test_startup_restores_index_when_store_empty(
             torch_threads: int | None = None,
             tier_ordering_weights: Mapping[str, float] | None = None,
             superseded_ordering_weight: float = 1.0,
-            year_mismatch_ordering_weight: float = 0.85,
+            year_mismatch_ordering_weight: float = DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
             enable_year_aware_ordering: bool = False,
             max_handbook_chunks_per_doc: int | None = None,
         ) -> None:

@@ -166,6 +166,22 @@ def judge_faithfulness(
     history_block = _format_history(history, max_history_chars)
     tool_block = _format_tool_outputs(tool_outputs, max_tool_chars)
 
+    if len(history_block) + len(tool_block) >= max_context_chars:
+        remaining = max(0, max_context_chars - 1)
+        if remaining == 0:
+            history_block = ""
+            tool_block = ""
+        elif not tool_block:
+            history_block = _truncate_safe(history_block, remaining)
+        elif not history_block:
+            tool_block = _truncate_safe(tool_block, remaining)
+        else:
+            tool_cap = min(len(tool_block), max(1, (remaining * 2) // 3))
+            hist_cap = min(len(history_block), remaining - tool_cap)
+            tool_cap = min(len(tool_block), remaining - hist_cap)
+            history_block = _truncate_safe(history_block, hist_cap) if hist_cap > 0 else ""
+            tool_block = _truncate_safe(tool_block, tool_cap) if tool_cap > 0 else ""
+
     effective_context_budget = (
         max(1, max_context_chars - len(tool_block) - len(history_block))
         if (tool_block or history_block)

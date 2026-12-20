@@ -85,16 +85,12 @@ def select_audit_sample(
     _require_non_negative_int(min_calc, "min_calc")
     _ensure_no_test_split(scored_rows, allow_test_split, label="scored_rows")
 
-    eligible_by_id: dict[str, dict[str, Any]] = {}
-    for row in scored_rows:
-        if not _is_eligible_judged(row):
-            continue
-        raw_id = row.get("id")
-        if isinstance(raw_id, str) and raw_id.strip():
-            item_id = raw_id.strip()
-            if item_id in eligible_by_id:
-                raise ValueError(f"Phát hiện id trùng lặp {item_id!r} trong scored_rows.")
-            eligible_by_id[item_id] = dict(row)
+    all_by_id = _index_by_unique_id(scored_rows, label="scored_rows")
+    eligible_by_id = {
+        iid: dict(row)
+        for iid, row in all_by_id.items()
+        if _is_eligible_judged(row)
+    }
 
     ordered_must_ids: list[str] = []
     seen_must: set[str] = set()
@@ -111,7 +107,7 @@ def select_audit_sample(
         )
 
     rng = random.Random(seed)
-    all_eligible = list(eligible_by_id.values())
+    all_eligible = [eligible_by_id[iid] for iid in sorted(eligible_by_id.keys())]
     if len(all_eligible) <= sample_size:
         ordered = list(all_eligible)
         rng.shuffle(ordered)
@@ -121,15 +117,15 @@ def select_audit_sample(
     selected_ids = {str(r["id"]).strip() for r in selected}
     remaining_budget = sample_size - len(selected)
 
-    mandatory_calc = sum(1 for r in mandatory if str(r.get("category", "")) == "calc")
+    mandatory_calc = sum(1 for r in mandatory if str(r.get("category") or "") == "calc")
     needed_calc = max(0, min(min_calc - mandatory_calc, remaining_budget))
 
     pool_by_cat: dict[str, list[dict[str, Any]]] = {}
-    for row in sorted(all_eligible, key=lambda r: str(r["id"])):
+    for row in all_eligible:
         rid = str(row["id"]).strip()
         if rid in selected_ids:
             continue
-        cat = str(row.get("category", "policy"))
+        cat = str(row.get("category") or "policy")
         pool_by_cat.setdefault(cat, []).append(row)
     for bucket in pool_by_cat.values():
         rng.shuffle(bucket)
@@ -263,7 +259,7 @@ def export_blind_audit(
     blind_rows: list[dict[str, Any]] = []
     by_category: dict[str, int] = {}
     for row in selected:
-        cat = str(row.get("category", "policy"))
+        cat = str(row.get("category") or "policy")
         by_category[cat] = by_category.get(cat, 0) + 1
         blind_rows.append(
             {
@@ -395,7 +391,7 @@ def score_blind_audit(
             tn += 1
         if m_val != a_val:
             disagreement_ids.append(item_id)
-        cat = str(a_row.get("category", m_row.get("category", "policy")))
+        cat = str(a_row.get("category") or m_row.get("category") or "policy")
         cat_pairs.setdefault(cat, []).append((m_val, a_val))
 
     total = len(manual_labels)

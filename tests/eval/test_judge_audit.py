@@ -329,3 +329,26 @@ def test_judge_audit_cli_export_and_score(tmp_path: Path) -> None:
         == 0
     )
     assert json.loads(rep_json.read_text(encoding="utf-8"))["judge_agreement"] == pytest.approx(1.0)
+
+
+def test_select_audit_sample_validates_all_ids_and_sorts_small_pool() -> None:
+    with pytest.raises(ValueError, match="id"):
+        select_audit_sample([_scored_row("a", faithful=True), {"id": " ", "split": "dev"}])
+
+    with pytest.raises(ValueError, match="trùng"):
+        select_audit_sample(
+            [
+                _scored_row("dup", faithful=True),
+                _scored_row("dup", refused=True, faithful=None),
+            ]
+        )
+
+    rows_fwd = [
+        _scored_row("c", category=None, faithful=True),
+        _scored_row("a", faithful=True),
+        _scored_row("b", faithful=True),
+    ]
+    rows_rev = list(reversed(rows_fwd))
+    ids_fwd = [r["id"] for r in select_audit_sample(rows_fwd, sample_size=10, seed=7)]
+    ids_rev = [r["id"] for r in select_audit_sample(rows_rev, sample_size=10, seed=7)]
+    assert ids_fwd == ids_rev

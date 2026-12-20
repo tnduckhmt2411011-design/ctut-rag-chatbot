@@ -7,6 +7,7 @@ import pytest
 
 from ctut_rag.ingest.models import Chunk
 from ctut_rag.llm.base import LLMError, LLMResponse, Message, ToolSpec
+from ctut_rag.retrieval.reranker import DEFAULT_RERANK_YEAR_MISMATCH_ORDERING
 from ctut_rag.retrieval.store import RetrievedChunk
 from eval.judge import judge_faithfulness, parse_faithfulness_json
 from eval.run_eval import (
@@ -1473,7 +1474,7 @@ def test_retrieve_stage_propagates_torch_threads_to_embedder_and_reranker(
             torch_threads: int | None = None,
             tier_ordering_weights: Mapping[str, float] | None = None,
             superseded_ordering_weight: float = 1.0,
-            year_mismatch_ordering_weight: float = 0.85,
+            year_mismatch_ordering_weight: float = DEFAULT_RERANK_YEAR_MISMATCH_ORDERING,
             enable_year_aware_ordering: bool = False,
             max_handbook_chunks_per_doc: int | None = None,
         ) -> None:
@@ -3193,3 +3194,148 @@ def test_generate_and_score_propagate_tool_outputs_history_citation_and_resume_g
         settings=cfg,
     )
     assert res_leg["faithfulness"] == pytest.approx(1.0)
+
+
+def test_review_fixes_resume_empty_tool_outputs_budget_and_null_sha(tmp_path: Path) -> None:
+    from ctut_rag.config import Settings
+
+    cfg = Settings(gemini_api_key="k", ollama_url="http://localhost:11434")
+    ctx_path = tmp_path / "ctx.jsonl"
+    _write_jsonl(
+        ctx_path,
+        [
+            {
+                "id": "dev-calc-r",
+                "split": "dev",
+                "category": "calc",
+                "question": "Tính GPA?",
+                "history": [],
+                "gold_refs": [],
+                "should_refuse": False,
+                "expected_tool": "compute_gpa",
+                "expected_value": 3.8,
+                "embed_model": cfg.embed_model,
+                "retriever_mode": "hybrid",
+                "rerank_model": "cross-encoder/test",
+                "rerank_candidates": cfg.rerank_candidates,
+                "top_k": 5,
+                "retrieved_chunks": [
+                    {
+                        "score": 0.9,
+                        "chunk_id": "d:0",
+                        "doc_id": "d",
+                        "title": "Quy chế",
+                        "article": "Điều 9",
+                        "page": 1,
+                        "text": "A+ = 4.0",
+                        "effective": True,
+                        "issued_date": "2025-04-03",
+                        "source_url": "https://ctuet.edu.vn/qc.pdf",
+                    }
+                ],
+            }
+        ],
+    )
+    for bad_val in (None, []):
+        bad_ans = tmp_path / f"bad_{'none' if bad_val is None else 'empty'}.jsonl"
+        _write_jsonl(
+            bad_ans,
+            [
+                {
+                    "id": "dev-calc-r",
+                    "split": "dev",
+                    "category": "calc",
+                    "question": "Tính GPA?",
+                    "answer": "3.8",
+                    "refused": False,
+                    "generator": "gemini/test",
+                    "generator_backend": "gemini",
+                    "tools_enabled": True,
+                    "tool_calls": [{"name": "compute_gpa", "arguments": {"courses": []}}],
+                    "tool_outputs": bad_val,
+                    "top_k": 5,
+                    "min_score": 0.05,
+                    "embed_model": cfg.embed_model,
+                    "retriever_mode": "hybrid",
+                    "rerank_model": "cross-encoder/test",
+                    "rerank_candidates": cfg.rerank_candidates,
+                    "retrieved_chunks": [],
+                    "contexts": [],
+                }
+            ],
+        )
+        with pytest.raises(ValueError, match="tool_outputs"):
+            run_generate_stage(
+                ctx_path,
+                bad_ans,
+                backend="gemini",
+                top_k=5,
+                min_score=0.05,
+                enable_tools=True,
+                llm=FakeLLM("gemini/test", replies=["ok"]),
+                settings=cfg,
+            )
+
+    # Explicit index_chunks_sha256: None must not emit literal `None` in header/report
+    null_sha_ans = tmp_path / "null_sha.jsonl"
+    _write_jsonl(
+        null_sha_ans,
+        [
+            {
+                "id": "dev-p-1",
+                "split": "dev",
+                "category": "policy",
+                "question": "Q?",
+                "answer": "A [1].",
+                "refused": False,
+                "generator": "gemini/test",
+                "generator_backend": "gemini",
+                "index_chunks_sha256": None,
+                "top_k": 5,
+                "min_score": 0.05,
+                "embed_model": cfg.embed_model,
+                "retriever_mode": "hybrid",
+                "rerank_model": "cross-encoder/test",
+                "rerank_candidates": cfg.rerank_candidates,
+                "retrieved_chunks": [],
+                "contexts": ["Ctx"],
+            }
+        ],
+    )
+    rep_md = tmp_path / "null_sha.md"
+    sum_json = tmp_path / "null_sha.json"
+    run_score_stage(
+        null_sha_ans,
+        rep_md,
+        judge_backend="ollama",
+        judge_llm=FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}']),
+        summary_out=sum_json,
+        settings=cfg,
+    )
+    assert "index_chunks_sha256" not in json.loads(sum_json.read_text(encoding="utf-8"))["header"]
+    assert "index_chunks_sha256" not in rep_md.read_text(encoding="utf-8")
+
+    # Small custom budget must keep context + tool + history <= max_context_chars
+    j_small = FakeLLM("ollama/qwen2.5:7b-instruct", replies=['{"faithful": true}'])
+    judge_faithfulness(
+        "Ans",
+        ["X" * 300],
+        j_small,
+        history=[{"role": "user", "content": "H" * 200}],
+        tool_outputs=[{"name": "compute_gpa", "output": {"note": "T" * 200}}],
+        max_context_chars=220,
+        max_tool_chars=200,
+        max_history_chars=200,
+    )
+    user_msg = j_small.calls[0][1].content
+    parts = dict(
+        section.split(":\n", 1)
+        for section in user_msg.split("\n\n")
+        if ":\n" in section
+    )
+    total_budgeted = (
+        len(parts["Lịch sử hội thoại trước đó"])
+        + len(parts["Ngữ cảnh được cung cấp"])
+        + len(parts["Kết quả công cụ hệ thống"])
+    )
+    assert total_budgeted <= 220

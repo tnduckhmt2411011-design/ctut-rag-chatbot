@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 import math
@@ -550,13 +551,15 @@ class RagPipeline:
                 result_json = json.dumps(tool_result, ensure_ascii=False)
                 tool_summaries.append(f"- {call.name}: {result_json}")
                 safe_args = (
-                    dict(call.arguments) if isinstance(call.arguments, Mapping) else {}
+                    copy.deepcopy(dict(call.arguments))
+                    if isinstance(call.arguments, Mapping)
+                    else {}
                 )
                 tool_executions.append(
                     ToolExecution(
                         name=call.name,
                         arguments=safe_args,
-                        output=dict(tool_result),
+                        output=copy.deepcopy(dict(tool_result)),
                     )
                 )
                 conversation.append(

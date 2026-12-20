@@ -141,7 +141,7 @@
 
 ### 5.1. Nhật ký Colab Pro `L4` (qua `colab-mcp`)
 - **Khoảng thời gian GPU:** `2026-12-20T16:29:35+07:00` → `2026-12-20T16:41:46+07:00` (**~`12.2` phút**, thấp xa trần `60` phút).
-- **Cấu hình & tốc độ:** `NVIDIA L4` (`19,310 / 23,034 MiB` VRAM, CUDA 13.0), `52 GiB` High-RAM, `235.6 GB` đĩa trống; `llama.cpp b13534` (`cuda-12.8`, cài `16s`); tải `UD-IQ4_XS` 2 shard (`1m38s`); nạp `llama-server` (`19s`, `n_ctx=16384`, `total_slots=1`, `KV=q8_0`, `THINKING_MODE=False`); `cloudflared 2026.12.2`; kiểm tra bảo mật Cell 9 đạt **`4/4`** (`GET /` → `404`, unauth `/props` → `401`, unauth `/v1/chat/completions` → `401`, auth → `200 OK CTUT RAG`); `--stage score` `dev-112` (**`362.34s`** / `6m03s`, `0` lỗi).
+- **Cấu hình & tốc độ:** `NVIDIA L4` (`19,310 / 23,034 MiB` VRAM, CUDA 13.0), `52 GiB` High-RAM, `235.6 GB` đĩa trống; `llama.cpp b13534` (`cuda-12.8`, cài `16s`); tải `UD-IQ4_XS` 2 shard (`1m38s`); nạp `llama-server` (`19s`, `n_ctx=16384`, `total_slots=1`, `KV=q8_0`, `THINKING_MODE=False`); `cloudflared 2026.12.2`; kiểm tra bảo mật Cell 9 đạt **`4/4`** (`GET /` → `404`, unauth `/props` → `401`, unauth `/v1/chat/completions` → `401`, auth → `200 OK CTUT RAG`); `--stage score` `dev-112` (**`362.34s`** / `6m02s`, `0` lỗi).
 - **Dọn dẹp bảo mật:** Cell 12 dừng sạch `cloudflared` & `llama-server`, Cell 4 đã xác minh về mã sạch gốc (không chứa token), tệp token tạm ngoài repo đã xóa (`TOKEN_EXISTS=False`). Không tự quy đổi USD do chưa có đơn giá `$/CU`.
 
 ### 5.2. Tổng hợp Cổng B & Cổng A

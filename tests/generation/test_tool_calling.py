@@ -509,3 +509,39 @@ def test_pipeline_captures_tool_outputs_across_single_multi_exhausted_and_stream
         rules=_synthetic_rules(),
     )
     assert pipe_no_tool.answer("Quy chế quy đổi điểm?").tool_outputs == []
+
+
+def test_tool_execution_deep_copies_nested_arguments_and_output() -> None:
+    nested_courses = [{"name": "Giải tích", "credits": 3, "score10": 8.6}]
+    call = ToolCall(name="compute_gpa", arguments={"courses": nested_courses})
+    llm = _ScriptedLLM(
+        [
+            LLMResponse(
+                text="",
+                tool_calls=[call],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+            LLMResponse(
+                text="GPA 3.80 [1].",
+                tool_calls=[],
+                latency_s=0.01,
+                input_tokens=10,
+                output_tokens=10,
+                model="fake/tool-llm",
+            ),
+        ]
+    )
+    pipe = RagPipeline(
+        retriever=_StubRetriever([_sample_chunk()]),
+        llm=llm,
+        min_score=0.05,
+        rules=_synthetic_rules(),
+    )
+    ans = pipe.answer("Tính GPA môn Giải tích 3 TC 8.6")
+    ans.tool_outputs[0].arguments["courses"][0]["credits"] = 99
+    ans.tool_outputs[0].output["breakdown"][0]["letter"] = "Z"
+    assert call.arguments["courses"][0]["credits"] == 3
+    assert nested_courses[0]["credits"] == 3

@@ -1202,10 +1202,14 @@ def run_generate_stage(
                     f"Không thể resume {out_path}: tools_enabled hiện có "
                     f"({row_tools!r}) khác {bool(enable_tools)!r}."
                 )
-            if enable_tools and row.get("tool_calls") and "tool_outputs" not in row:
+            if (
+                enable_tools
+                and row.get("tool_calls")
+                and (not isinstance(row.get("tool_outputs"), list) or not row["tool_outputs"])
+            ):
                 raise ValueError(
                     f"Không thể resume {out_path}: dòng cũ {row.get('id')!r} có tool_calls "
-                    "nhưng thiếu trường tool_outputs."
+                    "nhưng thiếu hoặc rỗng trường tool_outputs."
                 )
             if selected_category is not None:
                 row_cat = row.get("category")
@@ -1438,7 +1442,7 @@ def format_eval_report(summary: Mapping[str, Any], header: Mapping[str, Any]) ->
     ]
     if "ranking_profile" in header:
         lines.append(f"- **ranking_profile:** `{header['ranking_profile']}`")
-    if "index_chunks_sha256" in header:
+    if header.get("index_chunks_sha256") is not None:
         lines.append(f"- **index_chunks_sha256:** `{header['index_chunks_sha256']}`")
     lines.extend([
         f"- **rewrite_enabled:** `{header.get('rewrite_enabled', False)}`",
@@ -1888,7 +1892,7 @@ def run_score_stage(
         }
         if ranking_profile_seen:
             header["ranking_profile"] = next(iter(ranking_profile_seen))
-        if index_sha_seen:
+        if len(index_sha_seen) == 1 and None not in index_sha_seen:
             header["index_chunks_sha256"] = next(iter(index_sha_seen))
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
