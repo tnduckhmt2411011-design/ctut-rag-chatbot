@@ -631,3 +631,31 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - `dev-calc-04` đã được khắc phục triệt để (`10 TC / 1.85 / Yếu`), `dev-calc-01` & `dev-calc-05` đã sạch lỗi, toàn bộ `30/30` câu mới/làm mới 2026 đạt `qwen4_faithful=True` (kể cả `dev-v2-02 → QĐ 731`, `dev-v2-03 → QĐ 46`, `dev-v2-16..19` từ chối mềm trung thực).
   - Trong `4` ca `FP` của hậu kiểm mù, **`3/4` ca** (`dev-calc-09, 10`, `dev-v2-14`) đến từ việc `check_scholarship` chưa trả nhãn xếp loại ĐRL tất định theo QĐ 342/2025 Điều 9 khoản 2 nên LLM tự suy diễn (và ghi sai `85 → Khá` thay vì *Tốt* ở `dev-calc-09`); ca còn lại (`dev-calc-08`) gán nhầm `"Điều 9"` lên QĐ 336/2025. Chủ dự án chốt Cụm 4 theo đúng phạm vi spec (đã dọn sạch Colab Cell 12/Cell 4/token tạm, không tự quy đổi USD) và xếp bản vá `conduct_classification` tất định vào đầu **Cụm 5** cùng triển khai HTTPS công khai + Closed Beta (`≥ 20` sinh viên, `split="beta"`). Chi tiết đầy đủ tại [`eval/reports/cum4_gpa_guard_goldset_v2.md`](../eval/reports/cum4_gpa_guard_goldset_v2.md).
 
+---
+
+# Phát triển `v1.1` — Cụm 5A: Nhãn ĐRL/GPA Tất định (`check_scholarship`) & Siết `SYSTEM_PROMPT`
+
+## 23. Đánh giá `conduct_classification` / `gpa_classification`, Siết Quy tắc 2/3/4/6 (`5A` → `5A.1` → `5A.2`), Chấm chéo Colab `Qwen4-35B-A3B` & Hậu kiểm mù Nghiêm ngặt (`n=27`)
+
+- **Triển khai mã nguồn (`94b44ab`, `2a95442`, `c0b36ac`, `914efca`, `aea6df6`; `0` rebuild chỉ mục, `0` gói phụ thuộc mới, `0` gói GPU trong `uv.lock`, `0` diff trên `eval/goldset.jsonl`, `eval/goldset_v2_dev.jsonl`, `pyproject.toml`, `uv.lock`, `web/`, `data/manifest.csv`, `gpa.py`, `scholarship.py`, `tools/__init__.py`, `tools_router.py`, `judge.py`, `judge_audit.py`):**
+  - **Cấu hình ĐRL 6 mức (`2a95442`):** thêm `scholarship.conduct_classification` (`90 Xuất sắc`, `80 Tốt`, `65 Khá`, `50 Trung bình`, `35 Yếu`, `0 Kém` theo QĐ 342/2025 Điều 9 khoản 2 trang 5) vào `rules/grading.yaml` và validator tùy chọn/fail-fast vào `src/ctut_rag/tools/rules.py` (kiểm `RuleNotVerifiedError` khi thiếu `conduct_source_doc_id` trước `ValueError`).
+  - **Nhãn tất định tại `run_tool("check_scholarship")` (`c0b36ac`):** thêm `classify_conduct_score()` và `classify_gpa_score()` (all-or-nothing, `Decimal` `ROUND_HALF_UP`, đối xứng kiểm nguồn truy vết) tại `src/ctut_rag/tools/registry.py`, giữ nguyên `ScholarshipResult` và schema `POST /tools/scholarship` (`468 passed`). Mô tả `TOOL_SPECS[1]` giữ trung tính (bỏ `"QĐ 342/2025"`/`"QĐ 447/2025"`), `TOOL_SPECS[0]` bổ sung thứ tự thời gian `attempt=1/2` (`914efca`).
+  - **Siết `SYSTEM_PROMPT` qua 2 vòng kiểm toán lỗ hổng thiết kế (`c0b36ac` → `914efca` → `aea6df6`):** giữ Quy tắc 2 khẳng định cho `'Ngữ cảnh tài liệu'`, tách riêng danh sách cấm gắn `[n]` (kể cả cuối dòng gạch đầu dòng) và lối thoát khi quy định vắng mặt trong ngữ cảnh sang Quy tắc 6, cấm tự suy rộng đời văn bản (Quy tắc 3), và cấm lấy quy trình của giấy tờ khác bản chất dù gần tên trả lời thay/bổ sung ngoài phạm vi (Quy tắc 4).
+- **Parity truy xuất (`eval/contexts_cum5a_v2_dev.jsonl`, `tier_l1_l2_year`, `133` câu `v2-dev`):** **`Recall@5 = 81.13% (86/106)`**, **`MRR = 0.5890`**, `FP = 3.77% (4/106)` — khớp tuyệt đối Cụm 4.
+- **Tiến triển thực nghiệm (`Gemini` `gemini-3.5-flash-lite` + Colab Pro `NVIDIA L4` `qwen4-35b-a3b-ud-iq4_xs`, judge `temperature=0.0, max_tokens=64`, `0` lỗi):**
+
+| Chỉ số (`eval/goldset_v2_dev.jsonl`, `n=133`) | Cụm 4 (`0ad8bc6`) | `5A` (`c0b36ac`) | **`5A.2` (`aea6df6`)** | Trạng thái |
+|---|---:|---:|---:|---|
+| `judge_errors` (`qwen4`) | `0` | `0` | **`0`** (`348.86s`) | **PASS** |
+| Toàn bộ `Faithfulness` (`qwen4`, `n=113`) | `95.58%` (`108/113`) | `96.46%` (`109/113`) | **`96.46%` (`109/113`)** | **PASS** |
+| `calc ToolExecution.output` / `qwen4` (`n=16`) | `16/16` / `16/16` | `16/16` / `15/16` | **`16/16` / `16/16`** *(`3/3` retake đúng thứ tự)* | **PASS** |
+| `5` ca mục tiêu Cụm 4 chấm mù (`dev-calc-08/09/10`, `dev-v2-14`, `dev-seed-02`) | `0/5` | `2/5` | **`5/5 (100.00%)`** | **PASS** |
+| Hậu kiểm mù nghiêm ngặt `calc` (`Model="pro"`, `n=16`) | `12/16` *(rubric nhẹ hơn)* | `6/16` (`37.50%`) | **`12/16 (75.00%)`** *(+37.50 pp vs `5A`)* | **Đã ghi nhận** |
+| Hậu kiểm mù `judge_agreement` (`n=27`) | `81.48%` (`22/27`) | `62.96%` (`17/27`) | **`81.48% (22/27)`** *(`TP=22, FP=5, FN=0, TN=0`)* | **PASS** |
+| Tri thức `Faithfulness` (`qwen4`, `n=86`) | `95.35%` (`82/86`) | `97.67%` (`84/86`) | **`95.35%` (`82/86`)** | **PASS** |
+| Tri thức `has_citation` (loại từ chối mềm / thô `n=86`) | `100%` / `98.84%` | `100%` / `95.35%` | **`100.00%` (`81/81`) / `94.19%` (`81/86`)** | **Đã ghi nhận** |
+| `OOS` kết hợp (`n=27`: `16` cứng + mềm mù) | `26/27` (`96.30%`) | `27/27` (`100.00%`) | **`27/27 (100.00%)`** *(`dev-seed-02` & `41` ĐẠT)* | **PASS** |
+
+- **Ghi nhận & hướng tiếp theo:** Cổng 0 đồng của vòng `5A.1` (`914efca`) đã chặn sớm `2` lỗi hồi quy OOS mềm (`dev-seed-02`, `dev-seed-41`) trước khi tốn GPU Colab. Ở `5A.2` (`aea6df6`), cả `5` ca `FP` chấm mù còn lại đều là chi tiết phụ (`dev-calc-02`, `dev-calc-04` lặp `attempt=1,2` điểm `3.5` được Python chuẩn hóa về `1.85`, `dev-calc-12`, `dev-v2-11`, `dev-seed-34` lệch 1 ngày ban hành); cả `2` phiên Colab Pro (`5A`: `10.6` phút, `5A.2`: `11.8` phút) đã dọn sạch Cell 12/Cell 4/token tạm và không tự quy đổi USD. Chủ dự án chốt Cụm 5A trên `aea6df6`, xếp mục khóa `GeminiClient` `temperature=0.0` và **Cụm 5B** (HTTPS công khai + Closed Beta `≥ 20` sinh viên, `split="beta"`) sang cụm sau. Chi tiết đầy đủ tại [`eval/reports/cum5a_conduct_prompt.md`](../eval/reports/cum5a_conduct_prompt.md).
+
+
