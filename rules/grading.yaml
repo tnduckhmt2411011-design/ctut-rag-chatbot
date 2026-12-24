@@ -78,7 +78,8 @@ retake_policy: "highest"
 #   thi lần 1 dưới 5.0 thang 10 hoặc dưới 1.5 thang 4, ĐRL >= Khá, không bị kỷ luật từ mức khiển
 #   trách trở lên, học kỳ chính đăng ký >= 12 tín chỉ), Điều 3 (bảng xếp loại Xuất sắc/Giỏi/Khá).
 # - QĐ 342/QĐ-ĐHKTCN ngày 08/04/2025 (`qc-huong-dan-thuc-hien-quy-trinh-danh-gia-ket-qua-r`,
-#   trang 5): Điều 9 khoản 2 (thang 100 điểm rèn luyện: Xuất sắc >= 90, Tốt >= 80, Khá >= 65).
+#   trang 5): Điều 9 khoản 2 (thang 100 điểm rèn luyện: Xuất sắc >= 90, Tốt: 80–<90,
+#   Khá: 65–<80, Trung bình: 50–<65, Yếu: 35–<50, Kém < 35).
 scholarship:
   source_doc_id: "hb-quy-dinh-cap-hoc-bong-khuyen-khich-hoc-tap-khen"
   conduct_source_doc_id: "qc-huong-dan-thuc-hien-quy-trinh-danh-gia-ket-qua-r"
@@ -98,3 +99,16 @@ scholarship:
     - label: "Khá"
       min_gpa: 2.50
       min_conduct: 65
+  conduct_classification:
+    - min_score: 90
+      label: "Xuất sắc"
+    - min_score: 80
+      label: "Tốt"
+    - min_score: 65
+      label: "Khá"
+    - min_score: 50
+      label: "Trung bình"
+    - min_score: 35
+      label: "Yếu"
+    - min_score: 0
+      label: "Kém"
