@@ -276,6 +276,11 @@ def test_system_prompt_instructs_tool_use_and_clarification() -> None:
     assert "ban hành" in lower and "áp dụng" in lower
     assert "một phần" in lower and "chưa được quy định" in lower
     assert "mọi công cụ" in lower
+    assert "thứ tự thời gian" in lower and "attempt=1" in lower and "attempt=2" in lower
+    assert "breakdown" in lower and "reasons" in lower and "classification" in lower
+    assert "không gắn trích dẫn tài liệu [n]" in lower
+    assert "tự suy rộng sang đời văn bản" in lower
+    assert "không tự suy diễn tên văn bản" in lower
 
 
 def test_pipeline_propagates_tool_call_id_into_tool_message() -> None:

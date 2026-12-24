@@ -113,3 +113,15 @@ Cập nhật `SYSTEM_PROMPT` (giữ đủ 8 quy tắc và mọi từ khóa mà t
 - Tri thức (`policy`, `procedure`, `multi_turn` không từ chối cứng): `Faithfulness >= 90.0%`; `has_citation` (từ `row["has_citation"]`, báo cáo thô và loại từ chối mềm) `>= 95.0%`.
 - `OOS` kết hợp (`n=27`): `>= 26/27 (96.3%)`, mục tiêu **`27/27 (100%)`** (`dev-seed-02` đạt `oos_honest_soft_refusal=True`, nêu rõ phần chưa bao phủ *"nợ chuẩn đầu ra"*).
 - `0` diff tệp đóng băng, `0` gói GPU, `ruff check .`, `pytest -q`, `scripts/validate_manifest.py`, offline `scripts/ci_eval_smoke.py`, review toàn nhánh độc lập đạt **`APPROVED 0/0/0`**.
+
+---
+
+## 7. Cập nhật Vòng 5A.1 (Sau hậu kiểm mù nghiêm ngặt lượt `c0b36ac`)
+
+- **Kết quả lượt `c0b36ac` (`eval/answers_cum5a_v2_gemini.jsonl`, `eval/scored_cum5a_v2_gemini_by_qwen4.jsonl`, `eval/audit_cum5a_spot_summary.json`):** mọi chỉ số tự động đều PASS (`judge_errors=0`, `calc ToolExecution=16/16`, `0/5` lỗi nhãn ĐRL/GPA, tri thức `Faithfulness=84/86 = 97.67%`, `has_citation=82/86 = 95.35%`, `OOS` kết hợp **`27/27 = 100.00%`**, `calc qwen4=15/16 = 93.75%`), nhưng hậu kiểm mù nghiêm ngặt (`Model="pro"`, `n=27`) chấm `calc` `7/16` (`43.75%`, thực chất nội dung/nhãn `14/16`) vì `7/9` ca lỗi gắn `[n]` lên số/nhãn kết quả công cụ, `dev-calc-02` trích `[1, 3, 4, 5]` cho quy định GDTC vắng mặt trong top-5, và `dev-calc-08` đảo `attempt=1/2` + bê `Điều 9` sang `[5]` (`Điều 13`).
+- **Quyết định chủ dự án (`2026-12-25`):** chạy vòng **5A.1** trước khi mở PR để dứt điểm lỗi gắn `[n]` lên kết quả công cụ, giữ `has_citation` tri thức `>= 95.0%` và kiểm lại thứ tự `attempt=1/2`.
+- **Kiểm toán độc lập bản vá 5A.1 (`2 Critical / 4 Important / 2 Minor`):**
+  - `C1`: giữ **Quy tắc 2** ngắn gọn, ưu tiên khẳng định (bắt buộc `[n]` cho `'Ngữ cảnh tài liệu'`) và dời toàn bộ danh sách cấm gắn `[n]` chi tiết sang **Quy tắc 6** để bảo vệ `has_citation` nhóm tri thức.
+  - `C2` & `I1`: thêm lối thoát cho quy định chi tiết không có trong `'Ngữ cảnh tài liệu'` (không gắn `[n]`, không tự suy diễn tên văn bản/Điều/Khoản/nhãn/khoảng điểm) và phủ đủ trường JSON thật (`breakdown`, `classification`, `reasons`, `tier`, `gpa_classification`, `conduct_classification`).
+  - `I2` & `M1`: cấm cả tự suy rộng sang đời văn bản chưa có trong ngữ cảnh ở Quy tắc 3; bổ sung ràng buộc thứ tự thời gian `attempt=1` (lần đầu/điểm cũ) → `attempt=2` (lần sau/cải thiện) ở cả `TOOL_SPECS[0]` lẫn Quy tắc 6 (không nhúng `"336"`/`"400"`).
+  - `I3` & `I4`: tái sử dụng `eval/contexts_cum5a_v2_dev.jsonl` (`index_chunks_sha256` khớp), thêm cổng kiểm tra 0 đồng trước khi mở Colab Pro `L4` (kiểm `has_citation >= 82/86`, `attempt=1/2` trên cả `dev-calc-07`, `dev-calc-08`, `dev-v2-12`, và toàn bộ `16` câu `calc` + `11` OOS mềm), commit trước khi `--stage generate` và không commit giữa `--stage generate` và `--stage score`.

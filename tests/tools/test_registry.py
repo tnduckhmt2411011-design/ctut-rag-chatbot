@@ -245,6 +245,9 @@ def test_tool_specs_category_enum_and_descriptions() -> None:
     assert "gdqp" in cat_desc and "gdtc" in cat_desc
     attempt_desc = course_props["attempt"]["description"].lower()
     assert "nhân đôi" in attempt_desc or "lần học" in attempt_desc
+    assert "thứ tự thời gian" in attempt_desc
+    assert "attempt=1" in attempt_desc and "attempt=2" in attempt_desc
+    assert "336" not in attempt_desc and "400" not in attempt_desc
 
 
 def test_infer_excluded_category_positive_negative_and_custom_rules() -> None:

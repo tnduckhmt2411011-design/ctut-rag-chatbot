@@ -80,7 +80,9 @@ TOOL_SPECS: list[ToolSpec] = [
                                 "description": (
                                     "Lần học (mặc định 1). Chỉ truyền nhiều bản ghi cùng tên "
                                     "môn với attempt=1, 2... khi đề bài nêu rõ học lại hoặc "
-                                    "học cải thiện; không tự nhân đôi cùng một lần học."
+                                    "học cải thiện (giữ đúng thứ tự thời gian: attempt=1 là lần "
+                                    "học đầu/điểm cũ, attempt=2 là lần học lại/cải thiện sau); "
+                                    "không tự nhân đôi cùng một lần học."
                                 ),
                             },
                         },
