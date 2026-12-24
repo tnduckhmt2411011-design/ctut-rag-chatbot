@@ -34,11 +34,11 @@
 **Interfaces:**
 - Produces: `ScholarshipRules.conduct_classification: list[tuple[int, str]] | None = None`, `_validate_conduct_classification(raw_cls: object, *, context: str, require_floor: bool, expect_mapping: bool) -> list[tuple[int, str]]`.
 
-- [ ] **Step 1: Write failing tests** in `tests/tools/test_scholarship.py`: extend `test_official_ctut_scholarship_yaml_verified_against_manifest()` to assert the 6-level list `[(90, "Xuất sắc"), (80, "Tốt"), (65, "Khá"), (50, "Trung bình"), (35, "Yếu"), (0, "Kém")]`; add `test_conduct_classification_yaml_and_manual_validation(tmp_path)` covering omitted/`null`, `verified: false` with `[]`, malformed YAML (`ValueError`), manual `conduct_source_doc_id=None` with `min_semester_credits=0` (`RuleNotVerifiedError`), sentinel `conduct_source_doc_id` (`RuleNotVerifiedError`), and malformed manual sequences (`ValueError`).
-- [ ] **Step 2: Run targeted pytest to confirm RED:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/tools/test_scholarship.py -q`.
-- [ ] **Step 3: Implement** comment update & `scholarship.conduct_classification` in `rules/grading.yaml`, plus dataclass field, `_validate_conduct_classification()`, `_parse_scholarship_section()` parsing, and `ensure_scholarship_verified()` precedence checks in `src/ctut_rag/tools/rules.py`.
-- [ ] **Step 4: Verify GREEN & lint:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/tools/test_scholarship.py tests/tools/test_gpa.py -q; uv run --no-sync ruff check src/ctut_rag/tools/rules.py tests/tools/test_scholarship.py`.
-- [ ] **Step 5: Commit:** `git add rules/grading.yaml src/ctut_rag/tools/rules.py tests/tools/test_scholarship.py; git commit -m "feat(rules): add verified 6-level conduct_classification table per QD 342/2025"`.
+- [x] **Step 1: Write failing tests** in `tests/tools/test_scholarship.py`: extend `test_official_ctut_scholarship_yaml_verified_against_manifest()` to assert the 6-level list `[(90, "Xuất sắc"), (80, "Tốt"), (65, "Khá"), (50, "Trung bình"), (35, "Yếu"), (0, "Kém")]`; add `test_conduct_classification_yaml_and_manual_validation(tmp_path)` covering omitted/`null`, `verified: false` with `[]`, malformed YAML (`ValueError`), manual `conduct_source_doc_id=None` with `min_semester_credits=0` (`RuleNotVerifiedError`), sentinel `conduct_source_doc_id` (`RuleNotVerifiedError`), and malformed manual sequences (`ValueError`).
+- [x] **Step 2: Run targeted pytest to confirm RED:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/tools/test_scholarship.py -q`.
+- [x] **Step 3: Implement** comment update & `scholarship.conduct_classification` in `rules/grading.yaml`, plus dataclass field, `_validate_conduct_classification()`, `_parse_scholarship_section()` parsing, and `ensure_scholarship_verified()` precedence checks in `src/ctut_rag/tools/rules.py`.
+- [x] **Step 4: Verify GREEN & lint:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/tools/test_scholarship.py tests/tools/test_gpa.py -q; uv run --no-sync ruff check src/ctut_rag/tools/rules.py tests/tools/test_scholarship.py`.
+- [x] **Step 5: Commit:** `git add rules/grading.yaml src/ctut_rag/tools/rules.py tests/tools/test_scholarship.py; git commit -m "feat(rules): add verified 6-level conduct_classification table per QD 342/2025"`.
 
 ---
 
@@ -52,35 +52,35 @@
 - Consumes: `ScholarshipRules`, `_is_sentinel`, `_validate_classification`, `_validate_conduct_classification` from `ctut_rag.tools.rules`.
 - Produces: `classify_conduct_score(conduct_score: int, rules: GradingRules) -> str | None`, `classify_gpa_score(gpa4: float, rules: GradingRules) -> str | None` in `ctut_rag.tools.registry`; neutral `TOOL_SPECS[1].description`; hardened `SYSTEM_PROMPT` Rules 2/3/4/6.
 
-- [ ] **Step 1: Write failing tests** in `tests/tools/test_registry.py` (update line 99 dict expectation, add `TOOL_SPECS[1]` neutral description check banning `"342"`/`"447"`, `classify_conduct_score` boundaries/guards/unsorted/all-or-nothing/4-provenance checks, `classify_gpa_score` boundaries/`ROUND_HALF_UP`/guards/all-or-nothing, `run_tool("check_scholarship")` on all 5 `v2-dev` scholarship inputs + `58` + `85.0` float + `rules.verified=False` + error path), `tests/api/test_tools_endpoints.py` (`POST /tools/scholarship` with `load_rules()` keeps exact keys `{"eligible", "tier", "reasons"}`), and `tests/generation/test_tool_calling.py` (extend `SYSTEM_PROMPT` assertions).
-- [ ] **Step 2: Run targeted pytest to confirm RED:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/tools/test_registry.py tests/api/test_tools_endpoints.py tests/generation/test_tool_calling.py -q`.
-- [ ] **Step 3: Implement** `TOOL_SPECS[1]`, `classify_conduct_score()`, `classify_gpa_score()`, `run_tool("check_scholarship")` attachment in `src/ctut_rag/tools/registry.py`, and exact Round-2-audited `SYSTEM_PROMPT` in `src/ctut_rag/generation/prompts.py`.
-- [ ] **Step 4: Run full offline verification:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest -q; uv run --no-sync ruff check .; uv run --no-sync python scripts/validate_manifest.py` and verify frozen files `0` diff vs `3a255a8`.
-- [ ] **Step 5: Commit BEFORE eval** (so `header.git_sha` matches cleanly): `git add src/ctut_rag/tools/registry.py src/ctut_rag/generation/prompts.py tests/tools/test_registry.py tests/api/test_tools_endpoints.py tests/generation/test_tool_calling.py; git commit -m "feat(tools,prompts): attach deterministic conduct/gpa classifications in run_tool and harden SYSTEM_PROMPT"`.
+- [x] **Step 1: Write failing tests** in `tests/tools/test_registry.py` (update line 99 dict expectation, add `TOOL_SPECS[1]` neutral description check banning `"342"`/`"447"`, `classify_conduct_score` boundaries/guards/unsorted/all-or-nothing/4-provenance checks, `classify_gpa_score` boundaries/`ROUND_HALF_UP`/guards/all-or-nothing, `run_tool("check_scholarship")` on all 5 `v2-dev` scholarship inputs + `58` + `85.0` float + `rules.verified=False` + error path), `tests/api/test_tools_endpoints.py` (`POST /tools/scholarship` with `load_rules()` keeps exact keys `{"eligible", "tier", "reasons"}`), and `tests/generation/test_tool_calling.py` (extend `SYSTEM_PROMPT` assertions).
+- [x] **Step 2: Run targeted pytest to confirm RED:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest tests/tools/test_registry.py tests/api/test_tools_endpoints.py tests/generation/test_tool_calling.py -q`.
+- [x] **Step 3: Implement** `TOOL_SPECS[1]`, `classify_conduct_score()`, `classify_gpa_score()`, `run_tool("check_scholarship")` attachment in `src/ctut_rag/tools/registry.py`, and exact Round-2-audited `SYSTEM_PROMPT` in `src/ctut_rag/generation/prompts.py`.
+- [x] **Step 4: Run full offline verification:** `$env:PYTHONUTF8="1"; uv run --no-sync pytest -q; uv run --no-sync ruff check .; uv run --no-sync python scripts/validate_manifest.py` and verify frozen files `0` diff vs `3a255a8`.
+- [x] **Step 5: Commit BEFORE eval** (so `header.git_sha` matches cleanly): `git add src/ctut_rag/tools/registry.py src/ctut_rag/generation/prompts.py tests/tools/test_registry.py tests/api/test_tools_endpoints.py tests/generation/test_tool_calling.py; git commit -m "feat(tools,prompts): attach deterministic conduct/gpa classifications in run_tool and harden SYSTEM_PROMPT"`.
 
 ---
 
 ### Task 3: Retrieval Parity (`v2-dev`) & Live Gemini Generate (`133` items)
 
-- [ ] **Step 1:** Check `PORT_3000/6333/8000 = 0` and `Settings().gemini_model == "gemini-3.5-flash-lite"` (without printing `.env` or secrets).
-- [ ] **Step 2:** Copy `eval/cache_rewrite_cum4_v2_gemini.jsonl` → `eval/cache_rewrite_cum5a_v2_gemini.jsonl`, run `--stage retrieve` (`tier_l1_l2_year`, `GEMINI_MODEL=gemini-3.5-flash-lite`) → `eval/contexts_cum5a_v2_dev.jsonl`, verify `Recall@5 == 0.8113 (86/106)` & `MRR == 0.5890`.
-- [ ] **Step 3:** Run `--stage generate` (`--backend gemini --enable-tools --min-score 0.05 --max-rpm 10`) → `eval/answers_cum5a_v2_gemini.jsonl`.
-- [ ] **Step 4:** Programmatically verify `133` rows, `0` empty answers, `0` `<think>`, `16/16` `calc` `ToolExecution.output` (`11/11` `compute_gpa` + `5/5` `check_scholarship` with exact `(eligible, tier, gpa_classification, conduct_classification)`), and inspect `dev-calc-08`, `dev-calc-09..12`, `dev-v2-14`, `dev-seed-02`.
+- [x] **Step 1:** Check `PORT_3000/6333/8000 = 0` and `Settings().gemini_model == "gemini-3.5-flash-lite"` (without printing `.env` or secrets).
+- [x] **Step 2:** Copy `eval/cache_rewrite_cum4_v2_gemini.jsonl` → `eval/cache_rewrite_cum5a_v2_gemini.jsonl`, run `--stage retrieve` (`tier_l1_l2_year`, `GEMINI_MODEL=gemini-3.5-flash-lite`) → `eval/contexts_cum5a_v2_dev.jsonl`, verify `Recall@5 == 0.8113 (86/106)` & `MRR == 0.5890`.
+- [x] **Step 3:** Run `--stage generate` (`--backend gemini --enable-tools --min-score 0.05 --max-rpm 10`) → `eval/answers_cum5a_v2_gemini.jsonl`. *(Followed by `5A.1` `914efca` pre-Colab catch & `5A.2` `aea6df6`.)*
+- [x] **Step 4:** Programmatically verify `133` rows, `0` empty answers, `0` `<think>`, `16/16` `calc` `ToolExecution.output` (`11/11` `compute_gpa` + `5/5` `check_scholarship` with exact `(eligible, tier, gpa_classification, conduct_classification)`), and inspect `dev-calc-08`, `dev-calc-09..12`, `dev-v2-14`, `dev-seed-02`.
 
 ---
 
 ### Task 4: Colab Pro `L4` `Qwen4-35B-A3B` Scoring & Blind Audit (`Model="pro"`)
 
-- [ ] **Step 1:** Connect `colab-mcp`, verify `NVIDIA L4` + `High-RAM` (pause for user switch if CPU), inject temp token outside repo into Cell 4, restore Cell 4 clean immediately, verify Cell 6 `3/3` & Cell 9 `4/4`.
-- [ ] **Step 2:** Run `--stage score` (`--judge openai_compat`) → `eval/scored_cum5a_v2_gemini_by_qwen4.jsonl`, `eval/summary_cum5a_v2_gemini_by_qwen4.json`, `eval/score_raw_cum5a_v2_qwen4.md`.
-- [ ] **Step 3:** Immediately run Cell 12, verify Cell 4 clean, delete temp token (`TOK_EXISTS=False`), remind user to disconnect runtime.
-- [ ] **Step 4:** Before reading `faithful` labels, export `eval/audit_cum5a_spot_blind.jsonl` & `.md` (10 blind keys + `oos_honest_soft_refusal: null`), run independent `research` subagent (`Model="pro"`) blind grading, score via `eval/judge_audit.py --score`, and verify all Gate C5A criteria.
+- [x] **Step 1:** Connect `colab-mcp`, verify `NVIDIA L4` + `High-RAM` (pause for user switch if CPU), inject temp token outside repo into Cell 4, restore Cell 4 clean immediately, verify Cell 6 `3/3` & Cell 9 `4/4`.
+- [x] **Step 2:** Run `--stage score` (`--judge openai_compat`) → `eval/scored_cum5a_v2_gemini_by_qwen4.jsonl` / `eval/scored_cum5a2_v2_gemini_by_qwen4.jsonl` & summaries.
+- [x] **Step 3:** Immediately run Cell 12, verify Cell 4 clean, delete temp token (`TOK_EXISTS=False`), remind user to disconnect runtime.
+- [x] **Step 4:** Before reading `faithful` labels, export blind audit JSONL & `.md` (10 blind keys + `oos_honest_soft_refusal: null`), run independent `research` subagent (`Model="pro"`) blind grading, score via `eval/judge_audit.py --score`, and record Gate C5A results (`5A` → `5A.2`).
 
 ---
 
 ### Task 5: Reports, Final Verification, Whole-Branch Review (`APPROVED 0/0/0`), `HANDOFF.md` & PR (`CI 3/3`)
 
-- [ ] **Step 1:** Write `eval/reports/cum5a_conduct_prompt.md` and append `docs/report.md` §23; commit.
-- [ ] **Step 2:** Fresh `PORT_3000/6333/8000 = 0`, `0` GPU pkgs, frozen-file `git diff --exit-code 3a255a8`, `ruff check .`, `pytest -q`, `validate_manifest.py`, offline `scripts/ci_eval_smoke.py`.
-- [ ] **Step 3:** Spawn independent `research` subagent (`Model="pro"`) to review `git diff 3a255a8..HEAD`; fix any findings via TDD until **`APPROVED 0/0/0`**.
+- [x] **Step 1:** Write `eval/reports/cum5a_conduct_prompt.md` and append `docs/report.md` §23; commit.
+- [x] **Step 2:** Fresh `PORT_3000/6333/8000 = 0`, `0` GPU pkgs, frozen-file `git diff --exit-code 3a255a8`, `ruff check .`, `pytest -q`, `validate_manifest.py`, offline `scripts/ci_eval_smoke.py`.
+- [x] **Step 3:** Spawn independent `research` subagent (`Model="pro"`) to review `git diff 3a255a8..HEAD`; fix any findings via TDD until **`APPROVED 0/0/0`**.
 - [ ] **Step 4:** Update untracked `HANDOFF.md`, confirm `git status --short` is only `?? HANDOFF.md`, push branch, open PR via `& "C:\Program Files\GitHub CLI\gh.exe" pr create --body-file`, confirm CI `3/3` green.

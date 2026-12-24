@@ -665,7 +665,7 @@ def test_classify_gpa_score_all_bands_rounding_and_guards() -> None:
     for gpa_val, label in expected:
         assert classify_gpa_score(gpa_val, official) == label, gpa_val
 
-    for bad_gpa in (-0.01, 4.01, float("nan"), float("inf"), True, "3.5"):
+    for bad_gpa in (-0.01, 4.01, float("nan"), float("inf"), float("-inf"), True, "3.5"):
         assert classify_gpa_score(bad_gpa, official) is None  # type: ignore[arg-type]
 
     base = _synthetic_rules()
@@ -725,6 +725,26 @@ def test_classify_gpa_score_all_bands_rounding_and_guards() -> None:
         retake_policy="highest",
     )
     assert classify_gpa_score(3.8, bad_cls_rules) is None
+
+    # Unsorted valid partial table returns None below floor and normalizes NFD labels to NFC
+    unsorted_nfd_rules = GradingRules(
+        source_doc_id=base.source_doc_id,
+        article=base.article,
+        cohort_applicable=base.cohort_applicable,
+        verified=True,
+        bands=base.bands,
+        classification=[
+            (2.5, "Kha\u0301"),
+            (3.6, "Xuâ\u0301t să\u0301c"),
+            (3.2, "Gio\u0309i"),
+        ],
+        excluded_categories=base.excluded_categories,
+        retake_policy="highest",
+    )
+    assert classify_gpa_score(3.60, unsorted_nfd_rules) == "Xuất sắc"
+    assert classify_gpa_score(3.35, unsorted_nfd_rules) == "Giỏi"
+    assert classify_gpa_score(2.50, unsorted_nfd_rules) == "Khá"
+    assert classify_gpa_score(2.49, unsorted_nfd_rules) is None
 
 
 def test_run_tool_check_scholarship_attaches_deterministic_classifications() -> None:

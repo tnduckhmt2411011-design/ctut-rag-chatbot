@@ -20,12 +20,12 @@
 | Toàn bộ `Faithfulness` (`qwen4`, `n=113`) | `95.58%` (`108/113`) | `96.46%` (`109/113`) | chưa chấm | **`96.46%` (`109/113`)** | **PASS (+0.88 pp)** |
 | `calc ToolExecution.output` (`n=16`) | `16/16` (chưa ĐRL/GPA) | `16/16` (đủ ĐRL/GPA) | `16/16` (`3/3` retake) | **`16/16` (`100%`, `3/3` retake)** *(1 `dup` ở `dev-calc-04`)* | **PASS** |
 | `calc Faithfulness` (`qwen4`, `n=16`) | `16/16` (`100.00%`) | `15/16` (`93.75%`) | chưa chấm | **`16/16` (`100.00%`)** | **PASS** |
-| `5` ca mục tiêu Cụm 4 chấm mù (`dev-calc-08/09/10`, `dev-v2-14`, `dev-seed-02`) | `0/5` | `2/5` (`calc-10`, `seed-02`) | – | **`5/5` (`100.00%`)** | **PASS (dứt điểm)** |
+| `5` ca mục tiêu Cụm 4 chấm mù (`dev-calc-08/09/10`, `dev-v2-14`, `dev-seed-02`) | `0/5` | `2/5` (`dev-calc-10`, `dev-seed-02`) | – | **`5/5` (`100.00%`)** | **PASS (dứt điểm)** |
 | Hậu kiểm mù `calc` (`Model="pro"`, `n=16`) | `12/16` *(rubric nhẹ hơn)* | `6/16` (`37.50%`) *(nghiêm ngặt)* | ~`15/16` kiểm mắt | **`12/16` (`75.00%`)** *(**+37.50 pp** vs `5A` cùng rubric)* | **Ghi nhận** |
 | Hậu kiểm mù `judge_agreement` (`n=27`) | `81.48%` (`22/27`) | `62.96%` (`17/27`) | – | **`81.48%` (`22/27`)** *(`TP=22, FP=5, FN=0, TN=0`)* | **PASS** |
 | Tri thức `Faithfulness` (`qwen4`, `n=86`) | `95.35%` (`82/86`) | `97.67%` (`84/86`) | chưa chấm | **`95.35%` (`82/86`)** | **PASS** |
 | Tri thức `has_citation` (loại từ chối mềm / thô `n=86`) | `100%` / `98.84%` (`85/86`) | `100%` / `95.35%` (`82/86`) | `100%` / `96.51%` (`83/86`) | **`100.00%` (`81/81`) / `94.19%` (`81/86`)** | **Đã ghi nhận** |
-| **`OOS` kết hợp (`n=27`: `16` cứng + mềm mù)** | `26/27` (`96.30%`) | `27/27` (`100.00%`) | `<= 25/27` *(chặn sớm)* | **`27/27` (`100.00%`)** *(`dev-seed-02` & `41` ĐẠT)* | **PASS** |
+| **`OOS` kết hợp (`n=27`: `16` cứng + mềm mù)** | `26/27` (`96.30%`) | `27/27` (`100.00%`) | `<= 25/27` *(chặn sớm)* | **`27/27` (`100.00%`)** *(`dev-seed-02`, `dev-seed-41` ĐẠT)* | **PASS** |
 | Độ trễ Gemini (`avg` / `p50` / `p95`) | `1.95s` / `1.71s` / `4.48s` | `3.78s` / `3.85s` / `10.64s` | `2.31s` / `1.70s` / `5.89s` | **`1.69s` / `1.37s` / `4.27s`** | **Nhanh nhất** |
 
 > **Quyết định của chủ dự án (`2026-12-25`):** Chốt Cụm 5A trên `aea6df6` (không chạy thêm Colab GPU thứ 3) vì toàn bộ `5/5` nguyên nhân gốc của Cụm 4 (`dev-calc-08`, `dev-calc-09`, `dev-calc-10`, `dev-v2-14`, `dev-seed-02`) đã được dứt điểm `100%`, `OOS` đạt `27/27`, `qwen4 Faithfulness = 96.46%`, `calc` mù nghiêm ngặt tăng **`+37.50 pp`** (`6/16 → 12/16`) và `judge_agreement = 81.48%` (`FN=0`). Ghi nhận minh bạch `has_citation` thô `81/86` (cả `5/5` câu `nocit` đều là từ chối mềm trung thực, `81/81 = 100%` câu trả lời nội dung có trích dẫn) và lỗi lặp tham số `attempt=1,2` ở `dev-calc-04` (đã được `compute_gpa` chuẩn hóa về `1.85 / 10 TC / Yếu`); xếp mục khóa `GeminiClient` `temperature=0.0` và **Cụm 5B** (HTTPS công khai & Closed Beta `>= 20` sinh viên, `split="beta"`) sang bước kế tiếp.

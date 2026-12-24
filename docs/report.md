@@ -648,13 +648,13 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
 |---|---:|---:|---:|---|
 | `judge_errors` (`qwen4`) | `0` | `0` | **`0`** (`348.86s`) | **PASS** |
 | Toàn bộ `Faithfulness` (`qwen4`, `n=113`) | `95.58%` (`108/113`) | `96.46%` (`109/113`) | **`96.46%` (`109/113`)** | **PASS** |
-| `calc ToolExecution.output` / `qwen4` (`n=16`) | `16/16` / `16/16` | `16/16` / `15/16` | **`16/16` / `16/16`** *(`3/3` retake đúng thứ tự)* | **PASS** |
+| `calc ToolExecution.output` / `qwen4` (`n=16`) | `16/16` / `16/16` | `16/16` / `15/16` | **`16/16` / `16/16`** *(`3/3` retake đúng thứ tự; `1 dup` ở `dev-calc-04`)* | **PASS** |
 | `5` ca mục tiêu Cụm 4 chấm mù (`dev-calc-08/09/10`, `dev-v2-14`, `dev-seed-02`) | `0/5` | `2/5` | **`5/5 (100.00%)`** | **PASS** |
 | Hậu kiểm mù nghiêm ngặt `calc` (`Model="pro"`, `n=16`) | `12/16` *(rubric nhẹ hơn)* | `6/16` (`37.50%`) | **`12/16 (75.00%)`** *(+37.50 pp vs `5A`)* | **Đã ghi nhận** |
 | Hậu kiểm mù `judge_agreement` (`n=27`) | `81.48%` (`22/27`) | `62.96%` (`17/27`) | **`81.48% (22/27)`** *(`TP=22, FP=5, FN=0, TN=0`)* | **PASS** |
 | Tri thức `Faithfulness` (`qwen4`, `n=86`) | `95.35%` (`82/86`) | `97.67%` (`84/86`) | **`95.35%` (`82/86`)** | **PASS** |
 | Tri thức `has_citation` (loại từ chối mềm / thô `n=86`) | `100%` / `98.84%` | `100%` / `95.35%` | **`100.00%` (`81/81`) / `94.19%` (`81/86`)** | **Đã ghi nhận** |
-| `OOS` kết hợp (`n=27`: `16` cứng + mềm mù) | `26/27` (`96.30%`) | `27/27` (`100.00%`) | **`27/27 (100.00%)`** *(`dev-seed-02` & `41` ĐẠT)* | **PASS** |
+| `OOS` kết hợp (`n=27`: `16` cứng + mềm mù) | `26/27` (`96.30%`) | `27/27` (`100.00%`) | **`27/27 (100.00%)`** *(`dev-seed-02`, `dev-seed-41` ĐẠT)* | **PASS** |
 
 - **Ghi nhận & hướng tiếp theo:** Cổng 0 đồng của vòng `5A.1` (`914efca`) đã chặn sớm `2` lỗi hồi quy OOS mềm (`dev-seed-02`, `dev-seed-41`) trước khi tốn GPU Colab. Ở `5A.2` (`aea6df6`), cả `5` ca `FP` chấm mù còn lại đều là chi tiết phụ (`dev-calc-02`, `dev-calc-04` lặp `attempt=1,2` điểm `3.5` được Python chuẩn hóa về `1.85`, `dev-calc-12`, `dev-v2-11`, `dev-seed-34` lệch 1 ngày ban hành); cả `2` phiên Colab Pro (`5A`: `10.6` phút, `5A.2`: `11.8` phút) đã dọn sạch Cell 12/Cell 4/token tạm và không tự quy đổi USD. Chủ dự án chốt Cụm 5A trên `aea6df6`, xếp mục khóa `GeminiClient` `temperature=0.0` và **Cụm 5B** (HTTPS công khai + Closed Beta `≥ 20` sinh viên, `split="beta"`) sang cụm sau. Chi tiết đầy đủ tại [`eval/reports/cum5a_conduct_prompt.md`](../eval/reports/cum5a_conduct_prompt.md).
 
