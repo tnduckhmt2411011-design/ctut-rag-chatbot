@@ -281,6 +281,9 @@ def test_system_prompt_instructs_tool_use_and_clarification() -> None:
     assert "không gắn trích dẫn tài liệu [n]" in lower
     assert "tự suy rộng sang đời văn bản" in lower
     assert "không tự suy diễn tên văn bản" in lower
+    assert "khác bản chất" in lower and "đồng nghĩa" in lower
+    assert "đích danh" in lower and "không bỏ qua" in lower
+    assert "gạch đầu dòng" in lower and "tách khỏi phần kết quả tính toán" in lower
 
 
 def test_pipeline_propagates_tool_call_id_into_tool_message() -> None:
