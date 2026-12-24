@@ -3,11 +3,19 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from ctut_rag.llm.base import ToolCall, ToolSpec
 from ctut_rag.tools.gpa import Course, InvalidInputError, compute_gpa
-from ctut_rag.tools.rules import GradingRules, RuleNotVerifiedError
+from ctut_rag.tools.rules import (
+    GradingRules,
+    RuleNotVerifiedError,
+    ScholarshipRules,
+    _is_sentinel,
+    _validate_classification,
+    _validate_conduct_classification,
+)
 from ctut_rag.tools.scholarship import check_scholarship
 
 TOOL_SPECS: list[ToolSpec] = [
@@ -89,8 +97,11 @@ TOOL_SPECS: list[ToolSpec] = [
         name="check_scholarship",
         description=(
             "Kiểm tra điều kiện và xếp loại học bổng khuyến khích học tập (KKHT) CTUT theo "
-            "QĐ 447/2025 từ GPA học kỳ thang 4, điểm rèn luyện thang 100 và số tín chỉ đăng ký "
-            "học kỳ chính. Bắt buộc gọi công cụ này khi sinh viên hỏi xét học bổng kèm số liệu."
+            "quy chế hiện hành từ GPA học kỳ thang 4, điểm rèn luyện thang 100 và số tín chỉ "
+            "đăng ký học kỳ chính; trả về kết quả đủ/không đủ điều kiện, mức học bổng (tier), "
+            "lý do (reasons), xếp loại học lực (gpa_classification) và xếp loại điểm rèn luyện "
+            "(conduct_classification). Bắt buộc gọi công cụ này khi sinh viên hỏi xét học bổng "
+            "kèm số liệu."
         ),
         parameters={
             "type": "object",
@@ -238,6 +249,79 @@ def infer_excluded_category(course_name: str, rules: GradingRules) -> str | None
     for candidate in candidates:
         if candidate in excluded_lookup:
             return excluded_lookup[candidate]
+    return None
+
+
+def _has_verified_provenance(values: Sequence[object]) -> bool:
+    return all(isinstance(val, str) and val.strip() and not _is_sentinel(val) for val in values)
+
+
+def classify_conduct_score(conduct_score: int, rules: GradingRules) -> str | None:
+    """Classify a 100-point conduct score using verified scholarship conduct rules."""
+    if (
+        isinstance(conduct_score, bool)
+        or not isinstance(conduct_score, int)
+        or not (0 <= conduct_score <= 100)
+    ):
+        return None
+    if not isinstance(rules, GradingRules) or not isinstance(rules.scholarship, ScholarshipRules):
+        return None
+    sch = rules.scholarship
+    if not isinstance(sch.verified, bool) or sch.verified is not True:
+        return None
+    if not _has_verified_provenance(
+        (sch.source_doc_id, sch.conduct_source_doc_id, sch.article, sch.cohort_applicable)
+    ):
+        return None
+    if sch.conduct_classification is None:
+        return None
+    try:
+        ordered = _validate_conduct_classification(
+            sch.conduct_classification,
+            context="ScholarshipRules",
+            require_floor=False,
+            expect_mapping=False,
+        )
+    except ValueError:
+        return None
+    for min_score, label in ordered:
+        if conduct_score >= min_score:
+            return label
+    return None
+
+
+def classify_gpa_score(gpa4: float, rules: GradingRules) -> str | None:
+    """Classify a 4-point GPA (ROUND_HALF_UP to 2 decimals) using verified grading rules."""
+    if isinstance(gpa4, bool) or not isinstance(gpa4, (int, float)) or not math.isfinite(gpa4):
+        return None
+    dec = Decimal(str(gpa4))
+    if dec < Decimal("0") or dec > Decimal("4"):
+        return None
+    gpa_dec = dec.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if gpa_dec == 0:
+        gpa_dec = Decimal("0.00")
+    if (
+        not isinstance(rules, GradingRules)
+        or not isinstance(rules.verified, bool)
+        or not rules.verified
+    ):
+        return None
+    if not _has_verified_provenance(
+        (rules.source_doc_id, rules.article, rules.cohort_applicable)
+    ):
+        return None
+    try:
+        ordered = _validate_classification(
+            rules.classification,
+            context="GradingRules",
+            require_floor=False,
+            expect_mapping=False,
+        )
+    except ValueError:
+        return None
+    for min_gpa, label in ordered:
+        if gpa_dec >= Decimal(str(min_gpa)):
+            return unicodedata.normalize("NFC", label)
     return None
 
 
@@ -398,6 +482,13 @@ def run_tool(call: ToolCall, rules: GradingRules) -> dict[str, Any]:
             min_course_point4=min_course_point4,
             has_disciplinary_action=has_disciplinary_action,
         )
-        return asdict(result)
+        payload = asdict(result)
+        gpa_cls = classify_gpa_score(gpa4, rules)
+        if gpa_cls is not None:
+            payload["gpa_classification"] = gpa_cls
+        conduct_cls = classify_conduct_score(conduct_score, rules)
+        if conduct_cls is not None:
+            payload["conduct_classification"] = conduct_cls
+        return payload
     except (InvalidInputError, RuleNotVerifiedError) as exc:
         return {"error": str(exc)}

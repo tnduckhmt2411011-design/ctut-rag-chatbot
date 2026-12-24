@@ -271,6 +271,11 @@ def test_system_prompt_instructs_tool_use_and_clarification() -> None:
     assert "gdqp" in lower and "gdtc" in lower
     assert "condition" in lower and "pass_only" in lower and "exempt" in lower
     assert "tách bạch" in lower and "điều" in lower
+    assert "conduct_classification" in lower
+    assert "gpa_classification" in lower
+    assert "ban hành" in lower and "áp dụng" in lower
+    assert "một phần" in lower and "chưa được quy định" in lower
+    assert "mọi công cụ" in lower
 
 
 def test_pipeline_propagates_tool_call_id_into_tool_message() -> None:

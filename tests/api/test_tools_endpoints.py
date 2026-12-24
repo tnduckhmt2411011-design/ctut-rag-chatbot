@@ -369,3 +369,30 @@ def test_lifespan_fails_fast_when_rules_invalid_without_disk_side_effects(
             pass
     assert not qdrant_dir.exists()
     assert not (tmp_path / "embed_cache").exists()
+
+
+def test_tools_scholarship_official_rules_keeps_response_schema_unchanged() -> None:
+    from ctut_rag.tools.rules import load_rules
+
+    official = load_rules()
+    llm = _ExplodingLLM()
+    pipeline = RagPipeline(retriever=_EmptyRetriever(), llm=llm, min_score=0.05, rules=official)
+    app = create_app(pipeline=pipeline, rules=official)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/tools/scholarship",
+            json={
+                "courses": [
+                    {"name": "Cơ sở dữ liệu", "credits": 4, "score10": 8.6},
+                    {"name": "Mạng máy tính", "credits": 4, "score10": 7.5},
+                    {"name": "Hệ điều hành", "credits": 4, "score10": 8.2},
+                ],
+                "conduct_score": 85,
+                "semester_credits": 15,
+            },
+        )
+
+    assert resp.status_code == 200
+    assert llm.called is False
+    assert set(resp.json().keys()) == {"eligible", "tier", "reasons"}
