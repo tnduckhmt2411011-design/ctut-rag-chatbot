@@ -271,6 +271,19 @@ def test_system_prompt_instructs_tool_use_and_clarification() -> None:
     assert "gdqp" in lower and "gdtc" in lower
     assert "condition" in lower and "pass_only" in lower and "exempt" in lower
     assert "tách bạch" in lower and "điều" in lower
+    assert "conduct_classification" in lower
+    assert "gpa_classification" in lower
+    assert "ban hành" in lower and "áp dụng" in lower
+    assert "một phần" in lower and "chưa được quy định" in lower
+    assert "mọi công cụ" in lower
+    assert "thứ tự thời gian" in lower and "attempt=1" in lower and "attempt=2" in lower
+    assert "breakdown" in lower and "reasons" in lower and "classification" in lower
+    assert "không gắn trích dẫn tài liệu [n]" in lower
+    assert "tự suy rộng sang đời văn bản" in lower
+    assert "không tự suy diễn tên văn bản" in lower
+    assert "khác bản chất" in lower and "đồng nghĩa" in lower
+    assert "đích danh" in lower and "không bỏ qua" in lower
+    assert "gạch đầu dòng" in lower and "tách khỏi phần kết quả tính toán" in lower
 
 
 def test_pipeline_propagates_tool_call_id_into_tool_message() -> None:

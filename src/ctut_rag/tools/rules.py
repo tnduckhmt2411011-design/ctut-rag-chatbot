@@ -48,6 +48,7 @@ class ScholarshipRules:
     conduct_source_doc_id: str | None = None
     min_course_score10: float | None = None
     min_course_point4: float | None = None
+    conduct_classification: list[tuple[int, str]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +231,68 @@ def _validate_scholarship_tiers(
     return tiers
 
 
+def _validate_conduct_classification(
+    raw_cls: object,
+    *,
+    context: str,
+    require_floor: bool,
+    expect_mapping: bool,
+) -> list[tuple[int, str]]:
+    if isinstance(raw_cls, (str, bytes)) or not isinstance(raw_cls, Sequence):
+        raise ValueError(f"{context}: 'scholarship.conduct_classification' phải là danh sách.")
+    classification: list[tuple[int, str]] = []
+    seen_min_scores: set[int] = set()
+    seen_labels: set[str] = set()
+    for idx, entry in enumerate(raw_cls, start=1):
+        if expect_mapping:
+            if not isinstance(entry, Mapping):
+                raise ValueError(
+                    f"{context}: scholarship.conduct_classification[{idx}] phải là đối tượng YAML."
+                )
+            raw_min, raw_label = entry.get("min_score"), entry.get("label")
+        else:
+            if (
+                not isinstance(entry, Sequence)
+                or isinstance(entry, (str, bytes))
+                or len(entry) != 2
+            ):
+                raise ValueError(
+                    f"{context}: scholarship.conduct_classification[{idx}] "
+                    "phải là cặp (min_score, label)."
+                )
+            raw_min, raw_label = entry[0], entry[1]
+        min_score = _require_int_range(
+            raw_min,
+            name=f"scholarship.conduct_classification[{idx}].min_score",
+            lo=0,
+            hi=100,
+        )
+        if not isinstance(raw_label, str) or not raw_label.strip():
+            raise ValueError(
+                f"{context}: scholarship.conduct_classification[{idx}].label không hợp lệ."
+            )
+        clean_label = unicodedata.normalize("NFC", raw_label.strip())
+        label_key = _normalize_text_key(clean_label)
+        if min_score in seen_min_scores:
+            raise ValueError(
+                f"{context}: trùng ngưỡng min_score={min_score} "
+                "trong scholarship.conduct_classification."
+            )
+        if label_key in seen_labels:
+            raise ValueError(
+                f"{context}: trùng nhãn '{clean_label}' trong scholarship.conduct_classification."
+            )
+        seen_min_scores.add(min_score)
+        seen_labels.add(label_key)
+        classification.append((min_score, clean_label))
+    classification.sort(key=lambda item: item[0], reverse=True)
+    if require_floor and (not classification or classification[-1][0] > 0):
+        raise ValueError(
+            f"{context}: bảng 'scholarship.conduct_classification' phải bao phủ tới ngưỡng 0."
+        )
+    return classification
+
+
 def _parse_scholarship_section(
     raw: Mapping[str, object],
     *,
@@ -323,6 +386,17 @@ def _parse_scholarship_section(
         require_non_empty=require_complete,
         expect_mapping=True,
     )
+    raw_conduct_cls = raw_sch.get("conduct_classification")
+    conduct_classification = (
+        _validate_conduct_classification(
+            raw_conduct_cls,
+            context=context,
+            require_floor=require_complete,
+            expect_mapping=True,
+        )
+        if raw_conduct_cls is not None
+        else None
+    )
 
     return ScholarshipRules(
         source_doc_id=unicodedata.normalize("NFC", source_doc_id.strip()),
@@ -338,6 +412,7 @@ def _parse_scholarship_section(
         min_course_score10=min_course_score10,
         min_course_point4=min_course_point4,
         tiers=tiers,
+        conduct_classification=conduct_classification,
     )
 
 
@@ -414,6 +489,11 @@ def ensure_scholarship_verified(rules: GradingRules) -> ScholarshipRules:
                 "Quy tắc học bổng chưa có nguồn xác minh hợp lệ cho trường "
                 "'conduct_source_doc_id'."
             )
+    if sch.conduct_classification is not None and sch.conduct_source_doc_id is None:
+        raise RuleNotVerifiedError(
+            "Quy tắc học bổng có bảng xếp loại điểm rèn luyện nhưng thiếu "
+            "'conduct_source_doc_id' xác minh."
+        )
     if not sch.tiers:
         raise RuleNotVerifiedError("Quy tắc học bổng không có bảng mức xếp loại.")
 
@@ -430,6 +510,13 @@ def ensure_scholarship_verified(rules: GradingRules) -> ScholarshipRules:
         require_non_empty=True,
         expect_mapping=False,
     )
+    if sch.conduct_classification is not None:
+        _validate_conduct_classification(
+            sch.conduct_classification,
+            context="ScholarshipRules",
+            require_floor=True,
+            expect_mapping=False,
+        )
     return sch
 
 
