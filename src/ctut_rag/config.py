@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     #   gemini-flash-latest dễ cao tải 503 → mặc định gemini-3.5-flash-lite (đã kiểm chứng
     #   ổn định ở Tasks 8–13 với 0 lỗi API và cho kết quả eval tái lập được)
     gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_temperature: float | None = Field(
+        default=0.0, ge=0.0, le=2.0, allow_inf_nan=False
+    )
     qdrant_url: str = "data/index/qdrant"
     index_dir: Path = Path("data/index")
     embed_model: str = "intfloat/multilingual-e5-small"
@@ -71,6 +74,7 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
+        "gemini_temperature",
         "openai_compat_temperature",
         "openai_compat_max_tokens",
         "openai_compat_timeout",
@@ -92,7 +96,7 @@ class Settings(BaseSettings):
             return cleaned
         return value
 
-    @field_validator("openai_compat_temperature", mode="before")
+    @field_validator("gemini_temperature", "openai_compat_temperature", mode="before")
     @classmethod
     def _normalize_openai_compat_temperature(cls, value: object) -> object:
         if isinstance(value, str):

@@ -8,6 +8,7 @@ from ctut_rag.config import Settings
 ENV_KEYS = (
     "GEMINI_API_KEY",
     "GEMINI_MODEL",
+    "GEMINI_TEMPERATURE",
     "QDRANT_URL",
     "INDEX_DIR",
     "EMBED_MODEL",
@@ -231,3 +232,31 @@ def test_openai_compat_settings_reject_booleans_and_normalize_none(
     assert cfg_blank.openai_compat_url is None
     assert cfg_blank.openai_compat_api_key is None
     assert cfg_blank.openai_compat_model == "my-model"
+
+
+def test_gemini_temperature_defaults_override_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_settings_env(monkeypatch)
+
+    defaults = Settings(_env_file=None)
+    assert defaults.gemini_temperature == 0.0
+
+    monkeypatch.setenv("GEMINI_TEMPERATURE", "0.3")
+    overridden = Settings(_env_file=None)
+    assert overridden.gemini_temperature == 0.3
+
+    for raw_temp in ("none", "NONE"):
+        monkeypatch.setenv("GEMINI_TEMPERATURE", raw_temp)
+        assert Settings(_env_file=None).gemini_temperature is None
+
+    monkeypatch.setenv("GEMINI_TEMPERATURE", "")
+    assert Settings(_env_file=None).gemini_temperature == 0.0
+
+    _clear_settings_env(monkeypatch)
+    for bad_val in (True, False, -0.1, 2.5, float("nan"), float("inf"), "   "):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, gemini_temperature=bad_val)  # type: ignore[arg-type]
+
+    from_example = Settings(_env_file=Path(".env.example"))
+    assert from_example.gemini_temperature == 0.0
