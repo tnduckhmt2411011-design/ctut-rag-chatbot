@@ -106,39 +106,37 @@ def snapshot_sqlite_db(src_path: Path, dst_path: Path) -> int:
     for stale in (dst_path, Path(f"{dst_path}-wal"), Path(f"{dst_path}-shm")):
         stale.unlink(missing_ok=True)
 
-    src_conn: sqlite3.Connection | None = None
-    dst_conn: sqlite3.Connection | None = None
     try:
-        src_conn = sqlite3.connect(str(src_path), timeout=30.0)
-        dst_conn = sqlite3.connect(str(dst_path), timeout=30.0)
-        src_conn.backup(dst_conn)
-        dst_conn.execute("PRAGMA journal_mode=DELETE")
-        dst_conn.commit()
-    except Exception:
-        dst_path.unlink(missing_ok=True)
-        raise
-    finally:
-        if dst_conn is not None:
-            dst_conn.close()
-        if src_conn is not None:
-            src_conn.close()
+        src_conn: sqlite3.Connection | None = None
+        dst_conn: sqlite3.Connection | None = None
+        try:
+            src_conn = sqlite3.connect(str(src_path), timeout=30.0)
+            dst_conn = sqlite3.connect(str(dst_path), timeout=30.0)
+            src_conn.backup(dst_conn)
+            dst_conn.execute("PRAGMA journal_mode=DELETE")
+            dst_conn.commit()
+        finally:
+            if dst_conn is not None:
+                dst_conn.close()
+            if src_conn is not None:
+                src_conn.close()
 
-    check_conn: sqlite3.Connection | None = None
-    try:
-        check_conn = sqlite3.connect(str(dst_path), timeout=30.0)
-        integrity = check_conn.execute("PRAGMA integrity_check").fetchone()
-        if not integrity or integrity[0] != "ok":
-            raise RuntimeError(f"SQLite snapshot integrity_check thất bại: {integrity!r}")
-        row = check_conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
-        count = int(row[0]) if row else 0
-        if count <= 0:
-            raise RuntimeError("SQLite snapshot của embeddings.sqlite3 rỗng.")
+        check_conn: sqlite3.Connection | None = None
+        try:
+            check_conn = sqlite3.connect(str(dst_path), timeout=30.0)
+            integrity = check_conn.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or integrity[0] != "ok":
+                raise RuntimeError(f"SQLite snapshot integrity_check thất bại: {integrity!r}")
+            row = check_conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
+            count = int(row[0]) if row else 0
+            if count <= 0:
+                raise RuntimeError("SQLite snapshot của embeddings.sqlite3 rỗng.")
+        finally:
+            if check_conn is not None:
+                check_conn.close()
     except Exception:
         dst_path.unlink(missing_ok=True)
         raise
-    finally:
-        if check_conn is not None:
-            check_conn.close()
 
     return count
 

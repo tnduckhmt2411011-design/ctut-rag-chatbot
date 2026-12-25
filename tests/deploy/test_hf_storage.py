@@ -120,6 +120,17 @@ def test_snapshot_sqlite_db_captures_uncheckpointed_wal_rows(tmp_path: Path) -> 
     finally:
         writer.close()
 
+    # Empty embeddings table must raise RuntimeError (not WinError 32) and remove dst_path.
+    empty_src = tmp_path / "empty_src.sqlite3"
+    empty_conn = sqlite3.connect(empty_src)
+    empty_conn.execute("CREATE TABLE embeddings (key TEXT PRIMARY KEY, dim INTEGER, vec BLOB)")
+    empty_conn.commit()
+    empty_conn.close()
+    empty_dst = tmp_path / "empty_dst.sqlite3"
+    with pytest.raises(RuntimeError, match="rỗng"):
+        snapshot_sqlite_db(empty_src, empty_dst)
+    assert not empty_dst.exists()
+
 
 def test_bootstrap_index_from_hf_missing_any_sha256_wal_cleanup_and_order(tmp_path: Path) -> None:
     src_dir = tmp_path / "remote"
