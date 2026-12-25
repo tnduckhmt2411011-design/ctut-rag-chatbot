@@ -174,7 +174,11 @@ def make_client(settings: Settings, backend: str | None = None) -> LLMClient:
             raise LLMError("Thiếu GEMINI_API_KEY trong cấu hình để khởi tạo GeminiClient.")
         from ctut_rag.llm.gemini import GeminiClient
 
-        return GeminiClient(api_key=settings.gemini_api_key, model=settings.gemini_model)
+        return GeminiClient(
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            temperature=settings.gemini_temperature,
+        )
     if selected == "ollama":
         from ctut_rag.llm.ollama import OllamaClient
 

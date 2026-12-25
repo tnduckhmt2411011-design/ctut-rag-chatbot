@@ -6,6 +6,7 @@ import { type ActiveTab, AppSidebar } from "@/components/AppSidebar";
 import { CalcForm } from "@/components/CalcForm";
 import { ChatWindow } from "@/components/ChatWindow";
 import { MenuIcon, PlusIcon } from "@/components/Icons";
+import { getBetaSurveyUrl } from "@/lib/api";
 import {
   readConversations,
   removeConversation,
@@ -188,6 +189,7 @@ export default function HomePage() {
 
   const activeConversationTitle =
     conversations.find((c) => c.id === activeConversationId)?.title ?? "Trợ lý CTUT";
+  const betaSurveyUrl = getBetaSurveyUrl();
 
   return (
     <div className="app-shell">
@@ -206,6 +208,7 @@ export default function HomePage() {
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
         isMobileViewport={isMobileViewport}
+        betaSurveyUrl={betaSurveyUrl}
       />
 
       {mobileNavOpen && (
@@ -267,9 +270,24 @@ export default function HomePage() {
           </div>
         </main>
 
-        <p className="app-footnote" role="note">
-          Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường.
-        </p>
+        <footer className="app-footnote">
+          <span role="note">
+            Thông tin mang tính tham khảo, không thay thế văn bản chính thức của nhà trường.
+          </span>
+          {betaSurveyUrl && (
+            <>
+              <span aria-hidden="true"> · </span>
+              <a
+                href={betaSurveyUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="footnote-survey-link"
+              >
+                Khảo sát Beta
+              </a>
+            </>
+          )}
+        </footer>
       </div>
     </div>
   );

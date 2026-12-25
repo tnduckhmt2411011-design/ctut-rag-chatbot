@@ -1,8 +1,12 @@
+import re
 from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_HF_REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+_HF_PREFIX_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 class Settings(BaseSettings):
@@ -22,6 +26,9 @@ class Settings(BaseSettings):
     #   gemini-flash-latest dễ cao tải 503 → mặc định gemini-3.5-flash-lite (đã kiểm chứng
     #   ổn định ở Tasks 8–13 với 0 lỗi API và cho kết quả eval tái lập được)
     gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_temperature: float | None = Field(
+        default=0.0, ge=0.0, le=2.0, allow_inf_nan=False
+    )
     qdrant_url: str = "data/index/qdrant"
     index_dir: Path = Path("data/index")
     embed_model: str = "intfloat/multilingual-e5-small"
@@ -43,6 +50,16 @@ class Settings(BaseSettings):
     torch_threads: int = Field(default=4, ge=1)
     log_consent: bool = False
     trust_proxy: bool = False
+    trusted_proxy_hops: int = Field(default=0, ge=0)
+    rate_limit_rpm: int = Field(default=20, ge=1)
+    daily_chat_limit: int = Field(default=400, ge=0)
+    hf_token: str | None = None
+    hf_dataset_repo: str | None = None
+    hf_index_prefix: str = "index"
+    hf_feedback_prefix: str = "feedback"
+    feedback_flush_interval_s: float = Field(default=30.0, gt=0.0, allow_inf_nan=False)
+    feedback_flush_batch_size: int = Field(default=10, ge=1)
+    warmup_models_on_startup: bool = False
     admin_token: str | None = None
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
@@ -62,6 +79,8 @@ class Settings(BaseSettings):
         "admin_token",
         "openai_compat_url",
         "openai_compat_api_key",
+        "hf_token",
+        "hf_dataset_repo",
         mode="before",
     )
     @classmethod
@@ -70,10 +89,44 @@ class Settings(BaseSettings):
             return value.strip() or None
         return value
 
+    @field_validator("hf_dataset_repo")
+    @classmethod
+    def _validate_hf_dataset_repo(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not _HF_REPO_RE.match(value) or ".." in value:
+            raise ValueError(
+                "hf_dataset_repo phải có định dạng 'owner/name' hợp lệ, không chứa '..'."
+            )
+        owner, repo = value.split("/", 1)
+        if owner in {".", ".."} or repo in {".", ".."}:
+            raise ValueError("hf_dataset_repo không hợp lệ.")
+        return value
+
+    @field_validator("hf_index_prefix", "hf_feedback_prefix", mode="before")
+    @classmethod
+    def _validate_hf_prefix(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        cleaned = value.strip().strip("/")
+        if not cleaned:
+            raise ValueError("Prefix trên Hugging Face Dataset không được rỗng.")
+        parts = cleaned.split("/")
+        for part in parts:
+            if not part or part in {".", ".."} or not _HF_PREFIX_SEG_RE.match(part):
+                raise ValueError(f"Prefix HF không hợp lệ: {value!r}")
+        return "/".join(parts)
+
     @field_validator(
+        "gemini_temperature",
         "openai_compat_temperature",
         "openai_compat_max_tokens",
         "openai_compat_timeout",
+        "trusted_proxy_hops",
+        "rate_limit_rpm",
+        "daily_chat_limit",
+        "feedback_flush_interval_s",
+        "feedback_flush_batch_size",
         mode="before",
     )
     @classmethod
@@ -92,7 +145,7 @@ class Settings(BaseSettings):
             return cleaned
         return value
 
-    @field_validator("openai_compat_temperature", mode="before")
+    @field_validator("gemini_temperature", "openai_compat_temperature", mode="before")
     @classmethod
     def _normalize_openai_compat_temperature(cls, value: object) -> object:
         if isinstance(value, str):

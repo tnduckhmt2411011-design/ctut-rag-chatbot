@@ -50,6 +50,7 @@ class GeminiClient:
         *,
         base_url: str = DEFAULT_BASE_URL,
         timeout: float = 60.0,
+        temperature: float | None = 0.0,
         max_retries: int = 2,
         backoff_base_s: float = 1.0,
         max_retry_delay_s: float = 30.0,
@@ -69,10 +70,20 @@ class GeminiClient:
             raise ValueError("backoff_base_s phải là số hữu hạn >= 0.")
         if not math.isfinite(max_retry_delay_s) or max_retry_delay_s <= 0:
             raise ValueError("max_retry_delay_s phải là số hữu hạn lớn hơn 0.")
+        if temperature is not None and (
+            isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
+            or not math.isfinite(temperature)
+            or not (0.0 <= float(temperature) <= 2.0)
+        ):
+            raise ValueError("temperature phải là số hữu hạn trong khoảng [0, 2].")
 
         self._api_key = cleaned_key
         self._model = cleaned_model
         self._base_url = validate_http_url(base_url, name="base_url")
+        self._temperature: float | None = (
+            float(temperature) if temperature is not None else None
+        )
         self._max_retries = max_retries
         self._backoff_base_s = backoff_base_s
         self._max_retry_delay_s = max_retry_delay_s
@@ -87,6 +98,12 @@ class GeminiClient:
     @property
     def model_id(self) -> str:
         return f"gemini/{self._model}"
+
+    @property
+    def cache_params(self) -> dict[str, int | float]:
+        if self._temperature is not None:
+            return {"temperature": self._temperature}
+        return {}
 
     def close(self) -> None:
         """Close the underlying ``httpx.Client`` if owned by this instance."""
@@ -244,6 +261,8 @@ class GeminiClient:
             raise LLMError("Yêu cầu Gemini phải có ít nhất một lượt ngoài system.")
 
         payload: dict[str, Any] = {"contents": contents}
+        if self._temperature is not None:
+            payload["generationConfig"] = {"temperature": self._temperature}
         joined_system = "\n\n".join(system_texts)
         if joined_system:
             payload["systemInstruction"] = {"parts": [{"text": joined_system}]}

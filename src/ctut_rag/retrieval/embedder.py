@@ -327,6 +327,14 @@ class Embedder:
                 if hf_logging is not None and prev_verbosity is not None:
                     hf_logging.set_verbosity(prev_verbosity)
 
+    def warmup(self) -> None:
+        """Eagerly load the sentence-transformer model unless an offline encode_fn is injected."""
+        self._ensure_open()
+        if self._encode_fn is not None:
+            return
+        with self._model_lock:
+            self._get_model()
+
     def close(self) -> None:
         """Close SQLite cache connection and drop cached references to free RAM."""
         with self._lock:

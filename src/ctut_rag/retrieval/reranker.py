@@ -243,6 +243,12 @@ class CrossEncoderReranker:
 
         return [RetrievedChunk(chunk=ch, score=raw_score) for _, raw_score, _, ch in chosen]
 
+    def warmup(self) -> None:
+        """Eagerly load the cross-encoder model under the shared model lock."""
+        self._ensure_open()
+        with self._model_lock:
+            self._get_model_locked()
+
     def close(self) -> None:
         """Release underlying CrossEncoder model references to free RAM."""
         with self._model_lock:

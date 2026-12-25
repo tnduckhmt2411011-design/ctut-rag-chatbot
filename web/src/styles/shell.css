@@ -343,6 +343,33 @@
   text-overflow: ellipsis;
 }
 
+.sidebar-survey-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--space-2);
+  font-size: 0.85rem;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--color-ink);
+  text-decoration: none;
+  transition:
+    background-color var(--motion-in) var(--ease-out),
+    color var(--motion-in) var(--ease-out);
+}
+
+.sidebar-survey-link svg {
+  flex-shrink: 0;
+  color: var(--color-muted);
+}
+
+.footnote-survey-link {
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .sidebar-meta-line {
   display: flex;
   align-items: center;
@@ -415,9 +442,11 @@
   :root[data-sidebar="collapsed"] .app-sidebar .new-chat-btn,
   :root[data-sidebar="collapsed"] .app-sidebar .tab-btn,
   :root[data-sidebar="collapsed"] .app-sidebar .theme-toggle-btn,
+  :root[data-sidebar="collapsed"] .app-sidebar .sidebar-survey-link,
   .app-sidebar[data-collapsed="true"] .new-chat-btn,
   .app-sidebar[data-collapsed="true"] .tab-btn,
-  .app-sidebar[data-collapsed="true"] .theme-toggle-btn {
+  .app-sidebar[data-collapsed="true"] .theme-toggle-btn,
+  .app-sidebar[data-collapsed="true"] .sidebar-survey-link {
     justify-content: center;
     padding-inline: 0;
   }
@@ -433,6 +462,7 @@
   :root[data-sidebar="collapsed"] .app-sidebar .tab-btn > span,
   :root[data-sidebar="collapsed"] .app-sidebar .sidebar-scroll,
   :root[data-sidebar="collapsed"] .app-sidebar .theme-toggle-label,
+  :root[data-sidebar="collapsed"] .app-sidebar .sidebar-survey-link span,
   :root[data-sidebar="collapsed"] .app-sidebar .sidebar-meta-line span {
     position: absolute;
     width: 1px;
@@ -453,6 +483,7 @@
   .tab-btn:not(.tab-btn-active):hover,
   .recent-item:hover,
   .theme-toggle-btn:hover,
+  .sidebar-survey-link:hover,
   .topbar-icon-btn:hover {
     background: var(--color-surface-hover);
     color: var(--color-ink);
@@ -567,7 +598,8 @@
   .tab-btn,
   .recent-item,
   .recent-delete,
-  .theme-toggle-btn {
+  .theme-toggle-btn,
+  .sidebar-survey-link {
     min-height: 45px;
   }
 

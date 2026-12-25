@@ -57,9 +57,16 @@ class FakeRetriever:
 
 
 class FakeLLM:
-    def __init__(self, model_name: str, replies: list[str] | None = None) -> None:
+    def __init__(
+        self,
+        model_name: str,
+        replies: list[str] | None = None,
+        *,
+        cache_params: dict[str, int | float] | None = None,
+    ) -> None:
         self._model_name = model_name
         self._replies = list(replies or ["Theo quy chế [1]."])
+        self.cache_params = cache_params
         self.calls: list[list[Message]] = []
 
     @property
@@ -810,7 +817,11 @@ def test_judge_honest_refusal_prompt_and_long_contexts_and_cached_gemini_score(
         ],
     )
     cache_path = tmp_path / "judge_cache.jsonl"
-    pre_judge = FakeLLM("gemini/gemini-3.5-flash-lite", replies=['{"faithful": true}'])
+    pre_judge = FakeLLM(
+        "gemini/gemini-3.5-flash-lite",
+        replies=['{"faithful": true}'],
+        cache_params={"temperature": 0.0},
+    )
     from eval.judge import judge_answer_row
 
     with CachingLLM(pre_judge, cache_path) as pre_cached:
@@ -2237,7 +2248,24 @@ def test_eval_openai_compat_cross_family_guard_resume_and_lazy_judge_cache_parit
     assert lazy_oc.model_id == "openai_compat/qwen4-35b-a3b-ud-iq4_xs"
     assert lazy_oc.cache_params == {"temperature": 0.0, "max_tokens": 64}
     assert _LazyJudgeClient("ollama", cfg_no_url).cache_params is None
-    assert _LazyJudgeClient("gemini", cfg_no_url).cache_params is None
+    assert _LazyJudgeClient("gemini", cfg_no_url).cache_params == {"temperature": 0.0}
+    from ctut_rag.llm.base import make_client as real_make_client
+
+    monkeypatch.setattr("eval.run_eval.make_client", real_make_client)
+    cfg_gem_custom = Settings(
+        _env_file=None,
+        gemini_api_key="gem-judge-test-key",
+        gemini_temperature=0.7,
+    )
+    lazy_gem = _LazyJudgeClient("gemini", cfg_gem_custom)
+    inner_gem = lazy_gem._get_inner()
+    try:
+        assert inner_gem.cache_params == {"temperature": 0.0}  # type: ignore[attr-defined]
+    finally:
+        inner_gem.close()  # type: ignore[attr-defined]
+    lazy_gem_missing_key = _LazyJudgeClient("gemini", cfg_no_url)
+    with pytest.raises(LLMError):
+        lazy_gem_missing_key._get_inner()
     with pytest.raises(LLMError):
         lazy_oc._get_inner()
 

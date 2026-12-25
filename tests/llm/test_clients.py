@@ -1457,3 +1457,100 @@ def test_build_http_client_follow_redirects_default_false_and_override() -> None
         assert redirect_client.follow_redirects is True
     finally:
         redirect_client.close()
+
+
+def test_gemini_temperature_payload_stream_validation_and_cache_params(tmp_path) -> None:
+    from eval.cache import CachingLLM
+
+    captured_generate: list[dict] = []
+    captured_stream: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if ":streamGenerateContent" in request.url.path:
+            captured_stream.append(body)
+            sse = (
+                'data: {"candidates":[{"content":{"parts":[{"text":"Xin chào"}]}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=sse,
+            )
+        captured_generate.append(body)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {"role": "model", "parts": [{"text": "OK"}]},
+                        "finishReason": "STOP",
+                    }
+                ],
+                "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 1},
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    with GeminiClient(api_key="k-temp", model="gemini-3.5-flash-lite", transport=transport) as cli:
+        assert cli.cache_params == {"temperature": 0.0}
+        cli.generate([Message(role="user", content="Hi")])
+        assert list(cli.stream([Message(role="user", content="Hi")])) == ["Xin chào"]
+    assert captured_generate[0]["generationConfig"] == {"temperature": 0.0}
+    assert captured_stream[0]["generationConfig"] == {"temperature": 0.0}
+
+    # Integer 0 coerces to float 0.0 for deterministic cache keys.
+    with GeminiClient(
+        api_key="k-temp", model="gemini-3.5-flash-lite", temperature=0, transport=transport
+    ) as cli_int:
+        assert cli_int.cache_params == {"temperature": 0.0}
+        assert isinstance(cli_int.cache_params["temperature"], float)
+
+    # temperature=None omits generationConfig and yields empty cache_params.
+    with GeminiClient(
+        api_key="k-temp", model="gemini-3.5-flash-lite", temperature=None, transport=transport
+    ) as cli_none:
+        assert cli_none.cache_params == {}
+        cli_none.generate([Message(role="user", content="No temp")])
+    assert "generationConfig" not in captured_generate[-1]
+
+    for bad_temp in (True, False, -0.1, 2.1, float("nan"), float("inf"), "0.5"):
+        with pytest.raises(ValueError, match="temperature"):
+            GeminiClient(
+                api_key="k-temp",
+                model="gemini-3.5-flash-lite",
+                temperature=bad_temp,  # type: ignore[arg-type]
+                transport=transport,
+            )
+
+    cfg = Settings(_env_file=None, llm_backend="gemini", gemini_api_key="k-temp")
+    cfg_custom = Settings(
+        _env_file=None, llm_backend="gemini", gemini_api_key="k-temp", gemini_temperature=0.4
+    )
+    made_default = make_client(cfg)
+    made_custom = make_client(cfg_custom)
+    try:
+        assert made_default.cache_params == {"temperature": 0.0}  # type: ignore[attr-defined]
+        assert made_custom.cache_params == {"temperature": 0.4}  # type: ignore[attr-defined]
+    finally:
+        made_default.close()  # type: ignore[attr-defined]
+        made_custom.close()  # type: ignore[attr-defined]
+
+    # CachingLLM must distinguish cache keys across Gemini temperatures.
+    cache_file = tmp_path / "gem_temp_cache.jsonl"
+    msgs = [Message(role="user", content="So sánh nhiệt độ")]
+    with GeminiClient(
+        api_key="k-temp", model="gemini-3.5-flash-lite", temperature=0.0, transport=transport
+    ) as g0:
+        with CachingLLM(g0, cache_file, owns_inner=False) as c0:
+            c0.generate(msgs)
+            assert len(captured_generate) == 3
+            c0.generate(msgs)
+            assert len(captured_generate) == 3  # cache hit
+    with GeminiClient(
+        api_key="k-temp", model="gemini-3.5-flash-lite", temperature=0.4, transport=transport
+    ) as g4:
+        with CachingLLM(g4, cache_file, owns_inner=False) as c4:
+            c4.generate(msgs)
+            assert len(captured_generate) == 4  # cache miss due to temperature change

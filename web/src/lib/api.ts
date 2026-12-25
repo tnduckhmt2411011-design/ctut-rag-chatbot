@@ -7,9 +7,38 @@ import type {
   SourceItem,
 } from "./types";
 
+export const COLD_START_NETWORK_ERROR =
+  "Không thể kết nối máy chủ (hệ thống có thể đang khởi động lại, vui lòng thử lại sau 15–30 giây).";
+
 export function getApiBaseUrl(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
   return configured.replace(/\/+$/, "");
+}
+
+export function getBetaSurveyUrl(): string | null {
+  const raw = process.env.NEXT_PUBLIC_BETA_SURVEY_URL;
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return isSafeHttpUrl(trimmed) ? trimmed : null;
+}
+
+export async function safeFetch(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (err) {
+    if (
+      init?.signal?.aborted ||
+      (err instanceof Error && err.name === "AbortError") ||
+      (typeof DOMException !== "undefined" &&
+        err instanceof DOMException &&
+        err.name === "AbortError")
+    ) {
+      throw err;
+    }
+    throw new Error(COLD_START_NETWORK_ERROR);
+  }
 }
 
 export function isSafeHttpUrl(rawUrl: string | null | undefined): rawUrl is string {
@@ -104,7 +133,7 @@ export async function streamChat(
   callbacks: StreamChatCallbacks,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response = await fetch(`${getApiBaseUrl()}/chat/stream`, {
+  const response = await safeFetch(`${getApiBaseUrl()}/chat/stream`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(request),
@@ -148,7 +177,7 @@ export async function streamChat(
 export async function submitFeedback(
   payload: FeedbackRequestPayload,
 ): Promise<FeedbackResponsePayload> {
-  const response = await fetch(`${getApiBaseUrl()}/feedback`, {
+  const response = await safeFetch(`${getApiBaseUrl()}/feedback`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -168,7 +197,7 @@ export interface ToolCoursePayload {
 }
 
 export async function computeGpaTool(courses: ToolCoursePayload[]): Promise<GpaResult> {
-  const response = await fetch(`${getApiBaseUrl()}/tools/gpa`, {
+  const response = await safeFetch(`${getApiBaseUrl()}/tools/gpa`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ courses }),
@@ -189,7 +218,7 @@ export interface ScholarshipToolPayload {
 export async function checkScholarshipTool(
   payload: ScholarshipToolPayload,
 ): Promise<ScholarshipResult> {
-  const response = await fetch(`${getApiBaseUrl()}/tools/scholarship`, {
+  const response = await safeFetch(`${getApiBaseUrl()}/tools/scholarship`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

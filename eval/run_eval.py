@@ -490,6 +490,8 @@ class _LazyJudgeClient:
     def cache_params(self) -> dict[str, int | float] | None:
         if self._backend == "openai_compat":
             return {"temperature": 0.0, "max_tokens": 64}
+        if self._backend == "gemini":
+            return {"temperature": 0.0}
         return None
 
     def _get_inner(self) -> LLMClient:
@@ -525,7 +527,10 @@ class _LazyJudgeClient:
                     max_tokens=64,
                 )
             else:
-                self._inner = make_client(self._cfg, backend="gemini")
+                self._inner = make_client(
+                    self._cfg.model_copy(update={"gemini_temperature": 0.0}),
+                    backend="gemini",
+                )
         return self._inner
 
     def generate(
