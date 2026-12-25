@@ -7,6 +7,7 @@ import {
   BookOpenIcon,
   CalculatorIcon,
   CloseIcon,
+  ExternalLinkIcon,
   FileTextIcon,
   MessageIcon,
   PanelLeftIcon,
@@ -34,6 +35,7 @@ export interface AppSidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   isMobileViewport?: boolean;
+  betaSurveyUrl?: string | null;
 }
 
 /** Claude-style collapsible navigation sidebar and mobile off-canvas drawer. */
@@ -52,6 +54,7 @@ export function AppSidebar({
   mobileOpen,
   onCloseMobile,
   isMobileViewport = false,
+  betaSurveyUrl = null,
 }: AppSidebarProps) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const prevMobileOpenRef = useRef(false);
@@ -212,10 +215,22 @@ export function AppSidebar({
 
       <div className="sidebar-footer">
         <ThemeToggle theme={theme} onCycle={onCycleTheme} compact={effectiveCollapsed} />
-        <div className="sidebar-meta-line" title="76 văn bản công khai hiệu lực">
+        {betaSurveyUrl && (
+          <a
+            href={betaSurveyUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="sidebar-survey-link"
+            title="Khảo sát Closed Beta"
+          >
+            <ExternalLinkIcon size={15} />
+            <span className={effectiveCollapsed ? "sr-only" : undefined}>Khảo sát Beta</span>
+          </a>
+        )}
+        <div className="sidebar-meta-line" title="84 văn bản công khai hiệu lực">
           <FileTextIcon size={15} />
           <span className={effectiveCollapsed ? "sr-only" : undefined}>
-            76 văn bản công khai hiệu lực
+            84 văn bản công khai hiệu lực
           </span>
         </div>
       </div>
