@@ -146,14 +146,47 @@ def test_prepare_space_allowlist_skips_pycache_guards_overwrite_and_secrets(
     with pytest.raises(ValueError, match="--force"):
         hf_beta_sync.prepare_space(repo_root=repo, out_dir=out_dir)
 
-    # Writing inside repo root refused.
+    # Writing inside repo root, ancestor dir, or root refused (keeping repo intact).
     with pytest.raises(ValueError, match="repo"):
         hf_beta_sync.prepare_space(repo_root=repo, out_dir=repo / "staging")
+    with pytest.raises(ValueError, match="repo"):
+        hf_beta_sync.prepare_space(repo_root=repo, out_dir=repo.parent, force=True)
+    assert (repo / "Dockerfile").is_file()
 
-    # Secret inside staged source aborts.
-    (repo / "src" / "pkg" / "leak.py").write_text('TOKEN = "hf_LeakAbc12345"\n', encoding="utf-8")
+    # Secret inside staged source aborts and leaves zero leaked files in out_dir.
+    clean_out = tmp_path / "clean_target"
+    leak_py = repo / "src" / "pkg" / "leak.py"
+    leak_py.write_text('TOKEN = "hf_LeakAbc12345"\n', encoding="utf-8")
     with pytest.raises(RuntimeError, match="secret|bí mật"):
-        hf_beta_sync.prepare_space(repo_root=repo, out_dir=out_dir, force=True)
+        hf_beta_sync.prepare_space(repo_root=repo, out_dir=clean_out, force=True)
+    assert not clean_out.exists()
+    leak_py.unlink()
+
+    # Non-UTF-8 binary file carrying embedded secret is also caught and cleaned up.
+    blob = repo / "src" / "pkg" / "blob.bin"
+    blob.write_bytes(b"\xff\xfe" + b"hf_BinarySecret123456")
+    with pytest.raises(RuntimeError, match="secret|bí mật"):
+        hf_beta_sync.prepare_space(repo_root=repo, out_dir=clean_out, force=True)
+    assert not clean_out.exists()
+    blob.unlink()
+
+    # Top-level symlinked src/ dir is rejected when supported by OS.
+    symlink_repo = tmp_path / "sym_repo"
+    symlink_repo.mkdir()
+    for name in ("Dockerfile", "pyproject.toml", "uv.lock", ".dockerignore"):
+        (symlink_repo / name).write_bytes((repo / name).read_bytes())
+    (symlink_repo / "deploy" / "hf_space").mkdir(parents=True)
+    (symlink_repo / "deploy" / "hf_space" / "README.md").write_text(
+        "---\nsdk: docker\n---\n", encoding="utf-8"
+    )
+    (symlink_repo / "rules").mkdir()
+    try:
+        (symlink_repo / "src").symlink_to(repo / "src", target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        with pytest.raises(RuntimeError, match="symlink"):
+            hf_beta_sync.prepare_space(repo_root=symlink_repo, out_dir=tmp_path / "sym_out")
 
 
 def test_prepare_space_succeeds_on_real_repo(tmp_path: Path) -> None:

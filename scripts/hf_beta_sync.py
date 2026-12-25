@@ -33,9 +33,9 @@ _SPACE_ALLOWLIST_FILES: tuple[tuple[str, str], ...] = (
     (".dockerignore", ".dockerignore"),
 )
 _SPACE_ALLOWLIST_DIRS: tuple[str, ...] = ("src", "rules")
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"AIza[0-9A-Za-z_-]{16,}"),
-    re.compile(r"(?<![A-Za-z0-9_])hf_[0-9A-Za-z]{12,}(?![A-Za-z0-9_])"),
+_SECRET_PATTERNS: tuple[re.Pattern[bytes], ...] = (
+    re.compile(rb"AIza[0-9A-Za-z_-]{16,}"),
+    re.compile(rb"(?<![A-Za-z0-9_])hf_[0-9A-Za-z]{12,}(?![A-Za-z0-9_])"),
 )
 _FORBIDDEN_NAMES = frozenset({".env", "HANDOFF.md"})
 
@@ -183,12 +183,9 @@ def _scan_staged_dir(out_dir: Path) -> None:
             raise RuntimeError(f"Phát hiện tệp cấm trong thư mục Space: {name}")
         if not item.is_file():
             continue
-        try:
-            text = item.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            continue
+        raw = item.read_bytes()
         for pat in _SECRET_PATTERNS:
-            if pat.search(text):
+            if pat.search(raw):
                 raise RuntimeError(f"Phát hiện chuỗi nghi là bí mật trong {item.name}.")
 
 
@@ -201,44 +198,57 @@ def prepare_space(
     """Stage a clean, allowlisted HF Spaces Docker directory with secret scanning."""
     resolved_root = repo_root.resolve()
     resolved_out = out_dir.resolve()
-    if resolved_out == resolved_root or resolved_root in resolved_out.parents:
-        raise ValueError("out_dir không được nằm bên trong thư mục repo.")
+    if (
+        resolved_out == resolved_root
+        or resolved_root in resolved_out.parents
+        or resolved_out in resolved_root.parents
+        or resolved_out == resolved_out.parent
+    ):
+        raise ValueError("out_dir không được nằm bên trong, chứa repo, hoặc là thư mục gốc.")
 
-    if resolved_out.exists() and any(resolved_out.iterdir()):
-        if not force:
-            raise ValueError("out_dir đã có dữ liệu; truyền --force để ghi đè.")
-        shutil.rmtree(resolved_out)
-    resolved_out.mkdir(parents=True, exist_ok=True)
+    if resolved_out.exists() and any(resolved_out.iterdir()) and not force:
+        raise ValueError("out_dir đã có dữ liệu; truyền --force để ghi đè.")
 
-    for src_rel, dst_rel in _SPACE_ALLOWLIST_FILES:
-        src_file = resolved_root / src_rel
-        if not src_file.is_file():
-            raise FileNotFoundError(f"Thiếu tệp bắt buộc cho HF Space: {src_file}")
-        if src_file.is_symlink():
-            raise RuntimeError(f"Không cho phép symlink: {src_file}")
-        dst_file = resolved_out / dst_rel
-        dst_file.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_file, dst_file)
+    with tempfile.TemporaryDirectory(prefix="ctut_space_stage_") as tmp_dir:
+        stage_root = Path(tmp_dir) / "stage"
+        stage_root.mkdir(parents=True, exist_ok=True)
 
-    for dir_rel in _SPACE_ALLOWLIST_DIRS:
-        src_dir = resolved_root / dir_rel
-        if not src_dir.is_dir():
-            raise FileNotFoundError(f"Thiếu thư mục bắt buộc cho HF Space: {src_dir}")
-        dst_dir = resolved_out / dir_rel
-        for src_item in src_dir.rglob("*"):
-            rel = src_item.relative_to(src_dir)
-            if "__pycache__" in rel.parts or src_item.suffix in {".pyc", ".pyo"}:
-                continue
-            if src_item.is_symlink():
-                raise RuntimeError(f"Không cho phép symlink: {src_item}")
-            dst_item = dst_dir / rel
-            if src_item.is_dir():
-                dst_item.mkdir(parents=True, exist_ok=True)
-            else:
-                dst_item.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_item, dst_item)
+        for src_rel, dst_rel in _SPACE_ALLOWLIST_FILES:
+            src_file = resolved_root / src_rel
+            if src_file.is_symlink():
+                raise RuntimeError(f"Không cho phép symlink: {src_file}")
+            if not src_file.is_file():
+                raise FileNotFoundError(f"Thiếu tệp bắt buộc cho HF Space: {src_file}")
+            dst_file = stage_root / dst_rel
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, dst_file)
 
-    _scan_staged_dir(resolved_out)
+        for dir_rel in _SPACE_ALLOWLIST_DIRS:
+            src_dir = resolved_root / dir_rel
+            if src_dir.is_symlink():
+                raise RuntimeError(f"Không cho phép symlink: {src_dir}")
+            if not src_dir.is_dir():
+                raise FileNotFoundError(f"Thiếu thư mục bắt buộc cho HF Space: {src_dir}")
+            dst_dir = stage_root / dir_rel
+            for src_item in src_dir.rglob("*"):
+                rel = src_item.relative_to(src_dir)
+                if "__pycache__" in rel.parts or src_item.suffix in {".pyc", ".pyo"}:
+                    continue
+                if src_item.is_symlink():
+                    raise RuntimeError(f"Không cho phép symlink: {src_item}")
+                dst_item = dst_dir / rel
+                if src_item.is_dir():
+                    dst_item.mkdir(parents=True, exist_ok=True)
+                else:
+                    dst_item.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_item, dst_item)
+
+        _scan_staged_dir(stage_root)
+
+        if resolved_out.exists():
+            shutil.rmtree(resolved_out)
+        shutil.copytree(stage_root, resolved_out)
+
     return resolved_out
 
 

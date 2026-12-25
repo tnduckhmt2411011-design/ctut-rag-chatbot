@@ -179,6 +179,20 @@ def test_daily_chat_limiter_enforces_utc7_cap_and_retry_after() -> None:
         assert client.post("/chat", json={"question": "Q-spam?"}).status_code == 429
         assert daily.snapshot()["daily_chat_used"] == 1
 
+    # Invalid 422 payloads MUST NOT consume daily quota on either endpoint.
+    fresh_daily = DailyChatLimiter(max_requests=2, now_fn=lambda: now_dt)
+    app_422 = create_app(
+        pipeline=pipe,
+        settings=cfg,
+        rules=_rules(),
+        rate_limiter=RateLimiter(max_requests=20, window_seconds=60.0),
+        daily_chat_limiter=fresh_daily,
+    )
+    with TestClient(app_422) as client:
+        assert client.post("/chat", json={}).status_code == 422
+        assert client.post("/chat/stream", json={}).status_code == 422
+        assert fresh_daily.snapshot()["daily_chat_used"] == 0
+
     # Raise per-IP limit to exercise hitting daily cap via /chat/stream.
     app_stream = create_app(
         pipeline=pipe,
@@ -236,6 +250,40 @@ def test_daily_chat_limiter_enforces_utc7_cap_and_retry_after() -> None:
         DailyChatLimiter(max_requests=-1)
     with pytest.raises(ValueError, match="max_requests"):
         DailyChatLimiter(max_requests=True)  # type: ignore[arg-type]
+
+    # UTC-aware rollover (16:59:59.9 UTC == 23:59:59.9 UTC+7 -> retry_after == 1; 17:00 UTC resets)
+    utc_now = datetime(2026, 12, 25, 16, 59, 59, 900000, tzinfo=UTC)
+    utc_limiter = DailyChatLimiter(max_requests=1, now_fn=lambda: utc_now)
+    assert utc_limiter.allow() == (True, 0)
+    assert utc_limiter.allow() == (False, 1)
+    utc_now = datetime(2026, 12, 25, 17, 0, 0, tzinfo=UTC)
+    assert utc_limiter.snapshot()["daily_chat_date"] == "2026-12-26"
+    assert utc_limiter.snapshot()["daily_chat_used"] == 0
+
+    # trusted_proxy_hops > len(valid_ips) falls back safely to valid_ips[0].
+    cfg_hops5 = Settings(_env_file=None, trust_proxy=True, trusted_proxy_hops=5)
+    app_hops5 = create_app(
+        pipeline=pipe,
+        settings=cfg_hops5,
+        rate_limiter=RateLimiter(max_requests=1, window_seconds=60.0),
+    )
+    with TestClient(app_hops5) as client:
+        assert (
+            client.post(
+                "/chat",
+                json={"question": "Fallback?"},
+                headers=[("x-forwarded-for", "203.0.113.88, 10.0.0.1")],
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/chat",
+                json={"question": "Fallback 2?"},
+                headers=[("x-forwarded-for", "203.0.113.88, 10.0.0.2")],
+            ).status_code
+            == 429
+        )
 
 
 def test_admin_status_and_flush_endpoints_and_stats_schema_preserved() -> None:

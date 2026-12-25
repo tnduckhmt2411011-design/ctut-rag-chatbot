@@ -74,6 +74,12 @@ def test_sanitize_hf_error_strips_explicit_and_pattern_tokens() -> None:
     assert "hf_feedback_prefix" in msg
     assert "[REDACTED]" in msg
 
+    # Token straddling char-300 truncation boundary must not leak its prefix.
+    straddle = ("a" * 294) + "hf_BoundaryToken999999"
+    redacted_straddle = sanitize_hf_error(RuntimeError(straddle))
+    assert "hf_Bound" not in redacted_straddle
+    assert "BoundaryToken" not in redacted_straddle
+
 
 def test_ensure_private_dataset_rejects_public_and_sanitizes_errors() -> None:
     ensure_private_dataset("owner/ds", token="hf_secret123", api=_FakeApi(private=True))
@@ -142,6 +148,7 @@ def test_bootstrap_index_from_hf_missing_any_sha256_wal_cleanup_and_order(tmp_pa
     (idx_dir / "chunks.jsonl").write_bytes(b"old-chunks")
     (idx_dir / "embed_cache" / "embeddings.sqlite3-wal").write_bytes(b"stale-wal")
     (idx_dir / "embed_cache" / "embeddings.sqlite3-shm").write_bytes(b"stale-shm")
+    (idx_dir / "embed_cache" / "embeddings.sqlite3-journal").write_bytes(b"stale-journal")
 
     downloaded = bootstrap_index_from_hf(
         idx_dir,
@@ -154,6 +161,7 @@ def test_bootstrap_index_from_hf_missing_any_sha256_wal_cleanup_and_order(tmp_pa
     assert ALLOWLISTED_INDEX_FILES[-1] == "chunks.jsonl"
     assert not (idx_dir / "embed_cache" / "embeddings.sqlite3-wal").exists()
     assert not (idx_dir / "embed_cache" / "embeddings.sqlite3-shm").exists()
+    assert not (idx_dir / "embed_cache" / "embeddings.sqlite3-journal").exists()
     assert (idx_dir / "chunks.jsonl").read_bytes() == chunks_bytes
 
     # When all 4 files already exist and are non-empty, skip download.
@@ -176,6 +184,18 @@ def test_bootstrap_index_from_hf_missing_any_sha256_wal_cleanup_and_order(tmp_pa
         json.dumps({"chunks_sha256": "0" * 64}), encoding="utf-8"
     )
     with pytest.raises(RuntimeError, match="SHA-256"):
+        bootstrap_index_from_hf(
+            bad_dir,
+            repo_id="owner/ds",
+            token="hf_tok123",
+            api=_FakeApi(private=True),
+            download_fn=_fake_download,
+        )
+    assert (bad_dir / "chunks.jsonl").read_bytes() == b"sentinel"
+
+    # Non-dict JSON in index_meta.json (e.g. []) fails before overwriting local files.
+    (src_dir / "index_meta.json").write_text("[]", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="JSON object"):
         bootstrap_index_from_hf(
             bad_dir,
             repo_id="owner/ds",
@@ -279,6 +299,53 @@ def test_feedback_batch_syncer_guards_requeue_min_interval_and_close() -> None:
         for ln in data.decode("utf-8").splitlines()
     ]
     assert exported_ids == ["m1", "m2"]
+    assert race_syncer.enqueue(row1) is False
+
+    # min_interval_s enforces cooldown for force=False while force=True bypasses it.
+    cd_api = _FakeApi(private=True)
+    cd_syncer = FeedbackBatchSyncer(
+        "owner/ds",
+        "hf_cooldown",
+        min_interval_s=60.0,
+        max_pending=2,
+        api=cd_api,
+        start_worker=False,
+    )
+    try:
+        cd_syncer.enqueue(row1)
+        assert cd_syncer.flush_now(force=False) == (True, 1)
+        cd_syncer.enqueue(row2)
+        assert cd_syncer.flush_now(force=False) == (True, 0)
+        assert cd_syncer.status()["feedback_pending_count"] == 1
+        assert cd_syncer.flush_now(force=True) == (True, 1)
+
+        # max_pending=2 trims oldest entry when overflowed.
+        cd_syncer.enqueue(row1)
+        cd_syncer.enqueue(row2)
+        row3 = {**row2, "message_id": "m3"}
+        cd_syncer.enqueue(row3)
+        assert cd_syncer.status()["feedback_pending_count"] == 2
+        assert cd_syncer.flush_now(force=True) == (True, 2)
+        last_ids = [
+            json.loads(ln)["message_id"]
+            for ln in cd_api.uploads[-1][1].decode("utf-8").splitlines()
+        ]
+        assert last_ids == ["m2", "m3"]
+    finally:
+        cd_syncer.close()
+
+    # Invalid init bounds fail fast.
+    for bad_kw in (
+        {"flush_interval_s": 0.0},
+        {"flush_interval_s": float("nan")},
+        {"batch_size": 0},
+        {"batch_size": True},
+        {"min_interval_s": -1.0},
+        {"max_pending": 0},
+        {"max_pending": False},
+    ):
+        with pytest.raises(ValueError):
+            FeedbackBatchSyncer("owner/ds", "hf_bad", start_worker=False, **bad_kw)  # type: ignore[arg-type]
 
 
 def test_embedder_and_reranker_warmup_safe_offline() -> None:

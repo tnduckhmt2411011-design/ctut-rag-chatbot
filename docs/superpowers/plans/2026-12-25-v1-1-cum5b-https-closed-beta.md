@@ -42,7 +42,7 @@
 - [x] Commit
 
 ### Task 3: Private HF Dataset Storage (`hf_storage.py`), CLI (`hf_beta_sync.py`), Warm-up & Lifespan Wiring
-**Files:** `src/ctut_rag/deploy/__init__.py`, `src/ctut_rag/deploy/hf_storage.py`, `scripts/hf_beta_sync.py`, `src/ctut_rag/config.py`, `src/ctut_rag/retrieval/embedder.py`, `src/ctut_rag/retrieval/reranker.py`, `src/ctut_rag/api/main.py`, `tests/deploy/test_hf_storage.py`, `tests/deploy/test_hf_beta_sync_cli.py`, `tests/api/test_feedback.py`, `tests/api/test_chat_endpoint.py`, `tests/test_config.py`
+**Files:** `src/ctut_rag/deploy/__init__.py`, `src/ctut_rag/deploy/hf_storage.py`, `scripts/hf_beta_sync.py`, `src/ctut_rag/config.py`, `src/ctut_rag/retrieval/embedder.py`, `src/ctut_rag/retrieval/reranker.py`, `src/ctut_rag/api/main.py`, `tests/deploy/test_hf_storage.py`, `tests/deploy/test_hf_beta_sync_cli.py`, `tests/test_config.py`
 - [x] Write failing tests for WAL snapshot, `ensure_private_dataset`, `bootstrap_index_from_hf` (SHA-256 + `chunks.jsonl` last + stale `-wal`/`-shm` cleanup), `FeedbackBatchSyncer` (2 locks, `close()`, token redaction, `min_interval_s`, FIFO requeue), `warmup()`, and `hf_beta_sync.py` CLI
 - [x] Run pytest and confirm RED
 - [x] Implement `hf_storage.py`, `hf_beta_sync.py`, `warmup()`, config fields, and `lifespan`/`/feedback`/`/admin/flush-feedback` wiring

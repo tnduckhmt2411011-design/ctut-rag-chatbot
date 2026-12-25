@@ -1515,7 +1515,7 @@ def test_gemini_temperature_payload_stream_validation_and_cache_params(tmp_path)
         cli_none.generate([Message(role="user", content="No temp")])
     assert "generationConfig" not in captured_generate[-1]
 
-    for bad_temp in (True, False, -0.1, 2.1, float("nan"), float("inf")):
+    for bad_temp in (True, False, -0.1, 2.1, float("nan"), float("inf"), "0.5"):
         with pytest.raises(ValueError, match="temperature"):
             GeminiClient(
                 api_key="k-temp",

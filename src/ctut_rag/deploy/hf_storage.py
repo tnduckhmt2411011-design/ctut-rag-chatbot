@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -63,9 +64,9 @@ def validate_hf_prefix(prefix: str) -> str:
 
 
 def sanitize_hf_error(exc: Exception, *, token: str | None = None) -> str:
-    """Redact explicit tokens, Bearer headers, and ``hf_*`` patterns from error strings."""
-    cleaned = sanitize_error_detail(str(exc), secret=token)
-    return _HF_TOKEN_RE.sub("[REDACTED]", cleaned)
+    """Redact ``hf_*`` patterns before truncation, plus explicit tokens and Bearer headers."""
+    redacted = _HF_TOKEN_RE.sub("[REDACTED]", str(exc))
+    return sanitize_error_detail(redacted, secret=token)
 
 
 def _default_hf_api(token: str) -> Any:
@@ -105,28 +106,40 @@ def snapshot_sqlite_db(src_path: Path, dst_path: Path) -> int:
     for stale in (dst_path, Path(f"{dst_path}-wal"), Path(f"{dst_path}-shm")):
         stale.unlink(missing_ok=True)
 
-    src_conn = sqlite3.connect(str(src_path), timeout=30.0)
-    dst_conn = sqlite3.connect(str(dst_path), timeout=30.0)
+    src_conn: sqlite3.Connection | None = None
+    dst_conn: sqlite3.Connection | None = None
     try:
+        src_conn = sqlite3.connect(str(src_path), timeout=30.0)
+        dst_conn = sqlite3.connect(str(dst_path), timeout=30.0)
         src_conn.backup(dst_conn)
         dst_conn.execute("PRAGMA journal_mode=DELETE")
         dst_conn.commit()
+    except Exception:
+        dst_path.unlink(missing_ok=True)
+        raise
     finally:
-        dst_conn.close()
-        src_conn.close()
+        if dst_conn is not None:
+            dst_conn.close()
+        if src_conn is not None:
+            src_conn.close()
 
-    check_conn = sqlite3.connect(str(dst_path), timeout=30.0)
+    check_conn: sqlite3.Connection | None = None
     try:
+        check_conn = sqlite3.connect(str(dst_path), timeout=30.0)
         integrity = check_conn.execute("PRAGMA integrity_check").fetchone()
         if not integrity or integrity[0] != "ok":
             raise RuntimeError(f"SQLite snapshot integrity_check thất bại: {integrity!r}")
         row = check_conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
         count = int(row[0]) if row else 0
+        if count <= 0:
+            raise RuntimeError("SQLite snapshot của embeddings.sqlite3 rỗng.")
+    except Exception:
+        dst_path.unlink(missing_ok=True)
+        raise
     finally:
-        check_conn.close()
+        if check_conn is not None:
+            check_conn.close()
 
-    if count <= 0:
-        raise RuntimeError("SQLite snapshot của embeddings.sqlite3 rỗng.")
     return count
 
 
@@ -148,6 +161,7 @@ def bootstrap_index_from_hf(
     repo_id: str,
     token: str,
     prefix: str = "index",
+    verify_private: bool = True,
     api: Any | None = None,
     download_fn: Callable[..., str] | None = None,
 ) -> bool:
@@ -164,7 +178,8 @@ def bootstrap_index_from_hf(
     ):
         return False
 
-    ensure_private_dataset(safe_repo, token=cleaned_token, api=api)
+    if verify_private:
+        ensure_private_dataset(safe_repo, token=cleaned_token, api=api)
 
     if download_fn is None:
         from huggingface_hub import hf_hub_download
@@ -195,17 +210,22 @@ def bootstrap_index_from_hf(
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"index_meta.json tải về không hợp lệ: {exc}") from None
-        if isinstance(meta, dict):
-            expected_sha = meta.get("chunks_sha256")
-            if isinstance(expected_sha, str) and expected_sha.strip():
-                actual_sha = compute_file_sha256(downloaded_paths["chunks.jsonl"])
-                if actual_sha != expected_sha.strip().lower():
-                    raise RuntimeError(
-                        "Kiểm tra SHA-256 của chunks.jsonl thất bại; hủy cập nhật chỉ mục."
-                    )
+        if not isinstance(meta, dict):
+            raise RuntimeError("index_meta.json tải về phải là JSON object.")
+        expected_sha = meta.get("chunks_sha256")
+        if isinstance(expected_sha, str) and expected_sha.strip():
+            actual_sha = compute_file_sha256(downloaded_paths["chunks.jsonl"])
+            if actual_sha != expected_sha.strip().lower():
+                raise RuntimeError(
+                    "Kiểm tra SHA-256 của chunks.jsonl thất bại; hủy cập nhật chỉ mục."
+                )
 
-        # Remove stale WAL/SHM sidecars before replacing embeddings.sqlite3.
-        for sidecar in ("embeddings.sqlite3-wal", "embeddings.sqlite3-shm"):
+        # Remove stale SQLite sidecars before replacing embeddings.sqlite3.
+        for sidecar in (
+            "embeddings.sqlite3-wal",
+            "embeddings.sqlite3-shm",
+            "embeddings.sqlite3-journal",
+        ):
             (index_dir / "embed_cache" / sidecar).unlink(missing_ok=True)
 
         # ALLOWLISTED_INDEX_FILES ends with chunks.jsonl so partial writes re-trigger bootstrap.
@@ -237,10 +257,28 @@ class FeedbackBatchSyncer:
             raise ValueError("HF_TOKEN không được rỗng.")
         self._token = cleaned_token
         self._prefix = validate_hf_prefix(prefix)
+        if (
+            isinstance(flush_interval_s, bool)
+            or not isinstance(flush_interval_s, (int, float))
+            or not math.isfinite(float(flush_interval_s))
+            or float(flush_interval_s) <= 0.0
+        ):
+            raise ValueError("flush_interval_s phải là số thực hữu hạn > 0.")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("batch_size phải là số nguyên >= 1.")
+        if (
+            isinstance(min_interval_s, bool)
+            or not isinstance(min_interval_s, (int, float))
+            or not math.isfinite(float(min_interval_s))
+            or float(min_interval_s) < 0.0
+        ):
+            raise ValueError("min_interval_s phải là số thực hữu hạn >= 0.")
+        if isinstance(max_pending, bool) or not isinstance(max_pending, int) or max_pending < 1:
+            raise ValueError("max_pending phải là số nguyên >= 1.")
         self._flush_interval_s = float(flush_interval_s)
-        self._batch_size = int(batch_size)
-        self._min_interval_s = max(0.0, float(min_interval_s))
-        self._max_pending = int(max_pending)
+        self._batch_size = batch_size
+        self._min_interval_s = float(min_interval_s)
+        self._max_pending = max_pending
         self._api = api if api is not None else _default_hf_api(cleaned_token)
 
         self._instance_id = uuid.uuid4().hex[:8]
@@ -249,6 +287,7 @@ class FeedbackBatchSyncer:
         self._last_flush_utc: str | None = None
         self._last_error: str | None = None
         self._last_commit_mono = 0.0
+        self._closed = False
 
         self._queue_lock = threading.Lock()
         self._flush_lock = threading.Lock()
@@ -265,7 +304,7 @@ class FeedbackBatchSyncer:
             )
             self._worker.start()
 
-    def enqueue(self, row: dict[str, Any]) -> None:
+    def enqueue(self, row: dict[str, Any]) -> bool:
         """Queue a pre-redacted 4-key feedback record for asynchronous batch upload."""
         if not isinstance(row, dict) or set(row.keys()) != _ALLOWED_FEEDBACK_KEYS:
             raise ValueError(
@@ -273,6 +312,8 @@ class FeedbackBatchSyncer:
             )
         should_wake = False
         with self._queue_lock:
+            if self._closed:
+                return False
             if len(self._pending) >= self._max_pending:
                 self._pending.popleft()
             self._pending.append(dict(row))
@@ -280,25 +321,30 @@ class FeedbackBatchSyncer:
                 should_wake = True
         if should_wake:
             self._wake_event.set()
+        return True
 
     def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
             self._wake_event.wait(timeout=self._flush_interval_s)
             self._wake_event.clear()
+            while not self._stop_event.is_set():
+                if self._min_interval_s > 0.0 and self._last_commit_mono > 0.0:
+                    remaining = self._min_interval_s - (time.monotonic() - self._last_commit_mono)
+                    if remaining > 0.0:
+                        if self._stop_event.wait(timeout=remaining):
+                            return
+                        continue
+                break
             if self._stop_event.is_set():
                 break
-            if self._min_interval_s > 0.0 and self._last_commit_mono > 0.0:
-                elapsed = time.monotonic() - self._last_commit_mono
-                remaining = self._min_interval_s - elapsed
-                if remaining > 0.0:
-                    if self._stop_event.wait(timeout=remaining):
-                        break
             self.flush_now(force=False)
 
     def flush_now(self, *, force: bool = True) -> tuple[bool, int]:
         """Upload all pending feedback records in one unique JSONL batch file."""
-        del force
         with self._flush_lock:
+            if not force and self._min_interval_s > 0.0 and self._last_commit_mono > 0.0:
+                if time.monotonic() - self._last_commit_mono < self._min_interval_s:
+                    return True, 0
             with self._queue_lock:
                 if not self._pending:
                     return True, 0
@@ -355,6 +401,8 @@ class FeedbackBatchSyncer:
 
     def close(self, timeout_s: float = 10.0) -> None:
         """Stop background worker, wait for any in-flight upload, and perform final flush."""
+        with self._queue_lock:
+            self._closed = True
         self._stop_event.set()
         self._wake_event.set()
         if self._worker is not None and self._worker.is_alive():

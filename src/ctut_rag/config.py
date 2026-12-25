@@ -94,12 +94,12 @@ class Settings(BaseSettings):
     def _validate_hf_dataset_repo(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        if not _HF_REPO_RE.match(value) or ".." in value.split("/"):
+        if not _HF_REPO_RE.match(value) or ".." in value:
             raise ValueError(
                 "hf_dataset_repo phải có định dạng 'owner/name' hợp lệ, không chứa '..'."
             )
         owner, repo = value.split("/", 1)
-        if owner in {".", ".."} or repo in {".", ".."} or ".." in value:
+        if owner in {".", ".."} or repo in {".", ".."}:
             raise ValueError("hf_dataset_repo không hợp lệ.")
         return value
 

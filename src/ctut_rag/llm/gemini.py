@@ -72,6 +72,7 @@ class GeminiClient:
             raise ValueError("max_retry_delay_s phải là số hữu hạn lớn hơn 0.")
         if temperature is not None and (
             isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
             or not math.isfinite(temperature)
             or not (0.0 <= float(temperature) <= 2.0)
         ):

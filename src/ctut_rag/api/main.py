@@ -504,6 +504,7 @@ def create_app(
                     repo_id=cfg.hf_dataset_repo,
                     token=cfg.hf_token,
                     prefix=cfg.hf_index_prefix,
+                    verify_private=False,
                 )
                 syncer = FeedbackBatchSyncer(
                     repo_id=cfg.hf_dataset_repo,
@@ -759,7 +760,7 @@ def create_app(
     @app_instance.post(
         "/chat",
         response_model=ChatResponse,
-        dependencies=[Depends(enforce_rate_limit), Depends(enforce_daily_chat_limit)],
+        dependencies=[Depends(enforce_rate_limit)],
     )
     def chat(
         payload: ChatRequest,
@@ -767,6 +768,7 @@ def create_app(
         rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
         store: Annotated[SessionStore, Depends(get_session_store)],
     ) -> ChatResponse:
+        enforce_daily_chat_limit(request)
         collector: StatsCollector = request.app.state.stats
         reused_sid, history = _resolve_session_history(store, payload.session_id)
         t0 = time.perf_counter()
@@ -801,7 +803,7 @@ def create_app(
 
     @app_instance.post(
         "/chat/stream",
-        dependencies=[Depends(enforce_rate_limit), Depends(enforce_daily_chat_limit)],
+        dependencies=[Depends(enforce_rate_limit)],
         response_model=None,
     )
     def chat_stream(
@@ -810,6 +812,7 @@ def create_app(
         rag_pipeline: Annotated[RagPipeline, Depends(get_pipeline)],
         store: Annotated[SessionStore, Depends(get_session_store)],
     ) -> StreamingResponse:
+        enforce_daily_chat_limit(request)
         collector: StatsCollector = request.app.state.stats
         reused_sid, history = _resolve_session_history(store, payload.session_id)
         runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
