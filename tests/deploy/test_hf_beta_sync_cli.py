@@ -154,3 +154,16 @@ def test_prepare_space_allowlist_skips_pycache_guards_overwrite_and_secrets(
     (repo / "src" / "pkg" / "leak.py").write_text('TOKEN = "hf_LeakAbc12345"\n', encoding="utf-8")
     with pytest.raises(RuntimeError, match="secret|bí mật"):
         hf_beta_sync.prepare_space(repo_root=repo, out_dir=out_dir, force=True)
+
+
+def test_prepare_space_succeeds_on_real_repo(tmp_path: Path) -> None:
+    out_dir = tmp_path / "real_space"
+    staged = hf_beta_sync.prepare_space(repo_root=Path.cwd(), out_dir=out_dir)
+    assert (staged / "Dockerfile").is_file()
+    assert (staged / "README.md").is_file()
+    assert (staged / "pyproject.toml").is_file()
+    assert (staged / "uv.lock").is_file()
+    assert (staged / "src" / "ctut_rag" / "api" / "main.py").is_file()
+    assert (staged / "rules" / "grading.yaml").is_file()
+    for forbidden in (".env", "HANDOFF.md", "data", "eval", "tests", ".git"):
+        assert not (staged / forbidden).exists()

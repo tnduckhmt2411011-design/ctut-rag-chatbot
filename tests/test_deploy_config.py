@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import yaml
@@ -15,10 +16,19 @@ def test_dockerfiles_and_compose_meet_task16_requirements() -> None:
 
     api_df_text = dockerfile.read_text(encoding="utf-8")
     assert "FROM python:3.12-slim" in api_df_text
-    assert "--workers" in api_df_text and '"1"' in api_df_text
+    assert re.search(r'--workers(?:"\s*,\s*"|\s+)1', api_df_text)
+    assert "HF_HOME" in api_df_text
+    assert "PORT=" in api_df_text
+    assert "ARG PRELOAD_HF_MODELS=0" in api_df_text
     assert "USER appuser" in api_df_text
     assert "chown -R appuser:appuser /app/data /home/appuser" in api_df_text
     assert "HEALTHCHECK" in api_df_text
+
+    hf_readme = Path("deploy/hf_space/README.md")
+    assert hf_readme.is_file(), "Thiếu deploy/hf_space/README.md"
+    hf_text = hf_readme.read_text(encoding="utf-8")
+    assert "sdk: docker" in hf_text
+    assert "app_port: 8000" in hf_text
 
     dockerignore_text = dockerignore.read_text(encoding="utf-8")
     assert "**/__pycache__" in dockerignore_text
@@ -42,6 +52,10 @@ def test_dockerfiles_and_compose_meet_task16_requirements() -> None:
     assert "hf_cache" in compose["volumes"]
     assert services["web"]["depends_on"]["api"]["condition"] == "service_healthy"
     assert {
+        "GEMINI_TEMPERATURE",
+        "RATE_LIMIT_RPM",
+        "DAILY_CHAT_LIMIT",
+        "TRUSTED_PROXY_HOPS",
         "OPENAI_COMPAT_URL",
         "OPENAI_COMPAT_API_KEY",
         "OPENAI_COMPAT_MODEL",
