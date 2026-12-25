@@ -27,6 +27,9 @@ ENV_KEYS = (
     "TORCH_THREADS",
     "LOG_CONSENT",
     "TRUST_PROXY",
+    "TRUSTED_PROXY_HOPS",
+    "RATE_LIMIT_RPM",
+    "DAILY_CHAT_LIMIT",
     "ADMIN_TOKEN",
     "CORS_ORIGINS",
 )
@@ -260,3 +263,38 @@ def test_gemini_temperature_defaults_override_and_validation(
 
     from_example = Settings(_env_file=Path(".env.example"))
     assert from_example.gemini_temperature == 0.0
+
+
+def test_quota_and_proxy_settings_defaults_override_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_settings_env(monkeypatch)
+    defaults = Settings(_env_file=None)
+    assert defaults.rate_limit_rpm == 20
+    assert defaults.daily_chat_limit == 400
+    assert defaults.trusted_proxy_hops == 0
+
+    monkeypatch.setenv("RATE_LIMIT_RPM", "45")
+    monkeypatch.setenv("DAILY_CHAT_LIMIT", "0")
+    monkeypatch.setenv("TRUSTED_PROXY_HOPS", "2")
+    overridden = Settings(_env_file=None)
+    assert overridden.rate_limit_rpm == 45
+    assert overridden.daily_chat_limit == 0
+    assert overridden.trusted_proxy_hops == 2
+
+    _clear_settings_env(monkeypatch)
+    for bad_kwargs in (
+        {"rate_limit_rpm": 0},
+        {"rate_limit_rpm": True},
+        {"daily_chat_limit": -1},
+        {"daily_chat_limit": False},
+        {"trusted_proxy_hops": -1},
+        {"trusted_proxy_hops": True},
+    ):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **bad_kwargs)  # type: ignore[arg-type]
+
+    from_example = Settings(_env_file=Path(".env.example"))
+    assert from_example.rate_limit_rpm == 20
+    assert from_example.daily_chat_limit == 400
+    assert from_example.trusted_proxy_hops == 0

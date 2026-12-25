@@ -46,6 +46,9 @@ services:
       TORCH_THREADS: ${TORCH_THREADS:-4}
       LOG_CONSENT: ${LOG_CONSENT:-false}
       TRUST_PROXY: ${TRUST_PROXY:-false}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-0}
+      RATE_LIMIT_RPM: ${RATE_LIMIT_RPM:-20}
+      DAILY_CHAT_LIMIT: ${DAILY_CHAT_LIMIT:-400}
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
     volumes:

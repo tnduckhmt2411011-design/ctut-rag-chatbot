@@ -9,6 +9,7 @@ import uuid
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from contextlib import ExitStack, asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from itertools import chain
 from pathlib import Path
 from typing import Annotated, Any
@@ -19,7 +20,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ctut_rag._validation import require_int
-from ctut_rag.api.feedback import FeedbackRequest, FeedbackResponse, save_feedback
+from ctut_rag.api.feedback import (
+    FeedbackRequest,
+    FeedbackResponse,
+    build_redacted_feedback_row,
+    save_feedback_row,
+)
 from ctut_rag.api.safe_logging import log_event, redact_for_log
 from ctut_rag.api.schemas import ChatRequest, ChatResponse, HealthResponse, SourceResponse
 from ctut_rag.api.session import SessionStore
@@ -48,11 +54,88 @@ logger = logging.getLogger(__name__)
 
 LLM_OVERLOAD_MESSAGE = "Hệ thống đang quá tải, vui lòng thử lại sau."
 RATE_LIMIT_MESSAGE = "Bạn đã gửi quá nhiều yêu cầu. Vui lòng thử lại sau một phút."
+DAILY_LIMIT_MESSAGE = (
+    "Hệ thống đã đạt giới hạn lượt hỏi đáp trong ngày. "
+    "Vui lòng quay lại vào ngày mai hoặc dùng công cụ Tính GPA & Học bổng."
+)
 FEEDBACK_ERROR_MESSAGE = "Không thể lưu phản hồi lúc này."
 
 
 class RateLimitExceededError(Exception):
     """Raised when a client IP exceeds the sliding-window request limit."""
+
+
+class DailyLimitExceededError(Exception):
+    """Raised when the global daily chat quota is exhausted."""
+
+    def __init__(self, detail: str, retry_after_s: int) -> None:
+        super().__init__(detail)
+        self.detail = detail
+        self.retry_after_s = max(1, int(retry_after_s))
+
+
+class DailyChatLimiter:
+    """Thread-safe global daily chat quota counter resetting at midnight UTC+offset."""
+
+    def __init__(
+        self,
+        max_requests: int = 400,
+        *,
+        tz_offset_hours: int = 7,
+        now_fn: Callable[[], datetime] | None = None,
+    ) -> None:
+        if isinstance(max_requests, bool) or not isinstance(max_requests, int) or max_requests < 0:
+            raise ValueError("max_requests phải là số nguyên >= 0.")
+        self.max_requests = max_requests
+        self._tz = timezone(timedelta(hours=tz_offset_hours))
+        self._now_fn = now_fn
+        self._lock = threading.Lock()
+        self._date_str: str = self._current_local_now().date().isoformat()
+        self._used: int = 0
+
+    def _current_local_now(self) -> datetime:
+        if self._now_fn is not None:
+            raw = self._now_fn()
+            if raw.tzinfo is None:
+                return raw.replace(tzinfo=self._tz)
+            return raw.astimezone(self._tz)
+        return datetime.now(self._tz)
+
+    def _rollover_locked(self, now_local: datetime) -> None:
+        today_str = now_local.date().isoformat()
+        if today_str != self._date_str:
+            self._date_str = today_str
+            self._used = 0
+
+    def allow(self) -> tuple[bool, int]:
+        """Consume one daily chat slot or return ``(False, retry_after_s)``."""
+        if self.max_requests == 0:
+            return True, 0
+        with self._lock:
+            now_local = self._current_local_now()
+            self._rollover_locked(now_local)
+            if self._used >= self.max_requests:
+                next_midnight = datetime(
+                    now_local.year,
+                    now_local.month,
+                    now_local.day,
+                    tzinfo=self._tz,
+                ) + timedelta(days=1)
+                retry_after_s = max(1, math.ceil((next_midnight - now_local).total_seconds()))
+                return False, retry_after_s
+            self._used += 1
+            return True, 0
+
+    def snapshot(self) -> dict[str, int | str]:
+        """Return content-free daily usage counters, rolling over when day changes."""
+        with self._lock:
+            now_local = self._current_local_now()
+            self._rollover_locked(now_local)
+            return {
+                "daily_chat_used": self._used,
+                "daily_chat_limit": self.max_requests,
+                "daily_chat_date": self._date_str,
+            }
 
 
 class RateLimiter:
@@ -108,20 +191,32 @@ class RateLimiter:
             return True
 
 
-def _resolve_client_ip(request: Request, *, trust_proxy: bool) -> str:
-    """Extract validated client IP, reading X-Forwarded-For ONLY when edge proxy is trusted."""
+def _resolve_client_ip(
+    request: Request,
+    *,
+    trust_proxy: bool,
+    trusted_proxy_hops: int = 0,
+) -> str:
+    """Extract validated client IP, folding all X-Forwarded-For headers when proxy is trusted."""
     if trust_proxy:
-        # Edge proxy must overwrite/strip spoofed X-Forwarded-For before forwarding.
-        forwarded = request.headers.get("x-forwarded-for")
+        # Fold all X-Forwarded-For header occurrences per RFC 9110 §5.3 so duplicate headers
+        # cannot hide the proxy-appended client IP behind a spoofed leftmost entry.
+        raw_values = request.headers.getlist("x-forwarded-for")
+        forwarded = ",".join(raw_values)
         if forwarded:
+            valid_ips: list[str] = []
             for token in forwarded.split(","):
                 candidate = token.strip()
                 if not candidate:
                     continue
                 try:
-                    return str(ipaddress.ip_address(candidate))
+                    valid_ips.append(str(ipaddress.ip_address(candidate)))
                 except ValueError:
                     continue
+            if valid_ips:
+                if trusted_proxy_hops >= 1 and len(valid_ips) >= trusted_proxy_hops:
+                    return valid_ips[-trusted_proxy_hops]
+                return valid_ips[0]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
@@ -149,9 +244,49 @@ def enforce_rate_limit(request: Request) -> None:
     if limiter is None:
         return
     trust_proxy = bool(getattr(request.app.state, "trust_proxy", False))
-    client_ip = _resolve_client_ip(request, trust_proxy=trust_proxy)
+    trusted_proxy_hops = int(getattr(request.app.state, "trusted_proxy_hops", 0))
+    client_ip = _resolve_client_ip(
+        request,
+        trust_proxy=trust_proxy,
+        trusted_proxy_hops=trusted_proxy_hops,
+    )
     if not limiter.allow(client_ip):
         raise RateLimitExceededError(RATE_LIMIT_MESSAGE)
+
+
+def enforce_daily_chat_limit(request: Request) -> None:
+    """FastAPI dependency enforcing the global daily chat cap AFTER per-IP throttling."""
+    daily_limiter: DailyChatLimiter | None = getattr(
+        request.app.state, "daily_chat_limiter", None
+    )
+    if daily_limiter is None:
+        return
+    allowed, retry_after_s = daily_limiter.allow()
+    if not allowed:
+        raise DailyLimitExceededError(DAILY_LIMIT_MESSAGE, retry_after_s=retry_after_s)
+
+
+def _verify_admin_token(
+    request: Request,
+    x_admin_token: str | None,
+    fallback_settings: Settings,
+) -> bool:
+    runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", fallback_settings)
+    expected = runtime_cfg.admin_token
+    return bool(
+        isinstance(expected, str)
+        and expected
+        and x_admin_token
+        and hmac.compare_digest(x_admin_token.encode("utf-8"), expected.encode("utf-8"))
+    )
+
+
+def _unauthorized_admin_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Không có quyền truy cập."},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _resolve_session_history(
@@ -273,7 +408,9 @@ def create_app(
     rules: GradingRules | None = None,
     *,
     rate_limiter: RateLimiter | None = None,
+    daily_chat_limiter: DailyChatLimiter | None = None,
     trust_proxy: bool | None = None,
+    trusted_proxy_hops: int | None = None,
     log_path: Path | None = None,
     feedback_path: Path | None = None,
     cors_origins: Sequence[str] | None = None,
@@ -297,6 +434,13 @@ def create_app(
         if trust_proxy is not None
         else (bool(settings.trust_proxy) if settings is not None else False)
     )
+    resolved_trusted_proxy_hops = (
+        trusted_proxy_hops
+        if trusted_proxy_hops is not None
+        else (int(settings.trusted_proxy_hops) if settings is not None else 0)
+    )
+    resolved_rpm = int(settings.rate_limit_rpm) if settings is not None else 20
+    resolved_daily_limit = int(settings.daily_chat_limit) if settings is not None else 400
     if cors_origins is not None:
         resolved_cors_origins = [o.strip().rstrip("/") for o in cors_origins if o.strip()]
     elif settings is not None:
@@ -322,6 +466,20 @@ def create_app(
         app_instance.state.trust_proxy = (
             trust_proxy if trust_proxy is not None else bool(cfg.trust_proxy)
         )
+        app_instance.state.trusted_proxy_hops = (
+            trusted_proxy_hops
+            if trusted_proxy_hops is not None
+            else int(cfg.trusted_proxy_hops)
+        )
+        if rate_limiter is None:
+            app_instance.state.rate_limiter = RateLimiter(
+                max_requests=int(cfg.rate_limit_rpm),
+                window_seconds=60.0,
+            )
+        if daily_chat_limiter is None:
+            app_instance.state.daily_chat_limiter = DailyChatLimiter(
+                max_requests=int(cfg.daily_chat_limit),
+            )
         with ExitStack() as stack:
             llm = make_client(cfg)
             close_fn = getattr(llm, "close", None)
@@ -414,12 +572,19 @@ def create_app(
     app_instance.state.rate_limiter = (
         rate_limiter
         if rate_limiter is not None
-        else RateLimiter(max_requests=20, window_seconds=60.0)
+        else RateLimiter(max_requests=resolved_rpm, window_seconds=60.0)
+    )
+    app_instance.state.daily_chat_limiter = (
+        daily_chat_limiter
+        if daily_chat_limiter is not None
+        else DailyChatLimiter(max_requests=resolved_daily_limit)
     )
     app_instance.state.trust_proxy = resolved_trust_proxy
+    app_instance.state.trusted_proxy_hops = resolved_trusted_proxy_hops
     app_instance.state.runtime_settings = active_settings
     app_instance.state.log_path = log_path
     app_instance.state.feedback_path = feedback_path
+    app_instance.state.feedback_syncer = None
     app_instance.state.vector_store = vector_store
     app_instance.state.stats = (
         stats_collector if stats_collector is not None else StatsCollector()
@@ -437,6 +602,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Content-Type", "X-Admin-Token"],
+        expose_headers=["Retry-After"],
     )
     app_instance.include_router(tools_router, dependencies=[Depends(enforce_rate_limit)])
 
@@ -444,6 +610,15 @@ def create_app(
     async def handle_rate_limit(request: Request, exc: RateLimitExceededError) -> JSONResponse:
         del request, exc
         return JSONResponse(status_code=429, content={"detail": RATE_LIMIT_MESSAGE})
+
+    @app_instance.exception_handler(DailyLimitExceededError)
+    async def handle_daily_limit(request: Request, exc: DailyLimitExceededError) -> JSONResponse:
+        del request
+        return JSONResponse(
+            status_code=429,
+            content={"detail": exc.detail},
+            headers={"Retry-After": str(exc.retry_after_s)},
+        )
 
     @app_instance.exception_handler(LLMError)
     async def handle_llm_error(request: Request, exc: LLMError) -> JSONResponse:
@@ -469,6 +644,10 @@ def create_app(
         ]
         return JSONResponse(status_code=422, content={"detail": safe_errors})
 
+    @app_instance.get("/")
+    def root() -> dict[str, str]:
+        return {"status": "ok", "service": "ctut-rag-api"}
+
     @app_instance.get("/health", response_model=HealthResponse)
     def health(request: Request) -> HealthResponse:
         return HealthResponse(status="ok", index_chunks=_resolve_index_chunks(request))
@@ -478,19 +657,8 @@ def create_app(
         request: Request,
         x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
     ) -> JSONResponse:
-        runtime_cfg: Settings = getattr(request.app.state, "runtime_settings", active_settings)
-        expected = runtime_cfg.admin_token
-        if (
-            not isinstance(expected, str)
-            or not expected
-            or not x_admin_token
-            or not hmac.compare_digest(x_admin_token.encode("utf-8"), expected.encode("utf-8"))
-        ):
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Không có quyền truy cập."},
-                headers={"Cache-Control": "no-store"},
-            )
+        if not _verify_admin_token(request, x_admin_token, active_settings):
+            return _unauthorized_admin_response()
         collector: StatsCollector = request.app.state.stats
         return JSONResponse(
             status_code=200,
@@ -498,10 +666,68 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app_instance.get("/admin/status")
+    def admin_status(
+        request: Request,
+        x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
+    ) -> JSONResponse:
+        if not _verify_admin_token(request, x_admin_token, active_settings):
+            return _unauthorized_admin_response()
+        daily_limiter: DailyChatLimiter = request.app.state.daily_chat_limiter
+        daily_info = daily_limiter.snapshot()
+        syncer = getattr(request.app.state, "feedback_syncer", None)
+        if syncer is not None:
+            sync_info = syncer.status()
+        else:
+            sync_info = {
+                "feedback_sync_enabled": False,
+                "feedback_pending_count": 0,
+                "feedback_flushed_total": 0,
+                "feedback_last_flush_utc": None,
+                "feedback_last_error": None,
+            }
+        return JSONResponse(
+            status_code=200,
+            content={**daily_info, **sync_info},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app_instance.post("/admin/flush-feedback")
+    def admin_flush_feedback(
+        request: Request,
+        x_admin_token: Annotated[str | None, Header(alias="X-Admin-Token")] = None,
+    ) -> JSONResponse:
+        if not _verify_admin_token(request, x_admin_token, active_settings):
+            return _unauthorized_admin_response()
+        syncer = getattr(request.app.state, "feedback_syncer", None)
+        if syncer is None:
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "enabled": False,
+                    "flushed_count": 0,
+                    "pending_count": 0,
+                    "last_error": None,
+                },
+                headers={"Cache-Control": "no-store"},
+            )
+        ok, flushed_count = syncer.flush_now(force=True)
+        info = syncer.status()
+        return JSONResponse(
+            status_code=200 if ok else 503,
+            content={
+                "enabled": True,
+                "flushed_count": flushed_count,
+                "pending_count": info["feedback_pending_count"],
+                "last_error": info["feedback_last_error"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app_instance.post(
         "/chat",
         response_model=ChatResponse,
-        dependencies=[Depends(enforce_rate_limit)],
+        dependencies=[Depends(enforce_rate_limit), Depends(enforce_daily_chat_limit)],
     )
     def chat(
         payload: ChatRequest,
@@ -543,7 +769,7 @@ def create_app(
 
     @app_instance.post(
         "/chat/stream",
-        dependencies=[Depends(enforce_rate_limit)],
+        dependencies=[Depends(enforce_rate_limit), Depends(enforce_daily_chat_limit)],
         response_model=None,
     )
     def chat_stream(
@@ -612,7 +838,7 @@ def create_app(
         return StreamingResponse(
             _event_generator(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
 
     @app_instance.post(
@@ -625,10 +851,17 @@ def create_app(
         request: Request,
     ) -> FeedbackResponse | JSONResponse:
         fb_path: Path | None = getattr(request.app.state, "feedback_path", None)
-        try:
-            recorded = save_feedback(payload, feedback_path=fb_path)
-        except OSError:
-            return JSONResponse(status_code=503, content={"detail": FEEDBACK_ERROR_MESSAGE})
+        recorded = False
+        if payload.consent is True:
+            row = build_redacted_feedback_row(payload)
+            try:
+                save_feedback_row(row, feedback_path=fb_path)
+            except OSError:
+                return JSONResponse(status_code=503, content={"detail": FEEDBACK_ERROR_MESSAGE})
+            recorded = True
+            syncer = getattr(request.app.state, "feedback_syncer", None)
+            if syncer is not None:
+                syncer.enqueue(row)
         collector: StatsCollector = request.app.state.stats
         collector.record_feedback(payload.rating)
         return FeedbackResponse(recorded=recorded, message_id=payload.message_id)

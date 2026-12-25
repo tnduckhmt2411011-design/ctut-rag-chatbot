@@ -3,7 +3,7 @@ import re
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -61,6 +61,31 @@ class FeedbackResponse(BaseModel):
     message_id: str
 
 
+def build_redacted_feedback_row(payload: FeedbackRequest) -> dict[str, Any]:
+    """Build a privacy-redacted feedback record without mutating disk or external state."""
+    return {
+        "timestamp_utc": datetime.now(UTC).isoformat(),
+        "message_id": payload.message_id,
+        "rating": payload.rating,
+        "comment": redact_for_log(payload.comment) if payload.comment else None,
+    }
+
+
+def save_feedback_row(
+    row: dict[str, Any],
+    *,
+    feedback_path: Path | None = None,
+) -> None:
+    """Append a pre-redacted feedback row atomically under the local file lock."""
+    target = Path(feedback_path) if feedback_path is not None else DEFAULT_FEEDBACK_PATH
+    line = json.dumps(row, ensure_ascii=False)
+    with _FEEDBACK_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(line + "\n")
+            handle.flush()
+
+
 def save_feedback(
     payload: FeedbackRequest,
     *,
@@ -70,17 +95,5 @@ def save_feedback(
     if payload.consent is not True:
         return False
 
-    target = Path(feedback_path) if feedback_path is not None else DEFAULT_FEEDBACK_PATH
-    row = {
-        "timestamp_utc": datetime.now(UTC).isoformat(),
-        "message_id": payload.message_id,
-        "rating": payload.rating,
-        "comment": redact_for_log(payload.comment) if payload.comment else None,
-    }
-    line = json.dumps(row, ensure_ascii=False)
-    with _FEEDBACK_LOCK:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(line + "\n")
-            handle.flush()
+    save_feedback_row(build_redacted_feedback_row(payload), feedback_path=feedback_path)
     return True

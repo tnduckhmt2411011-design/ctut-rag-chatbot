@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     torch_threads: int = Field(default=4, ge=1)
     log_consent: bool = False
     trust_proxy: bool = False
+    trusted_proxy_hops: int = Field(default=0, ge=0)
+    rate_limit_rpm: int = Field(default=20, ge=1)
+    daily_chat_limit: int = Field(default=400, ge=0)
     admin_token: str | None = None
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
 
@@ -78,6 +81,9 @@ class Settings(BaseSettings):
         "openai_compat_temperature",
         "openai_compat_max_tokens",
         "openai_compat_timeout",
+        "trusted_proxy_hops",
+        "rate_limit_rpm",
+        "daily_chat_limit",
         mode="before",
     )
     @classmethod
