@@ -32,6 +32,11 @@ from ctut_rag.api.session import SessionStore
 from ctut_rag.api.stats import StatsCollector, StatsResponse
 from ctut_rag.api.tools_router import router as tools_router
 from ctut_rag.config import Settings
+from ctut_rag.deploy.hf_storage import (
+    FeedbackBatchSyncer,
+    bootstrap_index_from_hf,
+    ensure_private_dataset,
+)
 from ctut_rag.generation.guardrails import PROMPT_INJECTION_REPLY
 from ctut_rag.generation.pipeline import DenseRetriever, RagPipeline, Retriever
 from ctut_rag.generation.rewrite import load_abbreviations
@@ -374,7 +379,7 @@ def _log_llm_error(
     settings: Settings | None = None,
 ) -> None:
     secrets: tuple[str | None, ...] = (
-        (settings.gemini_api_key, settings.openai_compat_api_key)
+        (settings.gemini_api_key, settings.openai_compat_api_key, settings.hf_token)
         if settings is not None
         else ()
     )
@@ -413,6 +418,7 @@ def create_app(
     trusted_proxy_hops: int | None = None,
     log_path: Path | None = None,
     feedback_path: Path | None = None,
+    feedback_syncer: FeedbackBatchSyncer | None = None,
     cors_origins: Sequence[str] | None = None,
     vector_store: VectorStore | None = None,
     stats_collector: StatsCollector | None = None,
@@ -425,6 +431,8 @@ def create_app(
             _env_file=None,
             gemini_api_key=None,
             openai_compat_api_key=None,
+            hf_token=None,
+            hf_dataset_repo=None,
             log_consent=False,
             trust_proxy=False,
         )
@@ -481,12 +489,32 @@ def create_app(
                 max_requests=int(cfg.daily_chat_limit),
             )
         with ExitStack() as stack:
+            if cfg.hf_dataset_repo and not cfg.hf_token:
+                raise ValueError("Thiếu HF_TOKEN khi cấu hình HF_DATASET_REPO.")
             llm = make_client(cfg)
             close_fn = getattr(llm, "close", None)
             if callable(close_fn):
                 stack.callback(close_fn)
             abbreviations = load_abbreviations()
             active_rules = rules if rules is not None else load_rules()
+            if cfg.hf_dataset_repo and cfg.hf_token and feedback_syncer is None:
+                ensure_private_dataset(cfg.hf_dataset_repo, token=cfg.hf_token)
+                bootstrap_index_from_hf(
+                    cfg.index_dir,
+                    repo_id=cfg.hf_dataset_repo,
+                    token=cfg.hf_token,
+                    prefix=cfg.hf_index_prefix,
+                )
+                syncer = FeedbackBatchSyncer(
+                    repo_id=cfg.hf_dataset_repo,
+                    token=cfg.hf_token,
+                    prefix=cfg.hf_feedback_prefix,
+                    flush_interval_s=cfg.feedback_flush_interval_s,
+                    batch_size=cfg.feedback_flush_batch_size,
+                )
+                app_instance.state.feedback_syncer = syncer
+                stack.callback(syncer.close)
+                stack.callback(lambda: setattr(app_instance.state, "feedback_syncer", None))
             embedder = stack.enter_context(
                 Embedder(
                     model_name=cfg.embed_model,
@@ -543,6 +571,10 @@ def create_app(
                         f"({max_rrf:.6f}) khi tắt reranker (RERANK_MODEL=none); "
                         f"hãy đặt MIN_SCORE=0.0 (hoặc <= {safe_max:.4f}) hay bật RERANK_MODEL."
                     )
+            if cfg.warmup_models_on_startup:
+                embedder.warmup()
+                if reranker is not None:
+                    reranker.warmup()
             app_instance.state.rules = active_rules
             app_instance.state.pipeline = RagPipeline(
                 retriever=retriever,
@@ -584,7 +616,7 @@ def create_app(
     app_instance.state.runtime_settings = active_settings
     app_instance.state.log_path = log_path
     app_instance.state.feedback_path = feedback_path
-    app_instance.state.feedback_syncer = None
+    app_instance.state.feedback_syncer = feedback_syncer
     app_instance.state.vector_store = vector_store
     app_instance.state.stats = (
         stats_collector if stats_collector is not None else StatsCollector()

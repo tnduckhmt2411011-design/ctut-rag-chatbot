@@ -30,6 +30,13 @@ ENV_KEYS = (
     "TRUSTED_PROXY_HOPS",
     "RATE_LIMIT_RPM",
     "DAILY_CHAT_LIMIT",
+    "HF_TOKEN",
+    "HF_DATASET_REPO",
+    "HF_INDEX_PREFIX",
+    "HF_FEEDBACK_PREFIX",
+    "FEEDBACK_FLUSH_INTERVAL_S",
+    "FEEDBACK_FLUSH_BATCH_SIZE",
+    "WARMUP_MODELS_ON_STARTUP",
     "ADMIN_TOKEN",
     "CORS_ORIGINS",
 )
@@ -298,3 +305,55 @@ def test_quota_and_proxy_settings_defaults_override_and_validation(
     assert from_example.rate_limit_rpm == 20
     assert from_example.daily_chat_limit == 400
     assert from_example.trusted_proxy_hops == 0
+
+
+def test_hf_storage_settings_defaults_override_and_validation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_settings_env(monkeypatch)
+    defaults = Settings(_env_file=None)
+    assert defaults.hf_token is None
+    assert defaults.hf_dataset_repo is None
+    assert defaults.hf_index_prefix == "index"
+    assert defaults.hf_feedback_prefix == "feedback"
+    assert defaults.feedback_flush_interval_s == 30.0
+    assert defaults.feedback_flush_batch_size == 10
+    assert defaults.warmup_models_on_startup is False
+
+    monkeypatch.setenv("HF_TOKEN", "hf_testtoken123")
+    monkeypatch.setenv("HF_DATASET_REPO", "ctut-user/ctut-rag-beta-data")
+    monkeypatch.setenv("HF_INDEX_PREFIX", "/v1/index/")
+    monkeypatch.setenv("HF_FEEDBACK_PREFIX", "beta/feedback")
+    monkeypatch.setenv("FEEDBACK_FLUSH_INTERVAL_S", "45.5")
+    monkeypatch.setenv("FEEDBACK_FLUSH_BATCH_SIZE", "5")
+    monkeypatch.setenv("WARMUP_MODELS_ON_STARTUP", "true")
+    overridden = Settings(_env_file=None)
+    assert overridden.hf_token == "hf_testtoken123"
+    assert overridden.hf_dataset_repo == "ctut-user/ctut-rag-beta-data"
+    assert overridden.hf_index_prefix == "v1/index"
+    assert overridden.hf_feedback_prefix == "beta/feedback"
+    assert overridden.feedback_flush_interval_s == 45.5
+    assert overridden.feedback_flush_batch_size == 5
+    assert overridden.warmup_models_on_startup is True
+
+    _clear_settings_env(monkeypatch)
+    for bad_kwargs in (
+        {"hf_dataset_repo": "only-one-segment"},
+        {"hf_dataset_repo": "a/b/c"},
+        {"hf_dataset_repo": "owner/../evil"},
+        {"hf_dataset_repo": "owner/repo?token=x"},
+        {"hf_index_prefix": "../escape"},
+        {"hf_index_prefix": "a/../b"},
+        {"hf_index_prefix": "///"},
+        {"hf_feedback_prefix": "bad prefix"},
+        {"feedback_flush_interval_s": 0.0},
+        {"feedback_flush_interval_s": True},
+        {"feedback_flush_batch_size": 0},
+        {"feedback_flush_batch_size": False},
+    ):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, **bad_kwargs)  # type: ignore[arg-type]
+
+    cfg_blank = Settings(_env_file=None, hf_token="   ", hf_dataset_repo="  ")
+    assert cfg_blank.hf_token is None
+    assert cfg_blank.hf_dataset_repo is None
