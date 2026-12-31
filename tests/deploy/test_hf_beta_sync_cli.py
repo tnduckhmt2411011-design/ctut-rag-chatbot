@@ -200,3 +200,39 @@ def test_prepare_space_succeeds_on_real_repo(tmp_path: Path) -> None:
     assert (staged / "rules" / "grading.yaml").is_file()
     for forbidden in (".env", "HANDOFF.md", "data", "eval", "tests", ".git"):
         assert not (staged / forbidden).exists()
+
+
+def test_prepare_space_gradio_sdk_and_cli_validation(tmp_path: Path) -> None:
+    out_dir = tmp_path / "real_gradio_space"
+    staged = hf_beta_sync.prepare_space(repo_root=Path.cwd(), out_dir=out_dir, sdk="gradio")
+    assert (staged / "README.md").is_file()
+    assert "sdk: gradio" in (staged / "README.md").read_text(encoding="utf-8")
+    assert (staged / "app.py").is_file()
+    assert (staged / "requirements.txt").is_file()
+    assert (staged / "src" / "ctut_rag" / "api" / "main.py").is_file()
+    assert (staged / "rules" / "grading.yaml").is_file()
+    for excluded in (
+        "Dockerfile",
+        "pyproject.toml",
+        "uv.lock",
+        ".dockerignore",
+        ".env",
+        "HANDOFF.md",
+        "data",
+        "eval",
+        "tests",
+        ".git",
+    ):
+        assert not (staged / excluded).exists()
+
+    with pytest.raises(ValueError, match="sdk"):
+        hf_beta_sync.prepare_space(repo_root=Path.cwd(), out_dir=tmp_path / "bad_sdk", sdk="static")
+
+    parser = hf_beta_sync.build_parser()
+    assert parser.parse_args(["prepare-space", "--out-dir", str(out_dir)]).sdk == "docker"
+    assert (
+        parser.parse_args(["prepare-space", "--out-dir", str(out_dir), "--sdk", "gradio"]).sdk
+        == "gradio"
+    )
+    with pytest.raises(SystemExit):
+        parser.parse_args(["prepare-space", "--out-dir", str(out_dir), "--sdk", "static"])

@@ -98,3 +98,57 @@ def test_ci_workflow_is_valid_yaml_and_runs_required_offline_checks() -> None:
     assert "docker compose config -q" in docker_steps
     assert "docker build -t ctut-rag-api:ci ." in docker_steps
     assert "docker build -t ctut-rag-web:ci ./web" in docker_steps
+
+
+def test_gradio_zerogpu_space_config_matches_hf_requirements() -> None:
+    base = Path("deploy/hf_space_gradio")
+    readme = base / "README.md"
+    app_py = base / "app.py"
+    req_txt = base / "requirements.txt"
+
+    for path in (readme, app_py, req_txt):
+        assert path.is_file(), f"Thiếu file Gradio Space: {path}"
+
+    raw_readme = readme.read_text(encoding="utf-8")
+    parts = raw_readme.split("---", 2)
+    assert len(parts) >= 3
+    meta = yaml.safe_load(parts[1])
+    assert meta["sdk"] == "gradio"
+    assert meta["sdk_version"] == "6.34.0"
+    assert isinstance(meta["python_version"], str) and meta["python_version"] == "3.12"
+    assert meta["app_file"] == "app.py"
+    assert meta["pinned"] is False
+    assert "app_port" not in meta
+
+    req_lines = [
+        line.strip()
+        for line in req_txt.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    pkg_names: dict[str, str] = {}
+    for line in req_lines:
+        name = re.split(r"[<>=!~;\[\s]", line, maxsplit=1)[0].strip().lower()
+        pkg_names[name] = line
+
+    for forbidden in ("torch", "torchvision", "torchaudio", "gradio", "spaces"):
+        assert forbidden not in pkg_names, f"Không được ghim gói xung đột ZeroGPU: {forbidden}"
+
+    for required in (
+        "fastapi",
+        "httpx",
+        "huggingface-hub",
+        "pydantic",
+        "pydantic-settings",
+        "pyyaml",
+        "qdrant-client",
+        "rank-bm25",
+        "sentence-transformers",
+        "underthesea",
+        "uvicorn",
+    ):
+        assert required in pkg_names, f"Thiếu gói runtime: {required}"
+    assert "underthesea>=9.0" in pkg_names["underthesea"]
+
+    app_text = app_py.read_text(encoding="utf-8")
+    assert "import spaces" in app_text
+    assert "@spaces.GPU" in app_text

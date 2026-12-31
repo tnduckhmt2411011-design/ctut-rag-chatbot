@@ -7,11 +7,14 @@ Tài liệu này hướng dẫn từng bước triển khai **Chatbot RAG CTUT (
 ```mermaid
 flowchart LR
     U["Sinh viên CTUT (Zalo/FB Browser)"] -->|"HTTPS"| V["Vercel Free — web/ (Next.js 15)"]
-    V -->|"HTTPS SSE (/chat/stream) & REST"| S["HF Space Public — Docker SDK (:8000, 16 GB RAM)"]
+    V -->|"HTTPS SSE (/chat/stream) & REST"| S["HF Space Public — Gradio 6.34.0 / ZeroGPU Free (:7860)"]
     S -->|"GEMINI_TEMPERATURE=0.0"| G["Gemini API (gemini-3.5-flash-lite)"]
     S <-->|"HF_TOKEN (Private Dataset)"| D["Private HF Dataset (index/ + feedback/)"]
     U -.->|"Tùy chọn khảo sát"| F["Google / Microsoft Form (1–5 sao + câu hỏi)"]
 ```
+
+> [!NOTE]
+> Từ `12/2026`, trên tài khoản HF Free (đã kiểm chứng trên `duc16`), **Docker Spaces** và **CPU basic** yêu cầu billing/PRO. Do đó đường triển khai **0đ / 0 thẻ** sử dụng **Gradio `6.34.0` + ZeroGPU Free** (`deploy/hf_space_gradio/app.py`, bọc FastAPI + gắn trang trạng thái nhỏ ở `/gradio`). Đường **Docker SDK** (`Dockerfile`) vẫn được giữ nguyên nếu sau này dùng VPS / Oracle Cloud hoặc nâng HF PRO.
 
 - **Quyền riêng tư (Cách A):** `LOG_CONSENT=false` mặc định, giao diện chat khóa `consent: false` (server **không** lưu câu hỏi chat). Chỉ những góp ý 👍/👎 mà sinh viên chủ động tích đồng ý mới được lọc PII và đồng bộ gom lô lên **Private HF Dataset**.
 - **Giới hạn truy cập (Hướng 1):** Mở link trực tiếp (không cần mã mời), bảo vệ 2 tầng: `RATE_LIMIT_RPM=20` (mỗi IP/phút) **+** `DAILY_CHAT_LIMIT=400` (tổng lượt `/chat` và `/chat/stream` mỗi ngày theo `UTC+7`; biểu mẫu `/tools/*` không bị chặn bởi trần ngày).
@@ -47,18 +50,21 @@ Lệnh này tự động:
 
 ---
 
-## Bước 3 — Chuẩn bị & Deploy Backend lên Hugging Face Spaces Free (Docker SDK)
+## Bước 3 — Chuẩn bị & Deploy Backend lên Hugging Face Spaces Free (`Gradio 6.34.0` + `ZeroGPU Free`)
 
-1. Tạo thư mục staging sạch **nằm ngoài repo** (script sẽ tự bỏ `__pycache__`/`*.pyc`, chặn tệp cấm và quét secret):
+1. Tạo thư mục staging sạch **nằm ngoài repo** (script tự bỏ `__pycache__`/`*.pyc`, chặn tệp cấm và quét secret bằng raw bytes):
    ```powershell
    $env:PYTHONUTF8="1"
-   uv run --no-sync python scripts/hf_beta_sync.py prepare-space --out-dir "$env:TEMP\ctut-rag-space" --force
+   uv run --no-sync python scripts/hf_beta_sync.py prepare-space --sdk gradio --out-dir "$env:TEMP\ctut-rag-space-gradio" --force
    ```
+   *(Cảnh báo: **KHÔNG** bao giờ trỏ `--out-dir ... --force` vào thư mục clone Git của Space vì `--force` sẽ xóa sạch cả thư mục `.git/`. Nếu dùng đường Docker SDK cho PRO/VPS, bỏ `--sdk gradio` để dùng mặc định `--sdk docker`.)*
 2. Trên Hugging Face → **Create new Space**:
-   - **Space SDK:** `Docker` (`Blank`)
-   - **Hardware:** `CPU basic · 2 vCPU · 16 GB RAM · Free`
+   - **Space SDK:** `Gradio` (`Blank`, `sdk_version: 6.34.0`, `python_version: "3.12"`)
+   - **Hardware:** `ZeroGPU` (`Free`)
    - **Visibility:** `Public` *(gói Free cho phép HTTPS `*.hf.space` gọi từ Vercel; toàn bộ dữ liệu và bí mật được tách ra Private Dataset + Space Secrets)*.
-3. Upload toàn bộ nội dung thư mục `"$env:TEMP\ctut-rag-space"` vào repo Git của Space (đảm bảo giữ nguyên `README.md` có `sdk: docker` và `app_port: 8000`).
+3. Upload toàn bộ nội dung trong `"$env:TEMP\ctut-rag-space-gradio"` (`README.md`, `app.py`, `requirements.txt`, `src/`, `rules/`) vào repo của Space (`duc16/ctut-rag-api`).
+   - **Quy tắc ZeroGPU:** `requirements.txt` cố ý **không** ghim `torch`, `torchvision`, `torchaudio`, `gradio` hay `spaces` để không xung đột với PyTorch CUDA cài sẵn trên ZeroGPU. Cả `Embedder` và `CrossEncoderReranker` đều khóa `device="cpu"` nên lưu lượng API thường không tiêu tốn quota ZeroGPU (`app.py` chỉ gắn 1 nút probe thủ công `@spaces.GPU` ở `/gradio` để thỏa kiểm tra khởi động).
+   - **Cổng & đường dẫn:** `app.py` chạy `uvicorn` ở cổng `7860` (`GRADIO_SERVER_PORT` → `PORT` → `7860`); `/` trả JSON `200` (readiness probe), `/gradio` hiển thị trang trạng thái.
 4. Cấu hình **Settings → Variables and secrets**:
 
    **Secrets (bắt buộc ẩn):**
@@ -66,7 +72,7 @@ Lệnh này tự động:
    |---|---|
    | `GEMINI_API_KEY` | Khóa Gemini API |
    | `HF_TOKEN` | Fine-grained token từ Bước 1 |
-   | `HF_DATASET_REPO` | `<hf-username>/ctut-rag-beta-data` *(đặt vào **Secrets** để ẩn luôn tên dataset)* |
+   | `HF_DATASET_REPO` | `duc16/ctut-rag-beta-data` *(đặt vào **Secrets** để ẩn luôn tên dataset)* |
    | `ADMIN_TOKEN` | Chuỗi ngẫu nhiên mạnh (`>= 32` ký tự) |
 
    **Variables (cấu hình vận hành):**
@@ -74,9 +80,9 @@ Lệnh này tự động:
    |---|---|---|
    | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Tránh alias động `-latest` |
    | `GEMINI_TEMPERATURE` | `0.0` | Giảm dao động sampling |
-   | `QDRANT_URL` | `:memory:` | Tránh chậm overlayfs & lỗi `.lock` (`~40 MB` trong `16 GB` RAM) |
-   | `TORCH_THREADS` | `2` | Khớp `2 vCPU` của Space Free |
-   | `WARMUP_MODELS_ON_STARTUP` | `true` | Tải `e5-small` + `mmarco-mMiniLMv2` ngay lúc khởi động |
+   | `QDRANT_URL` | `:memory:` | Tránh chậm overlayfs & lỗi `.lock` (`~40 MB` RAM) |
+   | `TORCH_THREADS` | `2` | Tránh oversubscription CPU |
+   | `WARMUP_MODELS_ON_STARTUP` | `true` | Đặt `false` nếu cold start (`~71 MB` index + `~940 MB` models) tiệm cận timeout khởi động |
    | `TRUST_PROXY` | `true` | Bật đọc `X-Forwarded-For` sau ingress HF Spaces |
    | `TRUSTED_PROXY_HOPS` | `1` | Xác minh lại ở Bước 5 sau khi deploy |
    | `RATE_LIMIT_RPM` | `20` | Tăng lên `40–60` nếu Wi-Fi trường CTUT chung IP NAT gây `429` |
@@ -84,7 +90,10 @@ Lệnh này tự động:
    | `LOG_CONSENT` | `false` | Tuyệt đối giữ tắt |
    | `CORS_ORIGINS` | `https://<ten-app>.vercel.app` | **Không** dùng `*`; điền đúng origin Vercel Production |
 
-5. Theo dõi tab **Logs** tới khi thấy Space chuyển sang **Running** (`GET /` và `GET /health` trả `200`). *(Lần khởi động sau khi ngủ `48h` mất thêm thời gian tải 4 tệp chỉ mục nội bộ + warm-up model.)*
+5. Theo dõi **Build & Runtime Logs** tới khi Space chuyển sang **Running**:
+   - Xác nhận build log **không** tải/ghi đè `torch` CPU lên bản PyTorch của ZeroGPU.
+   - Xác nhận runtime log **không** xuất hiện `No @spaces.GPU function detected` hoặc `SIGTERM`.
+   - Kiểm tra nhanh `<SPACE_URL>/` (JSON `200`) và `<SPACE_URL>/gradio` (trang trạng thái). *(Lần khởi động sau khi ngủ `48h` sẽ tải lại 4 tệp chỉ mục nội bộ + warm-up model.)*
 
 ---
 

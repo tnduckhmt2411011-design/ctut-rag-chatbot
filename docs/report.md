@@ -677,4 +677,12 @@ Kiểm tra đồng bộ giữa `data/manifest.csv` và toàn bộ file đầu ra
   - `0` diff trên `eval/goldset.jsonl`, `data/manifest.csv`, `rules/grading.yaml`, `pyproject.toml`, `uv.lock`; `GPU_PKG_COUNT=0`; `PORT_3000/6333/8000=0`.
   - *Trạng thái deploy thực tế:* mã nguồn và runbook đã sẵn sàng; bước tạo Private HF Dataset, HF Space, Vercel project và chạy Closed Beta `≥ 20` sinh viên do chủ dự án thực hiện theo `docs/deploy-beta.md` (không chạy với token thật trong PR này).
 
+### 24.1. Cụm 5B.1 — Wrapper `Gradio 6.34.0` + `ZeroGPU Free` cho Hugging Face Spaces Free
+
+- **Lý do:** Khi tạo tài nguyên thực tế trên `duc16`, Hugging Face khóa **Docker SDK** và **CPU basic** sau nhãn **`Paid`** (đòi billing/PRO). Đã tạo sẵn **Private dataset** `duc16/ctut-rag-beta-data` và **Public Gradio Space** `duc16/ctut-rag-api` (`sdk: gradio`, `sdk_version: 6.34.0`, `python_version: "3.12"`, **ZeroGPU Free**).
+- **Thay đổi (`5fba542`, sau kiểm toán thiết kế độc lập `3 Critical / 4 Important / 4 Minor`; `0` diff trên `pyproject.toml`, `uv.lock`, `Dockerfile`, `docker-compose.yml`, `eval/goldset.jsonl`, `data/manifest.csv`, `rules/grading.yaml`):**
+  - Thêm `deploy/hf_space_gradio/{README.md,requirements.txt,app.py}`: `requirements.txt` ghim đủ gói runtime trực tiếp (`underthesea>=9.0` tránh lỗi build `python-crfsuite` trên Python 3.12) và **loại bỏ** `torch`/`torchvision`/`torchaudio`/`gradio`/`spaces`; `app.py` import `spaces` ở module scope, gắn probe `@spaces.GPU` vào nút bấm thủ công ở `/gradio` (embedding/rerank vẫn chạy CPU, `0s` GPU quota cho API thường), gọi `apply_default_env()`/`ensure_src_on_path()` bên trong hàm (không làm rò env vào `pytest`), khởi tạo `create_app(feedback_path=...)` mới (không đóng băng `CORS_ORIGINS`), ưu tiên `GRADIO_SERVER_PORT` → `PORT` → `7860`, gọi phòng vệ `startup_report()`.
+  - Mở rộng `scripts/hf_beta_sync.py prepare-space --sdk {docker,gradio}` (mặc định `docker` giữ tương thích ngược) và cập nhật [`docs/deploy-beta.md`](deploy-beta.md) lấy đường **Gradio `6.34.0` + ZeroGPU Free** làm mặc định (giữ đường Docker SDK cho PRO/VPS).
+- **Kiểm chứng cục bộ:** `ruff check .` sạch; `pytest -q`: **`496 passed`** (`+6` test mới so với `490` ở `main`); `validate_manifest.py`: `112/84`; `ci_eval_smoke.py`: `1.0000`; `GPU_PKG_COUNT=0`; `PORT_3000/6333/8000=0`.
+
 
