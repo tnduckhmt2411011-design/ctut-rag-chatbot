@@ -107,7 +107,7 @@ def test_import_has_no_environ_or_sys_path_side_effects() -> None:
 def test_apply_default_env_and_ensure_src_and_port(tmp_path: Path) -> None:
     mod = _load_gradio_app_module()
 
-    env: dict[str, str] = {"HF_HOME": "/custom/hf", "TORCH_THREADS": "4"}
+    env: dict[str, str] = {"HF_HOME": "/custom/hf", "TORCH_THREADS": "4", "INDEX_DIR": "   "}
     mod.apply_default_env(env, app_dir=tmp_path)
     assert env["HF_HOME"] == "/custom/hf"
     assert env["TORCH_THREADS"] == "4"
@@ -118,6 +118,7 @@ def test_apply_default_env_and_ensure_src_and_port(tmp_path: Path) -> None:
     assert env["WARMUP_MODELS_ON_STARTUP"] == "true"
     assert env["LOG_CONSENT"] == "false"
     assert Path(env["INDEX_DIR"]).is_absolute()
+    assert env["INDEX_DIR"] == str(tmp_path.resolve() / "data" / "index")
 
     fake_path: list[str] = []
     # Missing src/ must NOT be added.
@@ -146,6 +147,17 @@ def test_build_gradio_space_app_mount_ssr_and_fresh_create_app(
     from ctut_rag.api import main as api_main
 
     # Gradio 6 style (no ssr_mode parameter) + dynamic CORS_ORIGINS from fresh create_app().
+    # Isolate all default env keys written by apply_default_env(os.environ) via monkeypatch.
+    for env_key in (
+        "GRADIO_SSR_MODE",
+        "QDRANT_URL",
+        "TORCH_THREADS",
+        "TRUST_PROXY",
+        "TRUSTED_PROXY_HOPS",
+        "WARMUP_MODELS_ON_STARTUP",
+        "LOG_CONSENT",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
     monkeypatch.setenv("CORS_ORIGINS", "https://ctut-beta.vercel.app")
     monkeypatch.setenv("INDEX_DIR", str(tmp_path / "idx"))
     gr_v6, state_v6 = _make_stub_gradio(accept_ssr_mode=False)
@@ -189,10 +201,12 @@ def test_build_gradio_space_app_mount_ssr_and_fresh_create_app(
         fastapi_app=FastAPI(),
         gradio_module=gr_v5,
         spaces_module=_FakeSpaces(),
+        environ={},
         app_dir=tmp_path,
     )
     assert state_v5["mount_kwargs"] == {"ssr_mode": False}
     assert len(decorated_calls) == 1
+    assert decorated_calls[0] is mod._zerogpu_status_text
 
 
 def test_report_zerogpu_startup_only_when_enabled_and_safe_on_error() -> None:
@@ -214,7 +228,14 @@ def test_report_zerogpu_startup_only_when_enabled_and_safe_on_error() -> None:
         )
         is True
     )
-    assert calls == ["reported"]
+    assert (
+        mod.report_zerogpu_startup(
+            spaces_module=ok_spaces,
+            environ={"SPACES_ZERO_GPU": "1"},
+        )
+        is True
+    )
+    assert calls == ["reported", "reported"]
 
     class _BoomClient:
         @staticmethod

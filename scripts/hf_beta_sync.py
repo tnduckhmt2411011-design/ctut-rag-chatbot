@@ -1,5 +1,5 @@
 """CLI for syncing CTUT RAG index/feedback with a Private Hugging Face Dataset
-and staging a clean Docker directory for Hugging Face Spaces.
+and staging a clean Docker or Gradio directory for Hugging Face Spaces.
 """
 
 from __future__ import annotations

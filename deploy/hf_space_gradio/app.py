@@ -21,12 +21,16 @@ logger = logging.getLogger(__name__)
 _UNSET: Any = object()
 _APP_DIR = Path(__file__).resolve().parent
 
+def _zerogpu_status_text() -> str:
+    return "CTUT RAG API đang hoạt động (chế độ suy luận CPU, ZeroGPU sẵn sàng)."
+
+
 if spaces is not None:
 
     @spaces.GPU
     def zerogpu_status_probe() -> str:
         """Manual ZeroGPU-decorated status probe so startup checks pass without burning quota."""
-        return "CTUT RAG API đang hoạt động (chế độ suy luận CPU, ZeroGPU sẵn sàng)."
+        return _zerogpu_status_text()
 
 else:
 
@@ -60,7 +64,14 @@ def apply_default_env(
         "INDEX_DIR": str(_default_index_dir(resolved_app_dir)),
     }
     for key, value in defaults.items():
-        target.setdefault(key, value)
+        if key == "INDEX_DIR":
+            existing = target.get(key)
+            if not isinstance(existing, str) or not existing.strip():
+                target[key] = value
+            else:
+                target[key] = existing.strip()
+        else:
+            target.setdefault(key, value)
 
 
 def ensure_src_on_path(
@@ -106,7 +117,7 @@ def report_zerogpu_startup(
 ) -> bool:
     """Defensively invoke ZeroGPU's startup_report when running on SPACES_ZERO_GPU=true."""
     target = os.environ if environ is None else environ
-    if target.get("SPACES_ZERO_GPU", "").strip().lower() != "true":
+    if target.get("SPACES_ZERO_GPU", "").strip().lower() not in {"true", "1"}:
         return False
     mod = spaces if spaces_module is _UNSET else spaces_module
     zero = getattr(mod, "zero", None)
@@ -131,7 +142,12 @@ def build_gradio_space_app(
     environ: MutableMapping[str, str] | None = None,
     app_dir: Path | None = None,
 ) -> Any:
-    """Create a fresh FastAPI instance and mount a minimal Gradio status page at /gradio."""
+    """Create a fresh FastAPI instance and mount a minimal Gradio status page at /gradio.
+
+    Note: when ``fastapi_app`` is ``None``, ``create_app()`` reads ``Settings()`` from
+    ``os.environ``; pass ``environ`` only for isolated tests (e.g., with an injected
+    ``fastapi_app``) to avoid mutating process environment variables.
+    """
     ensure_src_on_path(app_dir)
     target_env = os.environ if environ is None else environ
     apply_default_env(target_env, app_dir=app_dir)
@@ -139,7 +155,7 @@ def build_gradio_space_app(
     if fastapi_app is None:
         from ctut_rag.api.main import create_app
 
-        feedback_path = Path(target_env["INDEX_DIR"]).parent / "feedback.jsonl"
+        feedback_path = Path(target_env["INDEX_DIR"].strip()).parent / "feedback.jsonl"
         app_instance = create_app(feedback_path=feedback_path)
     else:
         app_instance = fastapi_app
@@ -151,7 +167,7 @@ def build_gradio_space_app(
 
     active_spaces = spaces if spaces_module is _UNSET else spaces_module
     if spaces_module is not _UNSET and active_spaces is not None:
-        probe_fn = active_spaces.GPU(zerogpu_status_probe)
+        probe_fn = active_spaces.GPU(_zerogpu_status_text)
     else:
         probe_fn = zerogpu_status_probe
 
