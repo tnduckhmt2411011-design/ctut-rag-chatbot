@@ -1,0 +1,14 @@
+# Runtime dependencies for Hugging Face Spaces (Gradio 6.34.0 + ZeroGPU, Python 3.12).
+# Strictly omit torch, torchvision, torchaudio, gradio, and spaces:
+# the ZeroGPU Gradio runtime pre-installs compatible CUDA PyTorch & framework versions.
+fastapi>=0.115,<1.0
+httpx>=0.27,<1.0
+huggingface-hub>=1.3.0,<3.0
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3
+pyyaml>=6.0
+qdrant-client>=1.20.0
+rank-bm25>=0.2.2
+sentence-transformers>=6.3.0
+underthesea>=9.0
+uvicorn>=0.32

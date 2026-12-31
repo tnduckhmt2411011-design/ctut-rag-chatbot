@@ -25,13 +25,19 @@ from ctut_rag.deploy.hf_storage import (
 )
 from ctut_rag.retrieval.index_io import atomic_write_text
 
-_SPACE_ALLOWLIST_FILES: tuple[tuple[str, str], ...] = (
+_DOCKER_SPACE_ALLOWLIST_FILES: tuple[tuple[str, str], ...] = (
     ("Dockerfile", "Dockerfile"),
     ("deploy/hf_space/README.md", "README.md"),
     ("pyproject.toml", "pyproject.toml"),
     ("uv.lock", "uv.lock"),
     (".dockerignore", ".dockerignore"),
 )
+_GRADIO_SPACE_ALLOWLIST_FILES: tuple[tuple[str, str], ...] = (
+    ("deploy/hf_space_gradio/README.md", "README.md"),
+    ("deploy/hf_space_gradio/app.py", "app.py"),
+    ("deploy/hf_space_gradio/requirements.txt", "requirements.txt"),
+)
+_VALID_SPACE_SDKS = frozenset({"docker", "gradio"})
 _SPACE_ALLOWLIST_DIRS: tuple[str, ...] = ("src", "rules")
 _SECRET_PATTERNS: tuple[re.Pattern[bytes], ...] = (
     re.compile(rb"AIza[0-9A-Za-z_-]{16,}"),
@@ -194,8 +200,14 @@ def prepare_space(
     repo_root: Path,
     out_dir: Path,
     force: bool = False,
+    sdk: str = "docker",
 ) -> Path:
-    """Stage a clean, allowlisted HF Spaces Docker directory with secret scanning."""
+    """Stage a clean, allowlisted HF Spaces directory (docker or gradio) with secret scanning."""
+    if sdk not in _VALID_SPACE_SDKS:
+        raise ValueError(f"sdk không hợp lệ: {sdk!r}. Chỉ hỗ trợ 'docker' hoặc 'gradio'.")
+    allowlist_files = (
+        _DOCKER_SPACE_ALLOWLIST_FILES if sdk == "docker" else _GRADIO_SPACE_ALLOWLIST_FILES
+    )
     resolved_root = repo_root.resolve()
     resolved_out = out_dir.resolve()
     if (
@@ -213,7 +225,7 @@ def prepare_space(
         stage_root = Path(tmp_dir) / "stage"
         stage_root.mkdir(parents=True, exist_ok=True)
 
-        for src_rel, dst_rel in _SPACE_ALLOWLIST_FILES:
+        for src_rel, dst_rel in allowlist_files:
             src_file = resolved_root / src_rel
             if src_file.is_symlink():
                 raise RuntimeError(f"Không cho phép symlink: {src_file}")
@@ -267,8 +279,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pull.add_argument("--out", type=Path, required=True)
     p_pull.add_argument("--prefix", default="feedback")
 
-    p_prep = sub.add_parser("prepare-space", help="Stage clean directory for HF Spaces Docker")
+    p_prep = sub.add_parser("prepare-space", help="Stage clean directory for HF Spaces")
     p_prep.add_argument("--out-dir", type=Path, required=True)
+    p_prep.add_argument("--sdk", choices=("docker", "gradio"), default="docker")
     p_prep.add_argument("--force", action="store_true")
     return parser
 
@@ -295,7 +308,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"PULL_FEEDBACK_OK rows={total}")
         return 0
     if args.command == "prepare-space":
-        out = prepare_space(repo_root=Path.cwd(), out_dir=args.out_dir, force=args.force)
+        out = prepare_space(
+            repo_root=Path.cwd(),
+            out_dir=args.out_dir,
+            force=args.force,
+            sdk=args.sdk,
+        )
         print(f"PREPARE_SPACE_OK dir={out}")
         return 0
     return 1
