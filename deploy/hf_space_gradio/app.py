@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 _UNSET: Any = object()
 _APP_DIR = Path(__file__).resolve().parent
 
+
 def _zerogpu_status_text() -> str:
     return "CTUT RAG API đang hoạt động (chế độ suy luận CPU, ZeroGPU sẵn sàng)."
 
@@ -115,7 +116,7 @@ def report_zerogpu_startup(
     spaces_module: Any = _UNSET,
     environ: MutableMapping[str, str] | None = None,
 ) -> bool:
-    """Defensively invoke ZeroGPU's startup_report when running on SPACES_ZERO_GPU=true."""
+    """Defensively invoke ZeroGPU's startup_report when running on SPACES_ZERO_GPU=true/1."""
     target = os.environ if environ is None else environ
     if target.get("SPACES_ZERO_GPU", "").strip().lower() not in {"true", "1"}:
         return False

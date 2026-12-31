@@ -147,8 +147,8 @@ def test_build_gradio_space_app_mount_ssr_and_fresh_create_app(
     from ctut_rag.api import main as api_main
 
     # Gradio 6 style (no ssr_mode parameter) + dynamic CORS_ORIGINS from fresh create_app().
-    # Isolate all default env keys written by apply_default_env(os.environ) via monkeypatch.
-    for env_key in (
+    # Explicitly save/restore default env keys (MonkeyPatch.delenv is a no-op for unset keys).
+    default_env_keys = (
         "GRADIO_SSR_MODE",
         "QDRANT_URL",
         "TORCH_THREADS",
@@ -156,16 +156,27 @@ def test_build_gradio_space_app_mount_ssr_and_fresh_create_app(
         "TRUSTED_PROXY_HOPS",
         "WARMUP_MODELS_ON_STARTUP",
         "LOG_CONSENT",
-    ):
-        monkeypatch.delenv(env_key, raising=False)
+    )
+    saved_env = {k: os.environ.get(k) for k in default_env_keys}
     monkeypatch.setenv("CORS_ORIGINS", "https://ctut-beta.vercel.app")
     monkeypatch.setenv("INDEX_DIR", str(tmp_path / "idx"))
     gr_v6, state_v6 = _make_stub_gradio(accept_ssr_mode=False)
-    built_v6 = mod.build_gradio_space_app(
-        gradio_module=gr_v6,
-        spaces_module=None,
-        app_dir=tmp_path,
-    )
+    try:
+        for env_key in default_env_keys:
+            os.environ.pop(env_key, None)
+        built_v6 = mod.build_gradio_space_app(
+            gradio_module=gr_v6,
+            spaces_module=None,
+            app_dir=tmp_path,
+        )
+    finally:
+        for env_key, prev in saved_env.items():
+            if prev is None:
+                os.environ.pop(env_key, None)
+            else:
+                os.environ[env_key] = prev
+    for env_key, prev in saved_env.items():
+        assert os.environ.get(env_key) == prev
     assert built_v6 is not api_main.app
     assert isinstance(built_v6, FastAPI)
     assert state_v6["mount_path"] == "/gradio"
